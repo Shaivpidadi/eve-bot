@@ -1,0 +1,61 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/** Paired charms and their tokens (plan C2.1). */
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubEnv("BOT_STORE", "memory");
+  vi.stubEnv("BOT_COMPUTER_KEY", "k".repeat(40));
+});
+
+const MAC = "AA:BB:CC:DD:EE:01";
+const CLIENT = "5f0e6c1a-1111-4b2b-9c9c-0123456789ab";
+
+async function paired() {
+  const devices = await import("../agent/lib/charm/devices");
+  const added = await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "Keychain", by: "owner" });
+  return { devices, added };
+}
+
+describe("charm devices", () => {
+  it("hand the token back to the same board on every check, never to another Client-Id", async () => {
+    const { devices, added } = await paired();
+    const first = await devices.deviceForBoard(MAC, CLIENT);
+    expect(first?.record.id).toBe(added.id);
+    expect(first?.token).toMatch(/^bdv\.acme\.dev_[a-z0-9]+\.[\w-]{32}$/);
+    expect((await devices.deviceForBoard(MAC.toLowerCase(), CLIENT))?.token).toBe(first?.token);
+    expect(await devices.deviceForBoard(MAC, "another-client")).toBeNull();
+    expect(await devices.deviceForBoard("AA:BB:CC:DD:EE:02", CLIENT)).toBeNull();
+  });
+
+  it("verify their own token only, and keep the secret parts out of what is listed", async () => {
+    const { devices, added } = await paired();
+    const { token } = (await devices.deviceForBoard(MAC, CLIENT))!;
+    expect((await devices.verifyDeviceToken(token))?.id).toBe(added.id);
+    expect(await devices.verifyDeviceToken(`${token}x`)).toBeNull();
+    expect(await devices.verifyDeviceToken(token.replace(".acme.", ".globex."))).toBeNull();
+    expect(await devices.verifyDeviceToken("bdv.acme.not_a_device.x")).toBeNull();
+    const listed = JSON.stringify(await devices.listDevices("acme"));
+    expect(listed).toContain("Keychain");
+    expect(listed).not.toContain(CLIENT);
+    expect(listed).not.toContain("sealedToken");
+  });
+
+  it("stop at once when revoked, and send the board back to pairing", async () => {
+    const { devices, added } = await paired();
+    const { token } = (await devices.deviceForBoard(MAC, CLIENT))!;
+    expect((await devices.revokeDevice("acme", added.id))?.revoked).toBe(true);
+    expect(await devices.verifyDeviceToken(token)).toBeNull();
+    expect(await devices.deviceForBoard(MAC, CLIENT)).toBeNull();
+    expect(await devices.revokeDevice("acme", "dev_missing")).toBeNull();
+  });
+
+  it("move a board paired again to its newest record, and rename", async () => {
+    const { devices, added } = await paired();
+    const again = await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "", by: "owner" });
+    expect(again.name).toBe("Charm");
+    expect((await devices.deviceForBoard(MAC, CLIENT))?.record.id).toBe(again.id);
+    await devices.revokeDevice("acme", added.id);
+    expect((await devices.deviceForBoard(MAC, CLIENT))?.record.id).toBe(again.id);
+    expect((await devices.renameDevice("acme", again.id, " Pocket "))?.name).toBe("Pocket");
+  });
+});
