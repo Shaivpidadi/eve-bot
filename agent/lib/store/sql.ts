@@ -37,6 +37,8 @@ const set = (value: string | undefined): string | null => (value === undefined |
 export function sqlConfig(env: Env = process.env): SqlConfig {
   const url = set(env.BOT_POSTGRES_URL);
   if (url !== null) return { driver: "postgres", url, migrateUrl: set(env.BOT_POSTGRES_URL_UNPOOLED) ?? url };
+  // A function's disk does not outlive it: on Vercel the store needs a server.
+  if (env.VERCEL === "1") throw new Error("On Vercel, BOT_STORE=postgres needs BOT_POSTGRES_URL (a Neon or Supabase database, for example).");
   const dir = set(env.BOT_PGLITE_DIR);
   if (dir === "memory://") return { driver: "pglite", dir: null };
   return { driver: "pglite", dir: dir ?? `${set(env.BOT_DATA_DIR) ?? ".data"}/pglite` };
