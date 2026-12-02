@@ -15,7 +15,29 @@ const NEXT = "nextval('kv_version')";
  *
  * `sql` must already be migrated (`./migrations`).
  */
-export function postgresKv(sql: Sql, bytes: Kv, name = "postgres"): Kv {
+/** A store that can run work in one database transaction (only Postgres can). */
+export interface TransactionalKv extends Kv {
+  transaction<T>(work: (tx: TxKv) => Promise<T>): Promise<T>;
+}
+
+/**
+ * The store inside a transaction. `lock` takes a lock on one key until the
+ * transaction ends: it holds for keys that do not exist yet, which `select …
+ * for update` cannot. Binary objects written here are not part of the
+ * transaction (they live outside the database).
+ */
+export interface TxKv extends Kv {
+  lock(key: string): Promise<void>;
+}
+
+export function postgresKv(sql: Sql, bytes: Kv, name = "postgres"): TransactionalKv {
+  return {
+    ...documents(sql, bytes, name),
+    transaction: (work) => sql.transaction((tx) => work({ ...documents(tx, bytes, name), lock: async (key) => void (await tx.query("select pg_advisory_xact_lock(hashtext($1))", [key])) })),
+  };
+}
+
+function documents(sql: Sql, bytes: Kv, name: string): Kv {
   const one = async (text: string, params: readonly unknown[]): Promise<string | null> => {
     const rows = await sql.query<{ version: string }>(text, params);
     return rows[0]?.version ?? null;

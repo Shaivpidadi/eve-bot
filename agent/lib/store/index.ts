@@ -2,6 +2,7 @@ import { blobKv } from "./blob";
 import { fileKv } from "./fs";
 import { isConflict, type Kv } from "./kv";
 import { inMemoryKv } from "./memory";
+import type { TransactionalKv } from "./postgres";
 import { noteUpdate } from "./stats";
 
 export { KvConflictError, isConflict, type Kv, type KvRecord } from "./kv";
@@ -135,6 +136,8 @@ export async function updateDoc<T>(
   mutate: (current: T | null) => T | null,
   attempts = 8,
 ): Promise<T | null> {
+  const kv = store();
+  if (isTransactional(kv)) return withKeyLock(key, () => lockedUpdate(kv, key, mutate));
   return withKeyLock(key, async () => {
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const doc = await readDoc<T>(key);
@@ -158,4 +161,54 @@ export async function updateDoc<T>(
     }
     return null;
   });
+}
+
+const isTransactional = (kv: Kv): kv is TransactionalKv => typeof (kv as Partial<TransactionalKv>).transaction === "function";
+
+/**
+ * `updateDoc` on a store with transactions: lock the key, read, write, in one
+ * transaction. Nothing can commit in between, so there is no conflict to
+ * retry; the lock also covers a key that does not exist yet.
+ */
+export async function lockedUpdate<T>(kv: TransactionalKv, key: string, mutate: (current: T | null) => T | null): Promise<T | null> {
+  const next = await kv.transaction(async (tx) => {
+    await tx.lock(key);
+    const record = await tx.get(key);
+    const value = mutate(record === null ? null : (JSON.parse(record.value) as T));
+    if (value !== null) await tx.put(key, JSON.stringify(value, null, 2), { expectedVersion: record?.version ?? null });
+    return value;
+  });
+  noteUpdate(key, 1, false);
+  return next;
+}
+
+/** Reads and writes inside `transaction()`. */
+export interface Transaction {
+  readDoc<T>(key: string): Promise<Doc<T> | null>;
+  /** As `writeDoc`: `expectedVersion` undefined overwrites, null creates only. */
+  writeDoc<T>(key: string, value: T, expectedVersion?: string | null): Promise<string>;
+  deleteDoc(key: string): Promise<void>;
+  /** Holds `key` until the transaction ends, whether or not it exists. */
+  lock(key: string): Promise<void>;
+}
+
+/**
+ * Runs `work` as one transaction: every write commits together or none does.
+ * Only the Postgres store has transactions; on any other store this throws,
+ * so no caller silently loses atomicity (use ordered writes there, 0001 rule 5).
+ */
+export async function transaction<T>(work: (tx: Transaction) => Promise<T>): Promise<T> {
+  const kv = store();
+  if (!isTransactional(kv)) throw new Error(`transaction() needs the Postgres store; this one is ${kv.name}.`);
+  return kv.transaction((tx) =>
+    work({
+      async readDoc<V>(key: string) {
+        const record = await tx.get(key);
+        return record === null ? null : { value: JSON.parse(record.value) as V, version: record.version };
+      },
+      writeDoc: (key, value, expectedVersion) => tx.put(key, JSON.stringify(value, null, 2), { expectedVersion }),
+      deleteDoc: (key) => tx.delete(key),
+      lock: (key) => tx.lock(key),
+    }),
+  );
 }
