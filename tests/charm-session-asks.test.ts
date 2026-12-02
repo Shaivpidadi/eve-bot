@@ -20,6 +20,8 @@ function rig(ask: CharmAsk, heard: string[]) {
   const answers: unknown[] = [];
   const turns: string[] = [];
   const hub: CharmHub = {
+    news: async () => ({ said: [], end: 0 }),
+    position: () => 0,
     async *turn(words): AsyncGenerator<HubEvent> {
       turns.push(words);
       yield { kind: "ask", ask };

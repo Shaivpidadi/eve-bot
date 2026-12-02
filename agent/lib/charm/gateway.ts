@@ -16,6 +16,10 @@ export interface Prepared {
   readonly room: string;
   readonly token: () => Promise<string>;
   readonly headers: Readonly<Record<string, string>>;
+  /** The board's own token, for moving its place in the room. */
+  readonly deviceToken: string;
+  /** How far the charm had heard its room; null before its first conversation. */
+  readonly heard: number | null;
 }
 
 /** What `ws`'s WebSocket offers that the gateway uses. */
@@ -40,7 +44,7 @@ export async function prepareCharm(input: {
   const open = async () => {
     const response = await fetcher(`${hubBase}/bot/v1/charm/session`, { method: "POST", headers: { ...headers, authorization: `Bearer ${input.deviceToken}` } });
     if (!response.ok) return null;
-    return (await response.json()) as { room: string; token: string; expiresIn: number };
+    return (await response.json()) as { room: string; token: string; expiresIn: number; heard?: number | null };
   };
   const first = await open();
   if (first === null) return null;
@@ -52,7 +56,7 @@ export async function prepareCharm(input: {
     current = { token: next.token, until: Date.now() + (next.expiresIn - 60) * 1000 };
     return current.token;
   };
-  return { hubBase, room: first.room, token, headers };
+  return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null };
 }
 
 /** Runs one charm conversation on an upgraded socket. */
@@ -67,11 +71,27 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
   };
   const sessionId = randomUUID();
   const report = (error: unknown) => console.error(`[charm] ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
-  const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report);
+  const heard = (cursor: number) =>
+    void withHeaders(`${prepared.hubBase}/bot/v1/charm/heard`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ cursor }),
+    }).catch(report);
+  const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(hub.position()));
+  // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
+  const news = async () => {
+    const { said, end } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
+    const last = said.at(-1);
+    if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: last.length > 160 ? `${last.slice(0, 157)}…` : last, emotion: "happy" });
+    heard(end);
+  };
   ws.on("message", (data, isBinary) => {
     const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
-    if (isBinary) session.onBinary(new Uint8Array(bytes));
-    else session.onText(bytes.toString("utf8"));
+    if (isBinary) return session.onBinary(new Uint8Array(bytes));
+    const text = bytes.toString("utf8");
+    const first = session.state === "hello";
+    session.onText(text);
+    if (first && session.state === "idle") news().catch(report);
   });
   ws.on("close", () => session.onClose());
   ws.on("error", () => session.onClose());

@@ -35,6 +35,8 @@ export class CharmSession {
     private readonly sessionId: string,
     /** Where a failed turn is reported; the person only hears an apology. */
     private readonly report: (error: unknown) => void = () => undefined,
+    /** Called when a turn is over and the charm has heard it (the gateway moves its place in the room). */
+    private readonly afterTurn: () => void = () => undefined,
   ) {
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
     this.arm(LIMITS.helloMs, "no hello");
@@ -119,8 +121,14 @@ export class CharmSession {
         this.turn = null;
         this.speaker.stop();
         this.toIdle();
+        this.afterTurn();
       }
     }
+  }
+
+  /** Shows something on the device: an alert with news from while it was away. */
+  notify(message: ServerMessage): void {
+    this.send(message);
   }
 
   private abort(): void {

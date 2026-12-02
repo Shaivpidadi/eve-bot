@@ -49,4 +49,28 @@ describe("attachCharm", () => {
     ws.emit("close");
     expect(session.state).toBe("closed");
   });
+
+  it("tells a returning charm what HQ said while it was away, then moves its place to the end", async () => {
+    const heard: unknown[] = [];
+    const fetcher = (async (url: string, init: RequestInit = {}) => {
+      const path = url.replace("http://hub", "");
+      if (path === "/bot/v1/charm/session") return Response.json({ room: "charm", token: "api", expiresIn: 900, heard: 5 });
+      if (path === "/bot/v1/charm/heard") return heard.push(JSON.parse(String(init.body))), Response.json({});
+      if (path.endsWith("/length")) return Response.json({ length: 9 });
+      const lines = [
+        { type: "content.completed", cursor: 7, data: { kind: "reasoning", value: "thinking" } },
+        { type: "content.completed", cursor: 9, data: { kind: "text", value: "Your report on the Q3 numbers is ready in the console." } },
+      ];
+      return new Response(`${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+    }) as typeof fetch;
+    const prepared = (await prepareCharm({ hubBase: "http://hub", deviceToken: "bdv.x", fetcher }))!;
+    expect(prepared.heard).toBe(5);
+    const sent: string[] = [];
+    const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
+    attachCharm(ws as never, prepared, fetcher);
+    ws.emit("message", Buffer.from('{"type":"hello"}'), false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.map((s) => JSON.parse(s)).find((m) => m.type === "alert")).toMatchObject({ status: "While you were away", message: "Your report on the Q3 numbers is ready in the console." });
+    expect(heard).toEqual([{ cursor: 9 }]);
+  });
 });

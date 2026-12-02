@@ -51,7 +51,7 @@ describe("the charm's Vercel route", () => {
       ws.on("error", reject);
     });
     expect(hello).toMatchObject({ type: "hello", transport: "websocket", audio_params: { sample_rate: 24000, frame_duration: 20 } });
-    expect(hubCalls).toEqual(["http://hub.test/bot/v1/charm/session Bearer bdv.acme.dev_1.secret"]);
+    expect(hubCalls[0]).toBe("http://hub.test/bot/v1/charm/session Bearer bdv.acme.dev_1.secret");
     ws.close();
     server.close();
   });
