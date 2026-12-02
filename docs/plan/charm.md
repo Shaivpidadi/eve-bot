@@ -288,6 +288,29 @@ C0.1 to C0.3, then C1, C2, C3 and C4. That gives a working simulator in both
 homes before the board arrives. Then C5. C6 starts when the board arrives,
 and C7 runs alongside, after the M0 spikes.
 
+## Progress (Dec 2, 2026)
+
+All local commits on `feat/charm`, each under 200 lines and through the
+gate. Spikes: [../research/charm-spikes.md](../research/charm-spikes.md).
+Setup: [../charm.md](../charm.md).
+
+| Task | State | Checked live |
+|---|---|---|
+| C0.1–C0.3 | Done | `upgradeWebSocket` read; Opus with ElevenLabs and whisper.cpp; activation read from `ota.cc` |
+| C0.5 | Done early | SILK voice flags end a turn in auto mode, so no audio decoder is needed |
+| C1 | Done: frames, Ogg both ways, spoken text, speaker with pacing, reply, session, hub client | A turn streamed from a dev server; first words after 1.1 s |
+| C2 | Done: devices with sealed tokens, pairing codes, boot check, routes, Settings → Devices | Full pairing over HTTP and in a browser |
+| C3 | Done: Opus speech (`/voice/speak`), ElevenLabs adapter, spoken style for the `charm` room | 204 characters of plain speech against 1,089 elsewhere |
+| C4 | Done: local socket server (`npm run charm`, `npm start`), Vercel route, QA stand-in board | A stand-in board end to end on dev and `npm start`: first audio 1.7 to 2.1 s; the Vercel route through a real upgrade in a test, not deployed |
+| C5 | Done: news on wake; questions by voice; approvals never by voice | News delivered once on the next wake |
+| C4.4 simulator | Not started | The QA stand-in board covers the protocol |
+| C6 | Waits for the board (Friday) | |
+| C7 | Not started: Postgres as default for new setups; Mac companion after the M0 spikes | |
+
+Known: one QA run in five, right after a reset with a job still running,
+heard the question and got no reply for 60 s; not reproduced since. The
+240 s hand-off bounds it, and failures are now logged as `[charm] <session>`.
+
 ## Open questions for the owner
 
 - Which kinds of action may be approved by voice? (default: messages to
