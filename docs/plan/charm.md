@@ -135,3 +135,163 @@ Commits are local only, under 200 lines each, and pass `npm run gate`.
 | Socket length | 300 s on Hobby, 800 s on Pro | No cap |
 | Reached by the device at | The production URL. Previews only through the simulator with the bypass header. | Tailscale, never a public port |
 | `/charm/v1/ws` served by | A Next.js route (`upgradeWebSocket`) | The `start.mjs` wrapper (or `next start`) |
+
+## Tasks
+
+Each task ends with its tests passing and the gate green. Anything that
+touches the hub also gets the live run on disk, PGlite and Postgres. Model
+calls in tests go through OpenRouter, using the existing `BOT_MODEL_*`
+settings, with Haiku by default.
+
+### C0. Spikes (each ends in a short report in `docs/research/`)
+
+- **C0.1 WebSockets in both homes.** An echo route with `upgradeWebSocket`
+  under `next start`, the `start.mjs` wrapper, dev, and production on
+  Hobby. Previews are reached with the bypass header.
+  - Record: binary frames, ping, what happens at 300 s, and the close code.
+  - Record: eve's internal address and how a Vercel route reaches it.
+  - Done when every home has a working echo, and the adapter for each is
+    chosen.
+- **C0.2 Opus with the real providers.**
+  - Make 16 kHz, 60 ms Opus fixtures with ffmpeg.
+  - Mux them into Ogg and transcribe them with the hosted service and a
+    local one (Speaches; whisper.cpp with and without ffmpeg).
+  - Request `opus` speech from each, and record its rate and packet length
+    for the provider table.
+- **C0.3 Activation.** From `ota.cc` and `docs/ota.md`:
+  - the `challenge` HMAC, and whether stock firmware without an eFuse
+    serial can prove anything;
+  - whether the token persists in NVS between boots.
+  - Done when the pairing in C2 is confirmed against the source.
+- **C0.4 Board** (when it arrives).
+  - Flash stock firmware and set `ota_url`.
+  - Check the mic, speaker and screen.
+  - Find out which listening mode it boots in (`auto` or `manual`).
+- **C0.5 Listening.** If the board needs `auto`, decide whether the hub must
+  detect the end of speech (WASM decode plus energy), or whether the button
+  (`manual`) is enough for version 1.
+
+### C1. Protocol core (`agent/lib/charm/`, no sockets)
+
+- **C1.1 Frames.** Parse and build the protocol v1 JSON types and binary
+  frames. Tests: every message in `docs/websocket.md` round-trips, and an
+  unknown type is ignored.
+- **C1.2 Ogg.**
+  - `oggFromPackets`: `OpusHead`, `OpusTags`, lacing, 48 kHz granules, CRC32.
+  - `packetsFromOgg`.
+  - Tests: CRC vectors; the C0.2 fixtures round-trip packet for packet;
+    ffmpeg reads what we write.
+- **C1.3 Spoken text.**
+  - Strip markdown and code, and split sentences.
+  - Tests: abbreviations, decimals, URLs, lists, a code block in the middle
+    of an answer.
+- **C1.4 Session state machine.**
+  - States: `hello` → `idle` → `listening` → `thinking` → `speaking`, with
+    `abort` from any of them.
+  - Timers: hello within 10 s; close at 45 s idle; the 240 s hand-off to
+    the outbox.
+  - Paced downlink: buffer 3 packets, then one per packet length.
+  - Tests with a fake clock: every transition, pacing intervals, and an
+    abort that stops frames at once.
+- **C1.5 Hub client.**
+  - Over HTTP to eve's internal address: send a turn, follow the NDJSON
+    stream as sentences, answer one approval by id.
+  - Tests use a stub hub that replays recorded eve events.
+
+### C2. Devices and pairing (before the gateway checks tokens)
+
+- **C2.1 Device records.**
+  - `auth/devices/<ws>/<id>.json` holds `Device-Id`, `Client-Id`, the sealed
+    token, the name and a revoked flag. There is a new `charm` scope.
+  - Export includes devices, under the `secrets` rule.
+  - Tests: sealing round-trips, a revoked device is refused, and a
+    mismatched `Client-Id` is refused.
+- **C2.2 Check-version and activation.**
+  - `POST /charm/v1/ota`: `activation` for an unknown or mismatched device;
+    `websocket` (URL, token, `version: 1`) and `server_time` for a paired
+    one. Never `mqtt`.
+  - `/charm/v1/ota/activate`: 202 until the code is entered, then 200. A
+    code lives 10 minutes and allows 5 tries.
+  - Rate limited per device and per IP.
+- **C2.3 Settings → Devices.** Enter a code, rename, revoke. Tests: the
+  route scopes cover the new routes (the route-scope test fails otherwise).
+
+### C3. Speaking
+
+- **C3.1** `speakOpus(text)` through the provider table and C1.2, with the
+  WASM fallback only where C0.2 found it necessary. Tests run against a
+  stand-in speech server.
+- **C3.2 First sentence first.**
+  - Each sentence is spoken as it completes, while the model keeps writing.
+  - The first subtitle names the engine.
+  - The time from the end of speech to the first audio is logged. The
+    target is under 2.5 s on the hosted path.
+- **C3.3 Voice style for the `charm` room.**
+  - One or two spoken sentences; longer work becomes a job.
+  - Tests: the instruction is in place, and a long request becomes a job.
+
+### C4. The gateway in both homes
+
+- **C4.1 Vercel adapter.** The `/charm/v1/ws` route. The device token is
+  checked before the upgrade.
+- **C4.2 Local adapter.** The `start.mjs` wrapper (or `next start`, per
+  C0.1), and the dev path.
+- **C4.3 QA.** `qa/checks/charm.mjs` drives the protocol with the C0.2
+  fixtures. It costs no model calls unless `QA_JOBS=1`, and covers:
+  - a turn, an abort, a bad token, an idle close, and the 240 s hand-off.
+- **C4.4 Simulator.** `/bot/charm` in the console, for desktop Chrome first:
+  - an Opus encode and decode module (WebCodecs);
+  - the page: hold to talk, subtitles, alerts;
+  - its QA check.
+  - Three commits.
+- **C4.5 Both homes, live.**
+  - The simulator to `npm start` locally.
+  - The simulator to a Hobby preview, then to production.
+
+### C5. Outbox and voice approvals
+
+- **C5.1 Outbox.** `charm/outbox/<ws>/<device>.json`, filled by job
+  results, approvals and failures. Drained after `hello` and after each
+  turn. Tests: delivered once, in order, and kept while the device is away.
+- **C5.2 Voice approvals.**
+  - The allowed kinds live in Settings.
+  - The session reads out one pending approval and binds yes or no to its
+    id. The ledger records `via: "charm"`.
+  - Tests: a kind not allowed is sent to the console; a misheard answer asks
+    again; two pending approvals are answered one at a time.
+
+### C6. The board
+
+- **C6.1** Point stock firmware at `/charm/v1/ota`, pair it, and talk:
+  - to the local hub;
+  - then to the Vercel hub over a phone hotspot.
+- **C6.2** Measure battery life with the socket open versus closed, and tune
+  the idle close.
+- **C6.3** (optional) A firmware fork: an engine badge and an approve button.
+
+### C7. Storage default and the Mac companion
+
+- **C7.1** New setups default to Postgres: Neon on Vercel, PGlite locally.
+  - Existing deployments are untouched and move with export and import.
+  - 0003 is amended.
+- **C7.2** Mac companion, after M0.1 to M0.3 report (0004):
+  - the Tauri shell polls for calls with a `hands:mac` token;
+  - agent-desktop's `mcp` over stdio;
+  - agent-browser `--auto-connect` to the real Chrome;
+  - approvals through `mac.action`;
+  - Mail, Finder and Chrome on the test user.
+  - Four commits or more.
+
+## Order
+
+C0.1 to C0.3, then C1, C2, C3 and C4. That gives a working simulator in both
+homes before the board arrives. Then C5. C6 starts when the board arrives,
+and C7 runs alongside, after the M0 spikes.
+
+## Open questions for the owner
+
+- Which kinds of action may be approved by voice? (default: messages to
+  known people)
+- The engine for the charm room: HQ's choice, or fixed to Claude Code on the
+  subscription?
+- Speech: hosted for the demo, with local as the fallback?
