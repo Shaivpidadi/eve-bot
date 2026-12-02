@@ -43,8 +43,11 @@ describe("charm devices", () => {
   it("stop at once when revoked, and send the board back to pairing", async () => {
     const { devices, added } = await paired();
     const { token } = (await devices.deviceForBoard(MAC, CLIENT))!;
+    const auth = await import("../agent/lib/service-auth");
+    expect((await auth.readClient(added.apiClientId))?.scopes).toEqual(["rooms:read", "rooms:write"]);
     expect((await devices.revokeDevice("acme", added.id))?.revoked).toBe(true);
     expect(await devices.verifyDeviceToken(token)).toBeNull();
+    expect((await auth.readClient(added.apiClientId))?.disabled).toBe(true);
     expect(await devices.deviceForBoard(MAC, CLIENT)).toBeNull();
     expect(await devices.revokeDevice("acme", "dev_missing")).toBeNull();
   });

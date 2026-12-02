@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { newId } from "../ids";
 import { sealWith, unsealWith } from "../seal";
+import { createClient, disableClient } from "../service-auth";
 import { createDoc, deleteDoc, listDocs, readDoc, updateDoc, writeDoc } from "../store";
 
 /**
@@ -24,6 +25,8 @@ export interface DeviceRecord {
   readonly createdAt: string;
   readonly pairedBy: string;
   readonly revoked: boolean;
+  /** The API client the charm's gateway mints its short-lived tokens from (rooms:read, rooms:write). */
+  readonly apiClientId: string;
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -43,6 +46,7 @@ const same = (a: string, b: string) => {
 /** Pairs a board to a workspace; the token goes to the board at its next check. */
 export async function addDevice(input: { workspaceId: string; deviceId: string; clientId: string; name: string; by: string }): Promise<PublicDevice> {
   const id = newId("dev");
+  const { client } = await createClient({ workspaceId: input.workspaceId, name: `Charm: ${input.name.trim().slice(0, 60) || "Charm"}`, scopes: ["rooms:read", "rooms:write"], by: input.by });
   const token = `bdv.${input.workspaceId}.${id}.${randomBytes(24).toString("base64url")}`;
   const record: DeviceRecord = {
     id,
@@ -54,6 +58,7 @@ export async function addDevice(input: { workspaceId: string; deviceId: string; 
     createdAt: new Date().toISOString(),
     pairedBy: input.by,
     revoked: false,
+    apiClientId: client.id,
   };
   await createDoc(recordKey(input.workspaceId, id), record);
   // A board paired again moves to its newest record; the older one stops at its next check.
@@ -94,6 +99,7 @@ export async function renameDevice(workspaceId: string, id: string, name: string
 export async function revokeDevice(workspaceId: string, id: string): Promise<PublicDevice | null> {
   const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) => (current === null ? null : { ...current, revoked: true }));
   if (next === null) return null;
+  await disableClient(workspaceId, next.apiClientId);
   const index = (await readDoc<{ workspaceId: string; id: string }>(indexKey(next.deviceId)))?.value;
   if (index?.id === id) await deleteDoc(indexKey(next.deviceId));
   return publicDevice(next);
