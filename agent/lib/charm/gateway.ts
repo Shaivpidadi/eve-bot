@@ -1,0 +1,77 @@
+import { randomUUID } from "node:crypto";
+
+import { httpHub } from "./hub-client";
+import { CharmSession } from "./session";
+import { realTimers } from "./types";
+import { httpVoice } from "./voice-client";
+
+/**
+ * The charm's gateway (docs/plan/charm.md, C4): the same in both homes. The
+ * Vercel route and the local socket server each call `prepareCharm` with
+ * the board's token before upgrading, so a bad token never gets a socket,
+ * then `attachCharm` with the `ws` socket they upgraded.
+ */
+export interface Prepared {
+  readonly hubBase: string;
+  readonly room: string;
+  readonly token: () => Promise<string>;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/** What `ws`'s WebSocket offers that the gateway uses. */
+export interface WsLike {
+  send(data: string | Uint8Array, options?: { binary?: boolean }): void;
+  close(code?: number, reason?: string): void;
+  on(event: "message", listener: (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => void): unknown;
+  on(event: "close" | "error", listener: () => void): unknown;
+}
+
+/** Trades the board's token for a session, or null when the hub refuses it. */
+export async function prepareCharm(input: {
+  readonly hubBase: string;
+  readonly deviceToken: string;
+  /** Sent with every hub call: the protection bypass, on a protected Vercel preview. */
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly fetcher?: typeof fetch;
+}): Promise<Prepared | null> {
+  const fetcher = input.fetcher ?? fetch;
+  const hubBase = input.hubBase.replace(/\/+$/, "");
+  const headers = input.headers ?? {};
+  const open = async () => {
+    const response = await fetcher(`${hubBase}/bot/v1/charm/session`, { method: "POST", headers: { ...headers, authorization: `Bearer ${input.deviceToken}` } });
+    if (!response.ok) return null;
+    return (await response.json()) as { room: string; token: string; expiresIn: number };
+  };
+  const first = await open();
+  if (first === null) return null;
+  let current = { token: first.token, until: Date.now() + (first.expiresIn - 60) * 1000 };
+  const token = async () => {
+    if (Date.now() < current.until) return current.token;
+    const next = await open();
+    if (next === null) throw new Error("The hub no longer accepts this charm.");
+    current = { token: next.token, until: Date.now() + (next.expiresIn - 60) * 1000 };
+    return current.token;
+  };
+  return { hubBase, room: first.room, token, headers };
+}
+
+/** Runs one charm conversation on an upgraded socket. */
+export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetch = fetch): CharmSession {
+  const withHeaders = ((url: string, init: RequestInit = {}) => fetcher(url, { ...init, headers: { ...prepared.headers, ...Object.fromEntries(new Headers(init.headers)) } })) as typeof fetch;
+  const voice = httpVoice({ baseUrl: prepared.hubBase, token: prepared.token, fetcher: withHeaders });
+  const hub = httpHub({ baseUrl: prepared.hubBase, token: prepared.token, room: prepared.room, fetcher: withHeaders });
+  const socket = {
+    sendText: (text: string) => ws.send(text),
+    sendBinary: (data: Uint8Array) => ws.send(data, { binary: true }),
+    close: (code: number, reason: string) => ws.close(code, reason),
+  };
+  const session = new CharmSession(socket, voice, hub, realTimers, randomUUID());
+  ws.on("message", (data, isBinary) => {
+    const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+    if (isBinary) session.onBinary(new Uint8Array(bytes));
+    else session.onText(bytes.toString("utf8"));
+  });
+  ws.on("close", () => session.onClose());
+  ws.on("error", () => session.onClose());
+  return session;
+}

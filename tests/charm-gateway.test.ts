@@ -1,0 +1,52 @@
+import { EventEmitter } from "node:events";
+
+import { describe, expect, it } from "vitest";
+
+import { attachCharm, prepareCharm } from "../agent/lib/charm/gateway";
+
+/** The charm's gateway glue (plan C4): session tokens, and a ws socket wired to a session. */
+function hub(status = 200) {
+  const calls: { url: string; auth: string | null; bypass: string | null }[] = [];
+  let minted = 0;
+  const fetcher = (async (url: string, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    calls.push({ url, auth: headers.get("authorization"), bypass: headers.get("x-vercel-protection-bypass") });
+    if (status !== 200) return new Response(null, { status });
+    minted += 1;
+    return Response.json({ room: "charm", token: `api-${minted}`, expiresIn: 61 });
+  }) as typeof fetch;
+  return { calls, fetcher };
+}
+
+describe("prepareCharm", () => {
+  it("trades the board's token for a session, and renews the API token before it runs out", async () => {
+    const { calls, fetcher } = hub();
+    const prepared = (await prepareCharm({ hubBase: "http://hub/", deviceToken: "bdv.x", headers: { "x-vercel-protection-bypass": "b" }, fetcher }))!;
+    expect(prepared.room).toBe("charm");
+    expect(calls[0]).toEqual({ url: "http://hub/bot/v1/charm/session", auth: "Bearer bdv.x", bypass: "b" });
+    // 61 s tokens are renewed a minute early, so the next ask renews.
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(await prepared.token()).toBe("api-2");
+  });
+
+  it("refuses a board the hub does not accept", async () => {
+    expect(await prepareCharm({ hubBase: "http://hub", deviceToken: "bad", fetcher: hub(401).fetcher })).toBeNull();
+  });
+});
+
+describe("attachCharm", () => {
+  it("passes text and binary frames to the session, and answers the device's hello", async () => {
+    const { fetcher } = hub();
+    const prepared = (await prepareCharm({ hubBase: "http://hub", deviceToken: "bdv.x", fetcher }))!;
+    const sent: unknown[] = [];
+    const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(data), close: () => undefined });
+    const session = attachCharm(ws as never, prepared, fetcher);
+    ws.emit("message", Buffer.from(JSON.stringify({ type: "hello", version: 1 })), false);
+    expect(JSON.parse(String(sent[0]))).toMatchObject({ type: "hello", audio_params: { sample_rate: 24000 } });
+    ws.emit("message", Buffer.from('{"type":"listen","state":"start","mode":"manual"}'), false);
+    ws.emit("message", Buffer.from([0xf8, 1]), true);
+    expect(session.state).toBe("listening");
+    ws.emit("close");
+    expect(session.state).toBe("closed");
+  });
+});
