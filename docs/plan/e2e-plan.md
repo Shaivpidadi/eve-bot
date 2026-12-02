@@ -509,6 +509,15 @@ connects **out** to eve-bot, and appears as a second computer kind. Every
 change it makes on the Mac goes through the approval ledger. The shared team
 computer stays as it is.
 
+**Divergence from the update plan, on purpose.** The update plan has the
+companion "connect out to eve-bot as an MCP connector". A connector is
+something the hub calls, and a serverless hub on Vercel cannot reach a Mac
+behind NAT or hold a socket to it. So the transport here is a store-backed
+call queue the companion polls (M1); the tools keep MCP's shape (names, JSON
+schemas, results as agent-desktop's MCP mode reports them), so a true MCP
+connection can replace the transport later without changing the Bots'
+tools. M1.0 records this as decision 0004.
+
 ### M0. Spikes (answer the open questions before code; one doc each)
 
 - **M0.1** agent-desktop's MCP mode: list its tools; mark each read
@@ -517,12 +526,24 @@ computer stays as it is.
   the companion wraps its CLI instead.
 - **M0.2** A separate macOS user: can that user's GUI session be driven
   while the owner is logged in (fast user switching), and what TCC grants
-  (Accessibility, Screen Recording) it needs. This decides whether
-  "separate user" is workable or needs a VM fallback.
-- **M0.3** Transport through Vercel: a serverless hub cannot hold a socket
-  to the Mac, so test long-poll over the store (below) for latency on Hobby.
+  (Accessibility, Screen Recording) it needs. Expect WindowServer and Screen
+  Recording to refuse a session that is not the active console session, so
+  the spike tries the fallback in the same week: a macOS VM (Tart, on
+  Virtualization.framework) signed in as the Bot user, or a dedicated Mac
+  left on that user's session. The spike ends with one of the three chosen.
+- **M0.3** Transport cost and latency on Hobby: an idle companion polling
+  all day must not cost a day of function time. Measure, over 24 h idle and
+  1 h busy: function GB-hours, invocations, store reads, and call latency,
+  for (a) a 25 s held long-poll and (b) adaptive polling: a short request
+  every 10 s while idle, held polls only while a call is pending or a Bot
+  used the Mac in the last 2 minutes. Also the hub's read per poll: one
+  small `mac/pending/<workspace>` index doc, never a `list`. Pick the
+  cheaper design that keeps busy latency under 2 s; the numbers go in 0004.
 
 ### M1. Transport: calls through the store, companion polls
+
+- **M1.0** `docs/decisions/0004-mac-transport.md`: why a polled call queue
+  instead of an MCP connector, M0.3's numbers, and when to revisit.
 
 ```
 Bot tool ─► hub writes mac/calls/<id> (createDoc) ─► companion long-polls
@@ -535,9 +556,11 @@ Bot tool ─► hub writes mac/calls/<id> (createDoc) ─► companion long-poll
   - M1.1.a Record + transitions, `tests/mac-calls.test.ts` (new): double claim
     refused; an expired call is never run; a result after expiry is dropped.
 - **M1.2** Routes (scope `hands:mac`, T3 tokens only): `GET
-  /bot/v1/hands/mac/poll` (holds up to 25 s), `POST
+  /bot/v1/hands/mac/poll` (held or short, per M0.3), `POST
   /bot/v1/hands/mac/calls/:id/result`, `POST /bot/v1/hands/mac/hello`
-  (advertises tools, version, allowlist hash).
+  (advertises tools, version, and the **full allowlist ruleset** with its
+  hash, so the hub can refuse an unlisted action before it asks anyone to
+  approve it; see M3.1).
 - **M1.3** Hub side waits with backoff reads; on Postgres it can use
   `listen/notify` later, not now.
 
@@ -566,16 +589,34 @@ Bot tool ─► hub writes mac/calls/<id> (createDoc) ─► companion long-poll
 
 ### M3. Approvals and kind
 
-- **M3.1** `ActionKind` gains `"mac.action"` in `agent/lib/actions.ts`; a
-  change call creates the action (`proposed`), the console shows an approval
-  card with a screenshot taken before; only `approved → executing` lets the
-  hub queue the call. Reads skip approval but are logged.
+- **M3.1** `ActionKind` gains `"mac.action"` in `agent/lib/actions.ts`. A
+  change call is first checked against the ruleset from the last `hello`;
+  outside it, the Bot gets a plain refusal and no approval card is made.
+  Inside it, the call creates the action (`proposed`), the console shows an
+  approval card with a screenshot taken before, and only `approved →
+  executing` lets the hub queue the call. The companion checks its own
+  root-owned file again before running anything: that file is the security
+  boundary, the hub's copy only spares the owner pointless cards. A `hello`
+  whose ruleset changed marks the Mac "allowlist changed" in the console
+  until the owner looks. Reads skip approval but are logged.
+  - M3.1.0 Tests: an unlisted change makes no action record; a call the
+    hub let through but the companion's file refuses fails as refused, never
+    runs.
   - M3.1.a Tests: a change call without an approved action is never queued;
     a replayed step reads the ledger instead of acting twice.
-- **M3.2** Kind `mac-companion` in `agent/lib/hands/kinds.ts`: screen yes
-  (capture only), browser yes, handover no, shell allowlisted. Widen
-  `Capabilities.shell` to `"none" | "allowlist" | "full"`; `lacking()` and
-  `describeKind()` updated with tests in `tests/kinds.test.ts`.
+- **M3.2** A second computer, not a second team computer. Today
+  `agent/lib/hands/types.ts` has `HandsKindId = "linux"` (the machine family
+  a `Hands` drives) and `agent/lib/hands/kinds.ts` has `HandsKindName` (where
+  it runs) with one `currentKind()`. Keep `currentKind()` meaning the shared
+  team computer, unchanged. Add:
+  - M3.2.a `HandsKindId` gains `"mac"`; `KINDS` gains `mac-companion`:
+    screen yes (capture only), browser yes, handover no, shell allowlisted.
+    Widen `Capabilities.shell` to `"none" | "allowlist" | "full"`;
+    `lacking()` and `describeKind()` updated, tests in `tests/kinds.test.ts`.
+  - M3.2.b Paired computers: `computers/<workspaceId>/<id>.json` records and
+    `pairedComputers(workspaceId)` listing them with kind, online state and
+    last poll. A Bot's tools and brief list the team computer plus paired
+    ones; nothing that uses `currentKind()` changes.
 - **M3.3** Console: the Mac in the computer list with online/offline, last
   poll, allowlist summary, and the kill switch.
 - **M3.4** Bot tools: `mac_*` tools exposed only when a Mac is paired and
