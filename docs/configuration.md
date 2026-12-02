@@ -162,6 +162,24 @@ the server, `npm run export -- --out ws.bot.gz` on the old store, set
 conflict per kind of document: the number that says whether Blob or disk is
 still enough.
 
+## Voice
+
+Off by default. Settings → Voice (or `BOT_VOICE=hosted|local`) turns on
+speech to text for the console's mic and for voice notes in the paired
+Telegram chat. Both go through one OpenAI-compatible audio API:
+
+| | Address (`BOT_VOICE_URL`) | Where the recording goes |
+| --- | --- | --- |
+| hosted | `https://api.openai.com/v1` unless set; needs `BOT_VOICE_KEY` | to that provider |
+| local | a server of yours that speaks `/audio/transcriptions`, such as a whisper.cpp server or Speaches | nowhere else |
+
+`BOT_VOICE_STT_MODEL` (default `whisper-1`), `BOT_VOICE_TTS_MODEL`
+(`tts-1`) and `BOT_VOICE_NAME` (`alloy`) name what the server offers.
+Recordings are up to 10 MB, about two minutes. A transcript goes into the
+message box (console) or is shown back with 🎙 (Telegram) before HQ acts on
+it. Replies stay text for now. Voice minutes are not yet counted in Usage:
+the audio API reports no cost, so check the provider's dashboard.
+
 ## Console, schedules, and deployment
 
 | Variable | Does |
