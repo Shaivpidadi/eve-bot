@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { CharmSession } from "../agent/lib/charm/session";
+import { APOLOGY, CharmSession } from "../agent/lib/charm/session";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** The charm session state machine (plan C1.4), on fake timers with a fake socket, voice and hub. */
@@ -64,6 +64,43 @@ describe("CharmSession", () => {
     expect(r.heard).toEqual([[0, 1, 2]]);
     expect(r.spoken).toEqual(["Hi there.", "Second one."]);
     expect(r.texts.map((t) => `${t.type}:${t.state ?? t.text ?? ""}`)).toEqual(["hello:", "stt:what's next", "llm:🤔", "tts:start", "tts:sentence_start", "tts:sentence_start", "tts:stop"]);
+    expect(r.session.state).toBe("idle");
+  });
+
+  it("stops speaking on abort and on a new press, and drops audio sent while not listening", async () => {
+    const r = rig({ packets: 500 });
+    r.session.onBinary(new Uint8Array([1]));
+    await talk(r);
+    expect(r.heard).toEqual([[0, 1, 2]]);
+    r.session.onText('{"type":"abort","reason":"wake_word_detected"}');
+    const sent = r.binary.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(r.binary.length).toBe(sent);
+    expect(r.texts.at(-1)).toMatchObject({ type: "tts", state: "stop" });
+    expect(r.session.state).toBe("idle");
+  });
+
+  it("runs no turn for silence, and closes after 45 s idle", async () => {
+    const r = rig({ words: "  " });
+    await talk(r);
+    expect(r.spoken).toEqual([]);
+    expect(r.texts.map((t) => t.type)).toEqual(["hello"]);
+    await vi.advanceTimersByTimeAsync(LIMITS.idleMs);
+    expect(r.closed).toEqual(["idle"]);
+    expect(r.session.state).toBe("closed");
+  });
+
+  it("apologises out loud when the hub fails", async () => {
+    const r = rig({
+      hub: {
+        // eslint-disable-next-line require-yield
+        async *turn() {
+          throw new Error("hub down");
+        },
+      },
+    });
+    await talk(r);
+    expect(r.spoken).toEqual([APOLOGY]);
     expect(r.session.state).toBe("idle");
   });
 });
