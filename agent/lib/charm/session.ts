@@ -27,6 +27,8 @@ export class CharmSession {
     private readonly hub: CharmHub,
     private readonly timers: CharmTimers,
     private readonly sessionId: string,
+    /** Where a failed turn is reported; the person only hears an apology. */
+    private readonly report: (error: unknown) => void = () => undefined,
   ) {
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
     this.arm(LIMITS.helloMs, "no hello");
@@ -78,8 +80,9 @@ export class CharmSession {
       this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
       await followReply({ hub: this.hub, words, signal: turn.signal, timers: this.timers, say });
-    } catch {
-      if (!turn.signal.aborted) await say(APOLOGY, APOLOGY).catch(() => undefined);
+    } catch (error) {
+      this.report(error);
+      if (!turn.signal.aborted) await say(APOLOGY, APOLOGY).catch((again: unknown) => this.report(again));
     } finally {
       if (this.turn === turn) {
         this.turn = null;

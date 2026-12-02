@@ -65,7 +65,9 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     sendBinary: (data: Uint8Array) => ws.send(data, { binary: true }),
     close: (code: number, reason: string) => ws.close(code, reason),
   };
-  const session = new CharmSession(socket, voice, hub, realTimers, randomUUID());
+  const sessionId = randomUUID();
+  const report = (error: unknown) => console.error(`[charm] ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+  const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report);
   ws.on("message", (data, isBinary) => {
     const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
     if (isBinary) session.onBinary(new Uint8Array(bytes));
