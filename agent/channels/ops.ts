@@ -394,6 +394,13 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   const id = session.id ?? "";
   const known = recordedLengths.get(id);
   if (known !== undefined) return known;
+  const length = await countRecorded(session);
+  if (id !== "") recordedLengths.set(id, length);
+  return length;
+}
+
+/** How many lines a session has recorded so far; not cached, so it suits a live session. */
+async function countRecorded(session: SessionReadable): Promise<number> {
   let length = 0;
   try {
     for await (const event of session.stream({ startIndex: -1, follow: false })) {
@@ -403,7 +410,6 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   } catch {
     // Unreadable: count it as empty rather than block the thread.
   }
-  if (id !== "") recordedLengths.set(id, length);
   return length;
 }
 
@@ -882,6 +888,25 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         console.error(`[bot] reset failed: ${message}`);
         return json({ error: `Could not start over: ${message.split("\n")[0]}`, detail: message.slice(0, 2_000) }, 500);
       }
+    }),
+
+    /**
+     * Where a room's thread ends now, in the stream's own cursor (earlier
+     * sessions, then the current one). A reader that starts there sees only
+     * what comes next: the charm reads its turn's reply this way (plan C1.5).
+     */
+    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, params, resolveSession }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const room = await resolveRoom(gate.access, params.room);
+      if (room instanceof Response) return room;
+      const live = await resolveSession(await addressOf(gate.access.workspaceId, room));
+      const state = await getRoomState(gate.access.workspaceId, room);
+      const sessionId = live?.id ?? state?.sessionId ?? null;
+      let length = 0;
+      for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
+      if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
+      return json({ room, length });
     }),
 
     /**

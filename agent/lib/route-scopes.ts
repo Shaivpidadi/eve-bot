@@ -41,6 +41,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "DELETE /bot/v1/memory/:slot/:id": "team:write",
 
   "GET /bot/v1/rooms/:room/stream": "rooms:read",
+  "GET /bot/v1/rooms/:room/length": "rooms:read",
   "GET /bot/v1/jobs/:jobId": "rooms:read",
   "GET /bot/v1/artifacts/:artifactId": "rooms:read",
   "GET /bot/v1/proposals/:actionId": "rooms:read",
