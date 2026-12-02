@@ -1,0 +1,69 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { followReply, HAND_OFF_LINE } from "../agent/lib/charm/reply";
+import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
+
+/** Following a turn and saying it (plan C1.4, C3.2). */
+beforeEach(() => {
+  vi.useFakeTimers({ now: 0 });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const replying = (events: HubEvent[]): CharmHub => ({
+  async *turn() {
+    for (const event of events) yield event;
+  },
+});
+
+const silent: CharmHub = {
+  // eslint-disable-next-line require-yield
+  async *turn(_words, signal) {
+    await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
+  },
+};
+
+function run(hub: CharmHub, signal = new AbortController().signal) {
+  const said: [string, string][] = [];
+  const end = followReply({ hub, words: "hi", signal, timers: realTimers, say: async (sentence, subtitle) => void said.push([sentence, subtitle]) });
+  return { said, end };
+}
+
+describe("followReply", () => {
+  it("says each sentence as it completes, naming the engine on the first subtitle only", async () => {
+    const r = run(replying([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "Hi there. Sec" }, { kind: "text", delta: "ond one" }, { kind: "done" }]));
+    expect(await r.end).toBe("done");
+    expect(r.said).toEqual([
+      ["Hi there.", "Claude · Hi there."],
+      ["Second one", "Second one"],
+    ]);
+  });
+
+  it("hands a silent turn off at 240 s, with a line saying so", async () => {
+    const r = run(silent);
+    await vi.advanceTimersByTimeAsync(LIMITS.handOffMs - 1);
+    expect(r.said).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await r.end).toBe("handed-off");
+    expect(r.said).toEqual([[HAND_OFF_LINE, HAND_OFF_LINE]]);
+  });
+
+  it("ends quietly when the person aborts", async () => {
+    const turn = new AbortController();
+    const r = run(silent, turn.signal);
+    turn.abort();
+    expect(await r.end).toBe("aborted");
+    expect(r.said).toEqual([]);
+  });
+
+  it("passes a hub failure on", async () => {
+    const failing: CharmHub = {
+      // eslint-disable-next-line require-yield
+      async *turn() {
+        throw new Error("hub down");
+      },
+    };
+    await expect(run(failing).end).rejects.toThrow("hub down");
+  });
+});
