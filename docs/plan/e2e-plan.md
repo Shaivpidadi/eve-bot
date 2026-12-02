@@ -162,3 +162,123 @@ Already seen while writing this plan, to verify in R2:
 
 Exit: the review doc is merged, the backlog has the ranked items, and every
 fix that blocks a track is scheduled before that track starts.
+
+## 3. Track S: state store on Postgres
+
+Goal: one schema and one set of migrations on Vercel (Neon or Supabase) and
+standalone (Docker Postgres or PGlite), behind the existing `Kv` /
+`updateDoc` surface (`agent/lib/store/kv.ts`, `agent/lib/store/index.ts`),
+plus `transaction()`.
+
+### S1. One contract test for every driver (before any new driver)
+
+- **S1.1** `tests/kv-contract.ts` (new): `kvContract(name, makeKv)` with
+  every promise `kv.ts` makes: create-only (`expectedVersion: null`),
+  matching and stale versions, unconditional put, delete, prefix `list`
+  (including `%` and `_` in keys), `putBytes` / `getBytes`, unicode, 1 MB
+  values.
+  - S1.1.a The suite plus `tests/kv-contract-memory.test.ts`.
+  - S1.1.b Run it for fs and the Blob fake (`tests/blob-fake.ts`); fix or
+    document any driver difference it finds.
+- **S1.2** `updateDoc` contract: 20 concurrent increments on one key end at
+  20; `mutate` returning `null` writes nothing; retries exhaust with a
+  throw, never a silent success.
+
+### S2. The adapter (`agent/lib/store/postgres.ts`, new; off unless chosen)
+
+Schema (migration 001):
+
+```sql
+create table kv (
+  key        text primary key,
+  value      text,            -- documents
+  bytes      bytea,           -- binary objects
+  version    bigint not null, -- opaque to callers, returned as text
+  updated_at timestamptz not null default now()
+);
+create index kv_key_prefix on kv (key text_pattern_ops);
+create table schema_migrations (id int primary key, applied_at timestamptz not null default now());
+```
+
+- **S2.1 Connection** (`postgres` driver for a URL; `@electric-sql/pglite`
+  for a directory or memory). Both behind one `Sql` function type so the
+  adapter is written once.
+  - S2.1.a Driver choice from `BOT_POSTGRES_URL` / `BOT_PGLITE_DIR`; unit test
+    on the parser.
+- **S2.2 Migrations**: embedded as a TypeScript array (eve loads every
+  module under `agent/`, so no loose `.sql` files there), applied once under
+  `pg_advisory_lock`.
+  - S2.2.a Runner + test: applying twice is a no-op; two runners at once
+    apply each migration once.
+- **S2.3 `get` / `put`**
+  - S2.3.a `put` with `undefined` → upsert, version + 1.
+  - S2.3.b `null` → `insert … on conflict do nothing`, zero rows →
+    `KvConflictError`; a version → `update … where version = $v`, zero rows
+    → `KvConflictError`.
+- **S2.4 `delete`, `list(prefix)`** with `like $1 escape '\'` and the prefix
+  escaped; `putBytes` / `getBytes`.
+- **S2.5** Run `kvContract` against PGlite in-process (no Docker in
+  `npm test`, as `vitest.config.ts` promises). A Docker Postgres run of the
+  same suite sits behind `BOT_TEST_PG_URL` and runs in CI as a service
+  container (S6.3).
+
+### S3. `transaction()` and `updateDoc` on Postgres
+
+- **S3.1** `transaction(fn)` in `agent/lib/store/index.ts`: on Postgres one
+  SQL transaction with a transaction-bound `Kv`; on other drivers it throws
+  "needs the Postgres store", so no caller quietly loses atomicity.
+- **S3.2** `updateDoc` on Postgres: `select … for update` inside a
+  transaction instead of read-then-CAS retries; same signature, same `null`
+  semantics.
+  - S3.2.a Test: 50 concurrent `updateDoc` across two `Kv` instances (two
+    "processes" on one PGlite) lose no increments and retry zero times.
+- **S3.3** First real caller: action + job journal in one transaction
+  (0001 rule 5 becomes atomic on Postgres; ordered writes stay as the
+  fallback elsewhere). Test: a thrown error after the first write leaves
+  neither.
+
+### S4. Choosing it, safely
+
+- **S4.1** `BOT_STORE=postgres` selects it. Nothing else does in this
+  release: a Vercel project that already has `DATABASE_URL` for something
+  else must keep Blob. Test in `tests/store.test.ts` for every combination
+  of `BOT_STORE`, `VERCEL`, Blob and Postgres variables.
+- **S4.2** Settings entry in `agent/lib/settings/registry.ts` (area
+  "Storage", scope deployment, sensitive URL), and `npm run setup` asks.
+- **S4.3** Health: `agent/lib/health.ts` reports the driver, migration
+  level and round-trip time; the console shows it.
+
+### S5. Both homes
+
+- **S5.1 Vercel**: Neon from the Marketplace; pooled URL; document in
+  `docs/configuration.md`. Exit test: QA suite on a preview with
+  `BOT_STORE=postgres`.
+- **S5.2 Standalone**: `postgres` profile in `docker-compose.yml`
+  (`postgres:17`, volume, healthcheck); `BOT_STORE=postgres` +
+  `BOT_POSTGRES_URL=postgres://…@postgres:5432/bot`. PGlite as the no-Docker
+  default for `npm run dev` (open question 1, recommendation in §8).
+- **S5.3 Postgres Workflow world** (decision 0002, now unblocked):
+  `@workflow/world-postgres` as an `optionalDependencies` entry pinned to
+  eve's `@workflow/*` line; the same compose profile; `npm run setup` and
+  `npm run reset` support. Test: the shared-world hop from
+  `docs/research/shared-world.md` as a QA check (`qa/checks/world.mjs`, new).
+
+### S6. Moving existing workspaces
+
+- **S6.1** `npm run export` from Blob or fs, `npm run import` into Postgres
+  (`agent/lib/store/transfer.ts` is driver-agnostic; verify). Test:
+  round-trip fs → PGlite → fs gives byte-identical documents and bytes.
+- **S6.2** Rehearsal on a copy: export a real workspace, import into a
+  scratch database, run `npm run qa`, compare job/bot/memory counts.
+- **S6.3** CI: a `postgres` service container job running the contract
+  suite with `BOT_TEST_PG_URL`.
+
+### S7. Decision 0003
+
+- **S7.1** `docs/decisions/0003-postgres-state.md`: which 0001 triggers it
+  answers (indexed queries for board, audit and budgets; multiple workers on
+  one self-hosted store), with R2.9's retry numbers as evidence, and when
+  Postgres becomes the default (after one release with no store bugs).
+
+Exit for S: §9 rows S-1 to S-6 pass on Vercel + Neon and on Docker
+standalone; Blob and fs deployments that did not opt in behave as before.
