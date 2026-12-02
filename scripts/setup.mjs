@@ -101,9 +101,19 @@ const set = (name, value) => lines.push([name, value]);
 
 say();
 if (platform === "standalone") {
-  note("Standalone Bot: the team's computer in Docker, storage on disk.");
+  note("Standalone Bot: the team's computer in Docker.");
   set("BOT_COMPUTER", "local");
-  set("BOT_STORE", "fs");
+  const storage = await choose("Where does Bot keep its records (the team, jobs, memory)?", [
+    "Files on disk (.data/), the simplest",
+    "Postgres inside this server (PGlite, in .data/pglite/): transactions, nothing to install",
+    "A Postgres server of mine (Docker's postgres profile, or any postgres:// address)",
+  ]);
+  if (storage === 1) set("BOT_STORE", "fs");
+  else {
+    note("Records in Postgres; computer backups stay on disk (.data/). See docs/configuration.md.");
+    set("BOT_STORE", "postgres");
+    if (storage === 3) set("BOT_POSTGRES_URL", await ask("Postgres address:", "postgres://bot:bot@localhost:5432/bot"));
+  }
   if (!dockerRunning()) {
     say("Docker does not seem to be running. The team's computer needs it before a Bot starts a job;");
     say("install Docker Desktop, OrbStack, or Colima, or point EVE_DOCKER_PATH at your docker CLI.");
