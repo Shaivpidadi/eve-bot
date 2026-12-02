@@ -52,6 +52,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/rooms/:room/cancel": "rooms:write",
   "POST /bot/v1/rooms/:room/reset": "rooms:write",
   "POST /bot/v1/proposals/:actionId": "rooms:write",
+  "POST /bot/v1/voice/transcribe": "rooms:write",
 
   "PATCH /bot/v1/jobs/:jobId": "jobs:write",
   "DELETE /bot/v1/jobs/:jobId": "jobs:write",

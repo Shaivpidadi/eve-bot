@@ -1194,6 +1194,27 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
 
     /** The still frame of a Bot's screen. Never wakes the computer. */
     /** Which EVE Bot this is, and whether the original has a newer one. */
+    /**
+     * Push-to-talk (plan V2): a recording in, its words out. The console shows
+     * them, and sends them as an ordinary message once the person agrees.
+     */
+    POST("/bot/v1/voice/transcribe", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { AUDIO_TYPES, LIMITS, openAiSpeech, speechConfig, SpeechError } = await import("../lib/speech/index");
+      const config = speechConfig(await effectiveEnv(gate.access.workspaceId));
+      if (config === null) return json({ error: "Voice is off. Turn it on in Settings, Voice." }, 400);
+      const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      if (!(AUDIO_TYPES as readonly string[]).includes(mime)) return json({ error: `Send a recording (${AUDIO_TYPES.join(", ")}).` }, 400);
+      if (Number(request.headers.get("content-length") ?? 0) > LIMITS.audioBytes) return json({ error: "That recording is too long; keep it under two minutes." }, 413);
+      const audio = new Uint8Array(await request.arrayBuffer());
+      try {
+        return json(await openAiSpeech(config).transcribe(audio, request.headers.get("content-type") ?? mime));
+      } catch (error) {
+        return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not transcribe that." }, 502);
+      }
+    }),
+
     /** API clients (docs/http.md) for the signed-in workspace: made, listed, disabled from the console (never with a token); a secret is shown once. */
     GET("/bot/v1/auth/clients", async (request) => {
       const gate = await authenticate(request);
