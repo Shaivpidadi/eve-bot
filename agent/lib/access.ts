@@ -39,7 +39,7 @@ export interface Profile {
 
 export type Gate =
   | { ok: true; access: Access }
-  | { ok: false; status: 400 | 401 | 503; error: string };
+  | { ok: false; status: 400 | 401 | 403 | 503; error: string };
 
 const COOKIE = "bot_console";
 const COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
@@ -185,6 +185,22 @@ async function accessFor(request: Request, workspaceId: string, owner: boolean):
 
 export async function authenticate(request: Request): Promise<Gate> {
   const token = presentedToken(request);
+  // An API token (plan T): it must verify, and carry the scope this route needs.
+  // Refused outright otherwise, wherever the server runs: its holder relies on it.
+  if (token !== null && hasBearer(request)) {
+    const { looksLikeToken, verifyToken } = await import("./service-tokens");
+    if (looksLikeToken(token)) {
+      const granted = await verifyToken(token);
+      if (granted === null) return { ok: false, status: 401, error: "unauthorized" };
+      const { scopeFor } = await import("./route-scopes");
+      const needed = scopeFor(request.method, new URL(request.url).pathname);
+      if (needed === null || !granted.scopes.includes(needed)) return { ok: false, status: 403, error: "forbidden" };
+      return {
+        ok: true,
+        access: { workspaceId: granted.workspaceId, user: `client:${granted.clientId}`, profile: { name: granted.clientId, avatarUrl: null, source: "none" }, owner: false },
+      };
+    }
+  }
   const matched = token === null || !tokensConfigured() ? null : tokenMatch(token);
   if (matched !== null) return { ok: true, access: await accessFor(request, matched.workspaceId, matched.owner) };
   // A caller that sends a Bearer token is relying on it: a wrong one is refused
