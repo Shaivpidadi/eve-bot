@@ -52,6 +52,13 @@ describe("charm devices", () => {
     expect(await devices.revokeDevice("acme", "dev_missing")).toBeNull();
   });
 
+  it("remember how far the charm has heard, only ever forward", async () => {
+    const { devices, added } = await paired();
+    expect(await devices.noteHeard("acme", added.id, 12)).toBe(12);
+    expect(await devices.noteHeard("acme", added.id, 5)).toBeNull();
+    expect((await devices.deviceForBoard(MAC, CLIENT))?.record.heard).toBe(12);
+  });
+
   it("move a board paired again to its newest record, and rename", async () => {
     const { devices, added } = await paired();
     const again = await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "", by: "owner" });

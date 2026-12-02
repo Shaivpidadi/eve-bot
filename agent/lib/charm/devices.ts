@@ -27,6 +27,8 @@ export interface DeviceRecord {
   readonly revoked: boolean;
   /** The API client the charm's gateway mints its short-lived tokens from (rooms:read, rooms:write). */
   readonly apiClientId: string;
+  /** How far into its room the charm has heard, in the stream's cursor; replies after it are news. */
+  readonly heard?: number;
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -93,6 +95,14 @@ export async function listDevices(workspaceId: string): Promise<PublicDevice[]> 
 export async function renameDevice(workspaceId: string, id: string, name: string): Promise<PublicDevice | null> {
   const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) => (current === null ? null : { ...current, name: name.trim().slice(0, 60) || current.name }));
   return next === null ? null : publicDevice(next);
+}
+
+/** Moves the charm's place in its room forward (never back). */
+export async function noteHeard(workspaceId: string, id: string, cursor: number): Promise<number | null> {
+  const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) =>
+    current === null || current.revoked || cursor <= (current.heard ?? 0) ? null : { ...current, heard: Math.floor(cursor) },
+  );
+  return next?.heard ?? null;
 }
 
 /** Revokes for good: the token stops at once, and the board is asked to pair again at its next boot. */

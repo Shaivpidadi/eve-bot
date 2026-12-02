@@ -3,7 +3,7 @@ import { CHARM_ROOM } from "../rooms";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
-import { listDevices, renameDevice, revokeDevice, verifyDeviceToken } from "./devices";
+import { listDevices, noteHeard, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode } from "./pairing";
 
@@ -45,14 +45,28 @@ export async function charmActivate(request: Request): Promise<Response> {
 }
 
 /** POST /bot/v1/charm/session: a device token in, a short-lived API token for its gateway out. */
+async function deviceOf(request: Request): Promise<DeviceRecord | null> {
+  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() ?? "";
+  return token === "" ? null : verifyDeviceToken(token);
+}
+
+/** POST /bot/v1/charm/heard: the gateway moves the charm's place in its room forward. */
+export async function charmHeard(request: Request): Promise<Response> {
+  if (!byAddress(callerAddress(request))) return json({ error: "Too many requests." }, 429);
+  const device = await deviceOf(request);
+  if (device === null) return json({ error: "unauthorized" }, 401);
+  const body = (await request.json().catch(() => null)) as { cursor?: unknown } | null;
+  if (typeof body?.cursor !== "number" || !Number.isFinite(body.cursor) || body.cursor < 0) return json({ error: "cursor is required" }, 400);
+  return json({ heard: (await noteHeard(device.workspaceId, device.id, body.cursor)) ?? device.heard ?? 0 });
+}
+
 export async function charmSession(request: Request): Promise<Response> {
   if (!byAddress(callerAddress(request))) return json({ error: "Too many requests." }, 429);
-  const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim() ?? "";
-  const device = token === "" ? null : await verifyDeviceToken(token);
+  const device = await deviceOf(request);
   const client = device === null ? null : await readClient(device.apiClientId);
   if (device === null || client === null || client.disabled) return json({ error: "unauthorized" }, 401);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
-  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn });
+  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: device.heard ?? null });
 }
 
 /** Settings → Devices, for the signed-in workspace. */
