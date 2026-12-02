@@ -1,0 +1,123 @@
+import { emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
+import { oggFromPackets } from "./ogg";
+import { followReply } from "./reply";
+import { Speaker } from "./speaker";
+import { LIMITS, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
+
+export const APOLOGY = "Sorry, something went wrong. Try again?";
+
+export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
+
+/**
+ * One charm conversation over one socket (docs/plan/charm.md, C1.4):
+ * hello → idle → listening → thinking → speaking → idle, with an abort from
+ * anywhere. Closes when no hello comes within 10 s, and after 45 s idle,
+ * which keeps under Vercel's cap and lets the device sleep.
+ */
+export class CharmSession {
+  state: SessionState = "hello";
+  private packets: Uint8Array[] = [];
+  private timer: unknown = null;
+  private turn: AbortController | null = null;
+  private readonly speaker: Speaker;
+
+  constructor(
+    private readonly socket: CharmSocket,
+    private readonly voice: CharmVoice,
+    private readonly hub: CharmHub,
+    private readonly timers: CharmTimers,
+    private readonly sessionId: string,
+  ) {
+    this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
+    this.arm(LIMITS.helloMs, "no hello");
+  }
+
+  onText(frame: string): void {
+    const message = parseDeviceMessage(frame);
+    if (message === null || this.state === "closed") return;
+    if (message.type === "hello") {
+      this.send(serverHello());
+      this.toIdle();
+    } else if (this.state === "hello") {
+      return;
+    } else if (message.type === "abort") {
+      this.abort();
+    } else if (message.type === "listen" && message.state === "start") {
+      this.abort();
+      this.state = "listening";
+      this.packets = [];
+      this.disarm();
+    } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
+      void this.answer(this.packets);
+    }
+  }
+
+  onBinary(data: Uint8Array): void {
+    if (this.state === "listening" && this.packets.length < LIMITS.maxPackets) this.packets.push(data);
+  }
+
+  /** The socket went away: stop everything. A turn already sent goes on in eve. */
+  onClose(): void {
+    this.turn?.abort();
+    this.turn = null;
+    this.disarm();
+    this.state = "closed";
+  }
+
+  private async answer(packets: readonly Uint8Array[]): Promise<void> {
+    this.state = "thinking";
+    const turn = new AbortController();
+    this.turn = turn;
+    const say = (sentence: string, subtitle: string) => {
+      this.state = "speaking";
+      return this.speaker.say(sentence, turn.signal, subtitle);
+    };
+    try {
+      const words = packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim();
+      if (turn.signal.aborted || words === "") return;
+      this.send({ type: "stt", text: words });
+      this.send(emotion("thinking"));
+      await followReply({ hub: this.hub, words, signal: turn.signal, timers: this.timers, say });
+    } catch {
+      if (!turn.signal.aborted) await say(APOLOGY, APOLOGY).catch(() => undefined);
+    } finally {
+      if (this.turn === turn) {
+        this.turn = null;
+        this.speaker.stop();
+        this.toIdle();
+      }
+    }
+  }
+
+  private abort(): void {
+    const turn = this.turn;
+    if (turn === null) return;
+    this.turn = null;
+    turn.abort();
+    this.speaker.stop();
+    this.toIdle();
+  }
+
+  private toIdle(): void {
+    if (this.state === "closed") return;
+    this.state = "idle";
+    this.arm(LIMITS.idleMs, "idle");
+  }
+
+  private arm(ms: number, reason: string): void {
+    this.disarm();
+    this.timer = this.timers.setTimeout(() => {
+      this.onClose();
+      this.socket.close(1000, reason);
+    }, ms);
+  }
+
+  private disarm(): void {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private send(message: ServerMessage): void {
+    if (this.state !== "closed") this.socket.sendText(encodeServerMessage(message, this.sessionId));
+  }
+}
