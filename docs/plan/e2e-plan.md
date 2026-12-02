@@ -95,3 +95,70 @@ G  engines (independent, small)
 
 The update plan's note that S5 waits for "the eve upgrade (track E)" is
 already satisfied: track E landed 14 Oct 2026 and `eve` is at 0.86.0.
+
+## 2. Track R: architecture review
+
+Goal: know what was built in a hurry before building on it, and make the
+gate in 0.3 one command.
+
+### R1. Gate tooling (lands first; every later commit uses it)
+
+- **R1.1 `npm run gate`** (`scripts/gate.mjs`, new)
+  - R1.1.a Count staged lines (lockfile excluded), fail at 200; unit test
+    for the counter in `tests/gate.test.ts` with fixture numstat output.
+  - R1.1.b Run related vitest files, then `npm test`, then `typecheck`;
+    `--build` adds the build. Exit non-zero on the first failure.
+- **R1.2 Install-matches-lock check**
+  - R1.2.a `tests/deps-lock.test.ts`: for `eve`, `ai`, `next`,
+    `@agent-browser/eve`, `durable-harness`, compare `node_modules/<pkg>/package.json`
+    with `package-lock.json`; fail with "run npm ci". Proof: the test fails
+    with eve 0.82.0 installed and passes after `npm ci`.
+
+Exit: `npm run gate` on a clean tree prints all green; on a 250-line staged
+diff it refuses.
+
+### R2. The walk (one doc commit per area, findings only)
+
+Write `docs/research/architecture-review.md` (new), one section per area,
+each with: how it works today (file:line), what breaks under load or
+failure, and a test that would prove it.
+
+| Task | Area | Start from | Questions to answer |
+|---|---|---|---|
+| R2.1 | HQ | `agent/agent.ts`, `agent/instructions.md` | What HQ owns vs what it delegates; what happens if HQ's turn dies mid-dispatch |
+| R2.2 | Job queue | `agent/lib/jobs.ts` (1,108 lines), `agent/lib/worker.ts` | Claim, lease, fence; every unconditional `writeDoc` on shared records |
+| R2.3 | Dispatch | `agent/lib/dispatch.ts`, `agent/lib/routing.ts` | Double dispatch on overlapping ticks; what the watchdog trusts |
+| R2.4 | Engines | `agent/lib/engines/` | Per-engine cancel, spend and crash paths; what a new engine must implement (feeds G) |
+| R2.5 | Team computer | `agent/lib/hands/`, `agent/lib/computer/runtime.ts` | Which callers bypass `Hands`; what a non-Linux kind breaks (feeds M) |
+| R2.6 | Connectors | `agent/lib/connectors.ts`, `agent/lib/connector-gate.ts` | Secret handling, OAuth refresh races, read vs write classification |
+| R2.7 | Approvals | `agent/lib/actions.ts` | Every transition has a test; `delivery_unknown` is reachable and visible |
+| R2.8 | Console API | `agent/channels/ops.ts` (1,948 lines), `agent/lib/access.ts` | Route-by-route auth check; tokens are read once at module load (feeds T) |
+| R2.9 | Store | `agent/lib/store/` | Measure `updateDoc` retries and conflicts under load (0001's third trigger; feeds S7) |
+
+Each R2 task is one docs commit plus, where the question needs a number,
+one test or script commit (for R2.9: a conflict counter in `updateDoc`
+behind `BOT_STORE_STATS=1`, and `tests/store-stats.test.ts`).
+
+Already seen while writing this plan, to verify in R2:
+
+1. A stale install fails 236 tests with no hint (R1.2).
+2. `agent/channels/ops.ts` is one 1,948-line module for every console route.
+3. Console tokens are long-lived env secrets mapped once at start; rotating
+   one needs a redeploy (T).
+4. `store()` picks Blob whenever `VERCEL=1`; a new driver must not change
+   what an existing deployment picks without an explicit opt-in (S4).
+5. `HandsKindId` is only `"linux"`, and `Capabilities.shell` is all or
+   nothing; a Mac needs an allowlisted shell (M3).
+6. Telegram handles text only (V3).
+
+### R3. Rank and file
+
+- **R3.1** Score each finding: severity (data loss, security, wrong answer,
+  annoyance) × likelihood × cost. One table in the review doc.
+- **R3.2** The top items become backlog entries (`docs/plan/backlog.md`,
+  new section "R. Review fixes") with size and done-criteria in the
+  backlog's own style; anything that blocks S, T, V, M or G is linked from
+  that track's first milestone here.
+
+Exit: the review doc is merged, the backlog has the ranked items, and every
+fix that blocks a track is scheduled before that track starts.
