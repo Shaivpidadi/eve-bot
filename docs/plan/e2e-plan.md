@@ -176,7 +176,10 @@ plus `transaction()`.
   every promise `kv.ts` makes: create-only (`expectedVersion: null`),
   matching and stale versions, unconditional put, delete, prefix `list`
   (including `%` and `_` in keys), `putBytes` / `getBytes`, unicode, 1 MB
-  values.
+  values, and `getBytes` on a **document** key returning its JSON as UTF-8:
+  `exportTo` (`agent/lib/store/transfer.ts:95`) reads every key that way,
+  so a driver that answers `null` there drops every document from an
+  export without an error.
   - S1.1.a The suite plus `tests/kv-contract-memory.test.ts`.
   - S1.1.b Run it for fs and the Blob fake (`tests/blob-fake.ts`); fix or
     document any driver difference it finds.
@@ -186,13 +189,22 @@ plus `transaction()`.
 
 ### S2. The adapter (`agent/lib/store/postgres.ts`, new; off unless chosen)
 
+Postgres holds **documents only**. Binary objects stay where they are
+today: full computer backups (`agent/lib/computer-backup.ts:346`) and
+rewind generations (`agent/lib/generations.ts:76`) are archives of tens to
+hundreds of MB, which Blob uploads in 50 MB parts (`agent/lib/store/blob.ts:40`)
+and which do not belong in Neon rows or in PGlite's WASM heap. The Postgres
+`Kv` is a composite: `get/put/delete/list` on documents go to Postgres;
+`putBytes/getBytes` go to a bytes backend (Blob on Vercel, `BOT_DATA_DIR` on
+disk standalone); `getBytes` on a document key returns the document's UTF-8;
+`list` merges both, sorted and de-duplicated, so export sees every key.
+
 Schema (migration 001):
 
 ```sql
 create table kv (
   key        text primary key,
-  value      text,            -- documents
-  bytes      bytea,           -- binary objects
+  value      text not null,   -- JSON documents
   version    bigint not null, -- opaque to callers, returned as text
   updated_at timestamptz not null default now()
 );
@@ -205,9 +217,20 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
   adapter is written once.
   - S2.1.a Driver choice from `BOT_POSTGRES_URL` / `BOT_PGLITE_DIR`; unit test
     on the parser.
+  - S2.1.b Pooled URLs (Neon's default goes through PgBouncer in
+    transaction mode): the `postgres` client is created with
+    `prepare: false`, and nothing relies on session state between queries.
+  - S2.1.c Bundling: `agent/lib/store/index.ts` imports every driver
+    statically today. The Postgres and PGlite drivers are loaded with
+    `await import()` only when selected, and PGlite (WASM and data files) is
+    kept out of the Vercel build (`externalDependencies`, as
+    `agent/agent.ts:83` does for durable-harness). Check: `npm run build`
+    output size with the store off is unchanged (±1%).
 - **S2.2 Migrations**: embedded as a TypeScript array (eve loads every
-  module under `agent/`, so no loose `.sql` files there), applied once under
-  `pg_advisory_lock`.
+  module under `agent/`, so no loose `.sql` files there). Each run is one
+  transaction that takes `pg_advisory_xact_lock` (released at commit, so it
+  survives transaction pooling), against the unpooled URL when one is set
+  (`BOT_POSTGRES_URL_UNPOOLED`, from Neon's `DATABASE_URL_UNPOOLED`).
   - S2.2.a Runner + test: applying twice is a no-op; two runners at once
     apply each migration once.
 - **S2.3 `get` / `put`**
@@ -216,7 +239,7 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
     `KvConflictError`; a version → `update … where version = $v`, zero rows
     → `KvConflictError`.
 - **S2.4 `delete`, `list(prefix)`** with `like $1 escape '\'` and the prefix
-  escaped; `putBytes` / `getBytes`.
+  escaped; the composite bytes path and the merged `list`.
 - **S2.5** Run `kvContract` against PGlite in-process (no Docker in
   `npm test`, as `vitest.config.ts` promises). A Docker Postgres run of the
   same suite sits behind `BOT_TEST_PG_URL` and runs in CI as a service
@@ -227,11 +250,14 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
 - **S3.1** `transaction(fn)` in `agent/lib/store/index.ts`: on Postgres one
   SQL transaction with a transaction-bound `Kv`; on other drivers it throws
   "needs the Postgres store", so no caller quietly loses atomicity.
-- **S3.2** `updateDoc` on Postgres: `select … for update` inside a
-  transaction instead of read-then-CAS retries; same signature, same `null`
-  semantics.
+- **S3.2** `updateDoc` on Postgres: one transaction that first takes
+  `pg_advisory_xact_lock(hashtext(key))`, then reads and writes. `select …
+  for update` alone is not enough: it locks nothing when the row does not
+  exist yet, so two first writers race on the insert. Same signature, same
+  `null` semantics.
   - S3.2.a Test: 50 concurrent `updateDoc` across two `Kv` instances (two
-    "processes" on one PGlite) lose no increments and retry zero times.
+    "processes" on one PGlite) lose no increments and retry zero times, both
+    on an existing key and on a key that does not exist yet.
 - **S3.3** First real caller: action + job journal in one transaction
   (0001 rule 5 becomes atomic on Postgres; ordered writes stay as the
   fallback elsewhere). Test: a thrown error after the first write leaves
@@ -254,7 +280,10 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
   `docs/configuration.md`. Exit test: QA suite on a preview with
   `BOT_STORE=postgres`.
 - **S5.2 Standalone**: `postgres` profile in `docker-compose.yml`
-  (`postgres:17`, volume, healthcheck); `BOT_STORE=postgres` +
+  (`postgres:17`, volume, healthcheck). The `bot` service sets `BOT_STORE: fs`
+  in `environment:`, which beats `.env`; change it to `${BOT_STORE:-fs}`
+  first, with a test that the rendered config (`docker compose config`)
+  honours `.env`. Then `BOT_STORE=postgres` +
   `BOT_POSTGRES_URL=postgres://…@postgres:5432/bot`. PGlite as the no-Docker
   default for `npm run dev` (open question 1, recommendation in §8).
 - **S5.3 Postgres Workflow world** (decision 0002, now unblocked):
@@ -276,9 +305,19 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
 ### S7. Decision 0003
 
 - **S7.1** `docs/decisions/0003-postgres-state.md`: which 0001 triggers it
-  answers (indexed queries for board, audit and budgets; multiple workers on
-  one self-hosted store), with R2.9's retry numbers as evidence, and when
-  Postgres becomes the default (after one release with no store bugs).
+  answers (multiple workers on one self-hosted store; atomic multi-record
+  writes through `transaction()`), with R2.9's retry numbers as evidence, and
+  when Postgres becomes the default (after one release with no store bugs).
+  It does **not** answer the indexed-queries trigger: one `kv` table gives
+  prefix scans and transactions, not indexes on job, audit or budget fields.
+  The decision names that as the follow-up (S8).
+
+### S8. Indexed queries (follow-up, not in this plan's release)
+
+- Generated columns or JSONB expression indexes on `kv` for the board (job
+  state, Bot, updated time), audit (action state, time) and budgets, or
+  relational tables for those three; scoped once S has run on real
+  deployments and R2.9 shows which listings are slow.
 
 Exit for S: §9 rows S-1 to S-6 pass on Vercel + Neon and on Docker
 standalone; Blob and fs deployments that did not opt in behave as before.
