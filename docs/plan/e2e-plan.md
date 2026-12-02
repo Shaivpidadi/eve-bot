@@ -282,3 +282,67 @@ create table schema_migrations (id int primary key, applied_at timestamptz not n
 
 Exit for S: §9 rows S-1 to S-6 pass on Vercel + Neon and on Docker
 standalone; Blob and fs deployments that did not opt in behave as before.
+
+## 4. Track T: service auth
+
+Goal: a client of the HTTP API (`docs/http.md`) holds a token that reaches
+one workspace and dies in minutes; the signing key rotates without signing
+out the console. The console's own sign-in (`bot_console` cookie in
+`agent/lib/access.ts`) is untouched by this track.
+
+### T1. Clients and their secrets
+
+- **T1.1** A client record per workspace: `auth/clients/<id>.json` with a
+  name, the scopes it may ask for, a hashed secret (sha256, compared in
+  constant time as `tokenMatch` already does), created and last-used
+  times, and `disabled`.
+  - T1.1.a Record type + create/disable functions in `agent/lib/service-auth.ts`
+    (new), tests in `tests/service-auth.test.ts` (new).
+- **T1.2** Owner-only routes in `agent/channels/ops.ts`:
+  `POST /bot/v1/auth/clients` (returns the secret once),
+  `GET` (no secrets), `DELETE /bot/v1/auth/clients/:id`.
+  - T1.2.a Routes + tests: a tenant token gets 403; the secret never appears
+    in `GET` or in logs.
+- **T1.3** Console: Settings → API clients (list, create with copy-once
+  secret, disable).
+
+### T2. Signing keys
+
+- **T2.1** Keys in the store at `auth/keys.json`: `{ kid, secret (sealed with
+  agent/lib/seal.ts), createdAt, state: active | verifying | retired }`. One
+  `active`; previous ones stay `verifying` for the longest token lifetime +
+  skew, then `retired`.
+  - T2.1.a First key made on first use (`createDoc`, so two instances agree).
+- **T2.2 Rotate**: `POST /bot/v1/auth/keys/rotate` (owner) makes a new
+  `active`, demotes the old to `verifying`; an `updateDoc` with the guard
+  "exactly one active".
+  - T2.2.a Test: tokens signed before rotation verify until they expire;
+    after `retired` they fail; the console cookie keeps working throughout.
+
+### T3. Tokens
+
+- **T3.1 Exchange**: `POST /bot/v1/auth/token` with client id + secret →
+  JWT (HS256 via `jose`, already a dependency): `iss` deployment, `aud`
+  `bot/v1`, `sub` client id, `ws` workspace, `scope`, `iat`, `exp` (default
+  5 min, max 15), `jti`, header `kid`.
+  - T3.1.a Mint + verify functions, pure, with fixed clocks in tests.
+  - T3.1.b The route; rate-limited per client (10/min) by a counter doc.
+- **T3.2 Gate**: `agent/lib/access.ts` accepts `Bearer <jwt>` next to console
+  tokens. A verified token yields `Access { workspaceId: ws, owner: false }`
+  and its scopes; anything else is 401 with no hint which part failed.
+  - T3.2.a Tests: expired, wrong `aud`, wrong `kid`, `alg: none`, tampered
+    payload, a `ws` that is not the client's, a disabled client (checked on
+    each request; cached at most 30 s), 30 s clock skew allowed.
+- **T3.3 Scopes**: `rooms:write`, `rooms:read`, `jobs:write`, `team:read`,
+  `connectors:write`, `hands:mac` (for M). Each route in `ops.ts` declares
+  its scope; one table test walks every route and fails if one has none.
+
+### T4. Docs and QA
+
+- **T4.1** `docs/http.md`: getting a token, refreshing before expiry,
+  rotating, revoking. `docs/safety.md`: what a leaked token reaches.
+- **T4.2** `qa/checks/auth.mjs` (new): create client → token → call →
+  rotate → old token still works → disable client → 401; and a token for
+  workspace `qa` cannot read `default`.
+
+Exit for T: §9 rows T-1 to T-4 pass on a Vercel preview and on standalone.
