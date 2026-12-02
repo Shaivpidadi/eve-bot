@@ -50,6 +50,12 @@ test lands in the same commit as the code, never after.
 
 A change too big for 200 lines is split along seams that each stay green:
 interface, then implementation behind a flag that is off, then the switch.
+Pure functions land first with their tests; wiring into a large module
+(`agent/channels/ops.ts`) lands after, as a small diff. Recorded fixtures
+(audio clips, Telegram updates, CLI event streams) go in their own commit
+before the test that reads them. The cap stays at 200 and counts tests: a
+commit that cannot meet it with a real test is split, not given a thinner
+test.
 
 ### 0.4 The PR gate (before merging a milestone)
 
@@ -109,10 +115,12 @@ gate in 0.3 one command.
   - R1.1.b Run related vitest files, then `npm test`, then `typecheck`;
     `--build` adds the build. Exit non-zero on the first failure.
 - **R1.2 Install-matches-lock check**
-  - R1.2.a `tests/deps-lock.test.ts`: for `eve`, `ai`, `next`,
-    `@agent-browser/eve`, `durable-harness`, compare `node_modules/<pkg>/package.json`
-    with `package-lock.json`; fail with "run npm ci". Proof: the test fails
-    with eve 0.82.0 installed and passes after `npm ci`.
+  - R1.2.a `tests/deps-lock.test.ts`: for every direct dependency and
+    devDependency in `package.json`, compare `node_modules/<pkg>/package.json`
+    with `package-lock.json`'s `packages["node_modules/<pkg>"].version`; fail
+    listing every stale package and "run npm ci". Optional dependencies that
+    are absent are skipped. Proof: the test fails with eve 0.82.0 installed
+    and passes after `npm ci`.
 
 Exit: `npm run gate` on a clean tree prints all green; on a 250-line staged
 diff it refuses.
@@ -663,6 +671,7 @@ standalone, and the run-book passes once on a real Mac.
 | Locally: Docker Postgres or PGlite as the default? | PGlite for `npm run dev` and tests; Docker Postgres for the compose standalone server | No Docker for a developer; a real server for several workers (0001's trigger) | S5.2 |
 | Speech providers first? | One OpenAI-compatible adapter: OpenAI hosted, and a local OpenAI-compatible server | One code path; local and hosted differ by URL | V1.2 |
 | agent-desktop's MCP mode enough? | Spike first; wrap its CLI only for what is missing | Avoids a second server unless needed | M0.1 |
+| Separate macOS user workable? | Assume not until M0.2 proves it; keep a Tart VM or a dedicated Mac ready | Background sessions are usually refused screen capture and input | M0.2 |
 | Electron shell or menu-bar app? | Neither at first: a headless LaunchAgent, menu-bar later | Smallest thing that can be tested; UI is not on the critical path | M2.1 |
 
 ## 9. End-to-end test matrix
@@ -677,13 +686,14 @@ the track is not done until its rows pass in every home marked.
 | S-1 | Hire a Bot, run a job, approve an email, cancel a job, all on Postgres | ✓ | ✓ | ✓ | `qa/checks/jobs.mjs` with `BOT_STORE=postgres` |
 | S-2 | Two server processes claim the same job: one wins | | ✓ | ✓ | new check, two workers |
 | S-3 | Crash mid-job, resume from the journal | ✓ | ✓ | ✓ | `qa/checks/resume.mjs` (`BOT_QA=1`) |
-| S-4 | Export from Blob/fs, import to Postgres, counts and bytes match | ✓ | ✓ | ✓ | S6.1 script |
+| S-4 | Export from Blob/fs, import to Postgres, export again: every document and binary object is in both files | ✓ | ✓ | ✓ | S6.1 script |
 | S-5 | Restart and rebuild: a conversation survives (Postgres world) | | ✓ | | `qa/checks/world.mjs` |
 | S-6 | Deployment without `BOT_STORE=postgres` still uses Blob/fs | ✓ | ✓ | ✓ | `/bot/v1/health` driver field |
 | T-1 | Client → token → call → expiry → 401 | ✓ | ✓ | ✓ | `qa/checks/auth.mjs` |
 | T-2 | Rotate key: old tokens valid until expiry, console stays signed in | ✓ | ✓ | ✓ | same |
 | T-3 | Token for one workspace cannot reach another | ✓ | ✓ | ✓ | same |
 | T-4 | Disabled client is refused within 30 s | ✓ | | ✓ | same |
+| T-5 | A forged or expired Bearer gets 401, even on an open dev server or a Vercel-protected host | ✓ | ✓ | ✓ | same |
 | V-1 | Console push-to-talk: transcript, then reply | ✓ | ✓ | ✓ | `qa/checks/voice.mjs` + manual browser pass |
 | V-2 | Telegram voice note in, voice reply out | ✓ | | ✓ | manual with a test bot, recorded |
 | V-3 | Voice off: no button, route answers 400 | ✓ | ✓ | ✓ | `qa/checks/voice.mjs` |
@@ -701,7 +711,10 @@ Load and failure checks (run once per milestone that touches them):
 - 50 concurrent `updateDoc` on one key (store), 100 token verifications/s
   (auth), 20 queued Mac calls with the companion offline then online.
 - Kill the database mid-job (D): the job is retried, never closed as done.
-- Clock skew of ±60 s between companion and hub: tokens still refresh.
+- Companion clock off by ±10 minutes: it still refreshes on time, because
+  it schedules from `expires_in`, not from `exp` (T3.1).
+- Mac companion idle for 24 h on Vercel Hobby: function time and store
+  reads within what M0.3 measured.
 
 ## 10. Definition of done (whole plan)
 
@@ -710,5 +723,10 @@ Load and failure checks (run once per milestone that touches them):
 3. `docs/configuration.md`, `docs/http.md`, `docs/safety.md`,
    `docs/updating.md` and the README describe what shipped; decision 0003
    is merged.
-4. A release (`chore(release): 0.9.0`) with a changelog entry per track,
-   cut only after one week on a real deployment with no store or auth bugs.
+4. Releases in three steps, so the riskiest track holds nothing else back,
+   each cut after one week on a real deployment with no store or auth bugs
+   in what it ships:
+   - **0.9.0**: R, S, T.
+   - **0.10.0**: V, G.
+   - **0.11.0**: M (and any S8 indexes by then).
+   Each release has a changelog entry per track it ships.
