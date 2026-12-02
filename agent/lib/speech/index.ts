@@ -1,0 +1,100 @@
+/**
+ * Speech to text and text to speech behind one interface (plan, track V):
+ * the console's push-to-talk and Telegram voice notes go through it.
+ *
+ * One adapter covers hosted and local: OpenAI's audio API
+ * (`/audio/transcriptions`, `/audio/speech`), which local servers such as a
+ * whisper.cpp server or Speaches also speak. Hosted and local differ by
+ * address and key, set in Settings (Voice).
+ */
+export interface Speech {
+  readonly name: string;
+  transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string }): Promise<{ readonly text: string }>;
+  speak(text: string, options?: { readonly voice?: string }): Promise<{ readonly audio: Uint8Array; readonly mime: string }>;
+}
+
+/** What one request may carry: about two minutes of compressed speech, and a long paragraph back. */
+export const LIMITS = { audioBytes: 10 * 1024 * 1024, speakChars: 4_000 } as const;
+/** The recordings a browser or Telegram sends. */
+export const AUDIO_TYPES = ["audio/webm", "audio/mp4", "audio/ogg", "audio/mpeg", "audio/wav"] as const;
+
+export class SpeechError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "SpeechError";
+  }
+}
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+export interface SpeechConfig {
+  readonly baseUrl: string;
+  readonly apiKey: string | null;
+  readonly sttModel: string;
+  readonly ttsModel: string;
+  readonly voice: string;
+}
+
+/** Voice settings, or null when voice is off (the default). */
+export function speechConfig(env: Env = process.env): SpeechConfig | null {
+  const mode = env.BOT_VOICE?.trim().toLowerCase();
+  if (mode !== "hosted" && mode !== "local") return null;
+  const url = env.BOT_VOICE_URL?.trim() || (mode === "hosted" ? "https://api.openai.com/v1" : "");
+  if (url === "") return null;
+  return {
+    baseUrl: url.replace(/\/+$/, ""),
+    apiKey: env.BOT_VOICE_KEY?.trim() || null,
+    sttModel: env.BOT_VOICE_STT_MODEL?.trim() || "whisper-1",
+    ttsModel: env.BOT_VOICE_TTS_MODEL?.trim() || "tts-1",
+    voice: env.BOT_VOICE_NAME?.trim() || "alloy",
+  };
+}
+
+const extension = (mime: string) => ({ "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" })[mime.split(";")[0]!.trim()] ?? "bin";
+
+async function failure(response: Response, what: string): Promise<SpeechError> {
+  const detail = (await response.text().catch(() => "")).slice(0, 200);
+  if (response.status === 401 || response.status === 403) return new SpeechError(`The voice provider refused the key (${response.status}). Check Settings, Voice.`, 502);
+  if (response.status === 413) return new SpeechError("That recording is too large for the voice provider.", 413);
+  if (response.status === 429) return new SpeechError("The voice provider is busy or out of quota; try again in a minute.", 503);
+  return new SpeechError(`The voice provider could not ${what} (${response.status})${detail ? `: ${detail}` : ""}.`, 502);
+}
+
+/** The OpenAI-compatible adapter. No retries: a 4xx will not change, and the person can press again. */
+export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch, timeoutMs = 60_000): Speech {
+  const auth: Record<string, string> = config.apiKey === null ? {} : { authorization: `Bearer ${config.apiKey}` };
+  const send = (path: string, init: RequestInit & { headers?: Record<string, string> }) =>
+    fetcher(`${config.baseUrl}${path}`, { ...init, headers: { ...auth, ...init.headers }, signal: AbortSignal.timeout(timeoutMs) }).catch((error: unknown) => {
+      throw new SpeechError(`The voice provider did not answer: ${error instanceof Error ? error.message : String(error)}.`, 504);
+    });
+  return {
+    name: new URL(config.baseUrl).host,
+    async transcribe(audio, mime, options = {}) {
+      if (audio.byteLength === 0) throw new SpeechError("The recording is empty.", 400);
+      if (audio.byteLength > LIMITS.audioBytes) throw new SpeechError("That recording is longer than two minutes or so; send a shorter one.", 413);
+      const form = new FormData();
+      form.append("file", new Blob([audio.slice()], { type: mime }), `speech.${extension(mime)}`);
+      form.append("model", config.sttModel);
+      if (options.language) form.append("language", options.language);
+      const response = await send("/audio/transcriptions", { method: "POST", body: form });
+      if (!response.ok) throw await failure(response, "transcribe it");
+      const body = (await response.json().catch(() => null)) as { text?: unknown } | null;
+      if (typeof body?.text !== "string") throw new SpeechError("The voice provider answered without a transcript.", 502);
+      return { text: body.text.trim() };
+    },
+    async speak(text, options = {}) {
+      const words = text.trim();
+      if (words === "") throw new SpeechError("Nothing to say.", 400);
+      const response = await send("/audio/speech", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: "mp3" }),
+      });
+      if (!response.ok) throw await failure(response, "speak it");
+      return { audio: new Uint8Array(await response.arrayBuffer()), mime: "audio/mpeg" };
+    },
+  };
+}
