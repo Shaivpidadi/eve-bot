@@ -92,13 +92,33 @@ function documents(sql: Sql, bytes: Kv, name: string): Kv {
 }
 
 /**
+ * One migrated connection per database per process, kept on `globalThis`:
+ * eve's dev runtime loads this module afresh for each request, and a second
+ * PGlite on one directory neither sees the first one's writes nor survives
+ * long; on a server, each copy would hold a pool of its own. In-memory PGlite
+ * (`dir: null`) is never shared: each store is its own database.
+ */
+const OPENED = Symbol.for("bot.store.postgres.opened");
+
+function shared(key: string | null, open: () => Promise<Sql>): Promise<Sql> {
+  if (key === null) return open();
+  const all = ((globalThis as { [OPENED]?: Map<string, Promise<Sql>> })[OPENED] ??= new Map());
+  const existing = all.get(key);
+  if (existing !== undefined) return existing;
+  const opening = open();
+  all.set(key, opening);
+  opening.catch(() => all.delete(key));
+  return opening;
+}
+
+/**
  * The Postgres store as `store()` hands it out: synchronous to create, and it
  * opens the connection and applies migrations on first use (over the unpooled
  * URL when one is configured). A failed start is retried on the next call.
  */
 export function lazyPostgresKv(config: SqlConfig, bytes: Kv): TransactionalKv {
   let ready: Promise<TransactionalKv> | undefined;
-  const open = async (): Promise<TransactionalKv> => {
+  const connect = async (): Promise<Sql> => {
     if (config.driver === "pglite" && config.dir !== null) await mkdir(config.dir, { recursive: true });
     const sql = await openSql(config);
     try {
@@ -112,8 +132,10 @@ export function lazyPostgresKv(config: SqlConfig, bytes: Kv): TransactionalKv {
       await sql.close().catch(() => undefined);
       throw error;
     }
-    return postgresKv(sql, bytes, config.driver);
+    return sql;
   };
+  const key = config.driver === "postgres" ? `postgres:${config.url}` : config.dir === null ? null : `pglite:${config.dir}`;
+  const open = async (): Promise<TransactionalKv> => postgresKv(await shared(key, connect), bytes, config.driver);
   const kv = () =>
     (ready ??= open().catch((error: unknown) => {
       ready = undefined;
