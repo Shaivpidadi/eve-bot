@@ -23,6 +23,12 @@ export const MIGRATIONS: readonly { readonly id: number; readonly statements: re
       "create index kv_key_prefix on kv (key text_pattern_ops)",
     ],
   },
+  {
+    id: 2,
+    // One counter for every write, so a deleted and re-created document never
+    // takes a version an old reader still holds.
+    statements: ["create sequence kv_version"],
+  },
 ];
 
 /** Any constant both runners agree on: one advisory lock for migrations. */
