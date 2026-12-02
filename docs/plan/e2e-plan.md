@@ -409,3 +409,96 @@ interface Speech {
   console route returns non-empty text; skipped when voice is off.
 
 Exit for V: §9 rows V-1 to V-3 pass with a hosted and with a local provider.
+
+## 6. Track M: Mac hands (un-parks D3.3 and D3.4)
+
+Goal: a small Mac companion runs agent-desktop and agent-browser natively,
+connects **out** to eve-bot, and appears as a second computer kind. Every
+change it makes on the Mac goes through the approval ledger. The shared team
+computer stays as it is.
+
+### M0. Spikes (answer the open questions before code; one doc each)
+
+- **M0.1** agent-desktop's MCP mode: list its tools; mark each read
+  (screenshot, accessibility tree, window list) or change (click, type,
+  launch, write file). If its MCP mode lacks a tool the companion needs,
+  the companion wraps its CLI instead.
+- **M0.2** A separate macOS user: can that user's GUI session be driven
+  while the owner is logged in (fast user switching), and what TCC grants
+  (Accessibility, Screen Recording) it needs. This decides whether
+  "separate user" is workable or needs a VM fallback.
+- **M0.3** Transport through Vercel: a serverless hub cannot hold a socket
+  to the Mac, so test long-poll over the store (below) for latency on Hobby.
+
+### M1. Transport: calls through the store, companion polls
+
+```
+Bot tool ─► hub writes mac/calls/<id> (createDoc) ─► companion long-polls
+          ◄─ hub waits on the doc (timeout) ◄── companion posts result (updateDoc)
+```
+
+- **M1.1** Call record: `{ id, tool, args, state: queued | claimed | done |
+  failed | expired, actionId?, result?, claimedAt, deadline }`, with
+  single-claim by CAS (same shape as a job claim).
+  - M1.1.a Record + transitions, `tests/mac-calls.test.ts` (new): double claim
+    refused; an expired call is never run; a result after expiry is dropped.
+- **M1.2** Routes (scope `hands:mac`, T3 tokens only): `GET
+  /bot/v1/hands/mac/poll` (holds up to 25 s), `POST
+  /bot/v1/hands/mac/calls/:id/result`, `POST /bot/v1/hands/mac/hello`
+  (advertises tools, version, allowlist hash).
+- **M1.3** Hub side waits with backoff reads; on Postgres it can use
+  `listen/notify` later, not now.
+
+### M2. The companion (`companion/`, new, outside `agent/` and `src/`)
+
+- **M2.1** Start headless: a Node CLI run by a LaunchAgent of the separate
+  user; menu-bar UI later (open question 4, §8).
+  - M2.1.a Pairing: owner makes a one-time code in the console; the
+    companion trades it for client credentials (T1) and keeps them in the
+    macOS Keychain of the companion user.
+  - M2.1.b Poll loop with jittered backoff, refresh tokens before expiry,
+    stop cleanly on SIGTERM.
+- **M2.2** Executors: agent-desktop (MCP client to its local server) and
+  agent-browser (the Mac's own Chrome profile for that user).
+- **M2.3** Allowlist: `/Library/Application Support/eve-bot/allowlist.json`,
+  owned by root, read-only to the companion user: allowed apps, URL hosts,
+  shell commands as exact argv prefixes, folders it may write. The
+  companion refuses anything outside it **before** asking for approval.
+  - M2.3.a Matcher + tests: path traversal, `sh -c`, symlinked folders,
+    `open -a` of an unlisted app, case tricks on APFS.
+- **M2.4** Kill switch: "Stop" in the companion and "Disconnect Mac" in the
+  console (disables the client; the next poll gets 401).
+- **M2.5** Tests: `companion/` has its own vitest config; root `npm test`
+  runs it too. Executors are faked; one manual script exercises the real
+  ones on a Mac.
+
+### M3. Approvals and kind
+
+- **M3.1** `ActionKind` gains `"mac.action"` in `agent/lib/actions.ts`; a
+  change call creates the action (`proposed`), the console shows an approval
+  card with a screenshot taken before; only `approved → executing` lets the
+  hub queue the call. Reads skip approval but are logged.
+  - M3.1.a Tests: a change call without an approved action is never queued;
+    a replayed step reads the ledger instead of acting twice.
+- **M3.2** Kind `mac-companion` in `agent/lib/hands/kinds.ts`: screen yes
+  (capture only), browser yes, handover no, shell allowlisted. Widen
+  `Capabilities.shell` to `"none" | "allowlist" | "full"`; `lacking()` and
+  `describeKind()` updated with tests in `tests/kinds.test.ts`.
+- **M3.3** Console: the Mac in the computer list with online/offline, last
+  poll, allowlist summary, and the kill switch.
+- **M3.4** Bot tools: `mac_*` tools exposed only when a Mac is paired and
+  online; the brief says which computer is which.
+
+### M4. Docs, safety and QA
+
+- **M4.1** `docs/safety.md`: what the Mac user can reach, the allowlist,
+  approvals; why D3.3 was parked and which conditions now hold.
+- **M4.2** `qa/checks/mac.mjs` (new) with a fake companion (a script that
+  polls and answers): pairing, read call, change call blocked until approved,
+  disconnect → 401, expired call never runs.
+- **M4.3** Manual run-book on a real Mac: the risk table's fallbacks
+  (keychain unreachable, an app with poor accessibility data driven through
+  its web version instead).
+
+Exit for M: §9 rows M-1 to M-6 pass with the fake companion on Vercel and
+standalone, and the run-book passes once on a real Mac.
