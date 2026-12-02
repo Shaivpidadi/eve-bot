@@ -502,3 +502,80 @@ Bot tool ─► hub writes mac/calls/<id> (createDoc) ─► companion long-poll
 
 Exit for M: §9 rows M-1 to M-6 pass with the fake companion on Vercel and
 standalone, and the run-book passes once on a real Mac.
+
+## 7. Track G: engines
+
+- **G1 Gemini on the owner's plan** (`gemini-local`, the Gemini CLI on the
+  team computer, as `claude-code-local` and `codex-local` run today)
+  - G1.1 Add to `ENGINES`, `LOCAL_ENGINES`, labels and names in
+    `agent/lib/engines/index.ts`; pin the CLI in `CLI_PACKAGES`
+    (`agent/lib/engines/local.ts`). Tests: `tests/engines.test.ts`,
+    `tests/engine-choice.test.ts` cover the new name everywhere.
+  - G1.2 Start flags and the MCP config that points the CLI at
+    `/bot/v1/engine/mcp` with the run's secret; parse its JSON event stream
+    into the Bot's thread. Recorded-stream fixture test in
+    `tests/local-engines.test.ts`.
+  - G1.3 Settings → Engines: sign-in (API key, or the CLI's own login
+    saved as for Codex). Cancel and crash recovery reuse the process-group
+    path; one test each.
+  - G1.4 QA with `QA_JOBS=1`: one small job on `gemini-local` closes with a
+    verified result.
+- **G2 Grok, only on demand**: open when two or more owners ask (issue
+  label `engine:grok`). Same steps as G1; no work before that.
+
+## 8. Open questions: recommendations to confirm
+
+| Question | Recommendation | Why | Decided in |
+|---|---|---|---|
+| Locally: Docker Postgres or PGlite as the default? | PGlite for `npm run dev` and tests; Docker Postgres for the compose standalone server | No Docker for a developer; a real server for several workers (0001's trigger) | S5.2 |
+| Speech providers first? | One OpenAI-compatible adapter: OpenAI hosted, and a local OpenAI-compatible server | One code path; local and hosted differ by URL | V1.2 |
+| agent-desktop's MCP mode enough? | Spike first; wrap its CLI only for what is missing | Avoids a second server unless needed | M0.1 |
+| Electron shell or menu-bar app? | Neither at first: a headless LaunchAgent, menu-bar later | Smallest thing that can be tested; UI is not on the critical path | M2.1 |
+
+## 9. End-to-end test matrix
+
+Homes: **L** local dev (PGlite), **D** Docker standalone (Postgres
+profile), **V** Vercel preview (Neon). Each row is a QA check or a script;
+the track is not done until its rows pass in every home marked.
+
+| ID | Flow | L | D | V | How |
+|---|---|---|---|---|---|
+| X-1 | Existing suite still passes (roster, memory, connectors, jobs, stranded, resume, rewind, access) | ✓ | ✓ | ✓ | `npm run qa`, `QA_JOBS=1` once per track |
+| S-1 | Hire a Bot, run a job, approve an email, cancel a job, all on Postgres | ✓ | ✓ | ✓ | `qa/checks/jobs.mjs` with `BOT_STORE=postgres` |
+| S-2 | Two server processes claim the same job: one wins | | ✓ | ✓ | new check, two workers |
+| S-3 | Crash mid-job, resume from the journal | ✓ | ✓ | ✓ | `qa/checks/resume.mjs` (`BOT_QA=1`) |
+| S-4 | Export from Blob/fs, import to Postgres, counts and bytes match | ✓ | ✓ | ✓ | S6.1 script |
+| S-5 | Restart and rebuild: a conversation survives (Postgres world) | | ✓ | | `qa/checks/world.mjs` |
+| S-6 | Deployment without `BOT_STORE=postgres` still uses Blob/fs | ✓ | ✓ | ✓ | `/bot/v1/health` driver field |
+| T-1 | Client → token → call → expiry → 401 | ✓ | ✓ | ✓ | `qa/checks/auth.mjs` |
+| T-2 | Rotate key: old tokens valid until expiry, console stays signed in | ✓ | ✓ | ✓ | same |
+| T-3 | Token for one workspace cannot reach another | ✓ | ✓ | ✓ | same |
+| T-4 | Disabled client is refused within 30 s | ✓ | | ✓ | same |
+| V-1 | Console push-to-talk: transcript, then reply | ✓ | ✓ | ✓ | `qa/checks/voice.mjs` + manual browser pass |
+| V-2 | Telegram voice note in, voice reply out | ✓ | | ✓ | manual with a test bot, recorded |
+| V-3 | Voice off: no button, route answers 400 | ✓ | ✓ | ✓ | `qa/checks/voice.mjs` |
+| M-1 | Pair a companion, it shows online | ✓ | ✓ | ✓ | `qa/checks/mac.mjs` (fake) |
+| M-2 | Read call (screenshot) runs without approval and is logged | ✓ | ✓ | ✓ | same |
+| M-3 | Change call waits for approval, runs once after it | ✓ | ✓ | ✓ | same |
+| M-4 | Outside the allowlist: refused before approval is asked | ✓ | ✓ | ✓ | same |
+| M-5 | Disconnect: next poll 401, queued calls expire unrun | ✓ | ✓ | ✓ | same |
+| M-6 | Real Mac run-book | ✓ | | ✓ | M4.3, manual |
+| G-1 | A job on `gemini-local` finishes with a verified result | | ✓ | | `QA_JOBS=1` |
+| G-2 | Cancel and crash recovery on `gemini-local` | | ✓ | | same |
+
+Load and failure checks (run once per milestone that touches them):
+
+- 50 concurrent `updateDoc` on one key (store), 100 token verifications/s
+  (auth), 20 queued Mac calls with the companion offline then online.
+- Kill the database mid-job (D): the job is retried, never closed as done.
+- Clock skew of ±60 s between companion and hub: tokens still refresh.
+
+## 10. Definition of done (whole plan)
+
+1. Every task above is ticked here with its commit IDs.
+2. §9 is green in every marked home, with the output saved in the PR.
+3. `docs/configuration.md`, `docs/http.md`, `docs/safety.md`,
+   `docs/updating.md` and the README describe what shipped; decision 0003
+   is merged.
+4. A release (`chore(release): 0.9.0`) with a changelog entry per track,
+   cut only after one week on a real deployment with no store or auth bugs.
