@@ -326,6 +326,31 @@ what a good persona is.
       name field takes focus, and ⌘/Ctrl+Enter hires. It stays a dialog: a
       sheet suits the long Memory and Connectors pages, not a short form.
 
+## R. Review fixes (Dec 2026)
+
+From the architecture review
+([../research/architecture-review.md](../research/architecture-review.md)),
+ranked there; the plan is [e2e-plan.md](e2e-plan.md).
+
+- [x] **R-fix 1 (S)** OAuth refresh: one at a time per connector, from the
+      stored tokens, saved only over what it refreshed from (F1).
+- [x] **R-fix 2 (S)** Telegram reconnect keeps a pairing that lands during
+      it (F7); a new connector is created create-only (F6); a misplaced
+      comment in `ops.ts` (F10).
+- [ ] **R-2 (M)** Settle a `delivery_unknown` action (F2): list a workspace's
+      actions in the console with their state and receipt, and let the owner
+      mark one sent or not sent (`delivery_unknown → succeeded | failed`
+      through `applyAction`, recorded with who and when). Done when an email
+      left "possibly sent" can be settled and the job's next retry reads the
+      settled state.
+- [ ] **R-3 (M)** Split `agent/channels/ops.ts` (F8) by area (rooms, team,
+      connectors, settings, engines) into modules that register their routes,
+      after T3.3's scope table lands so the split moves code without changing
+      checks. Done when no module is over 600 lines and the route-scope test
+      still covers every route.
+- F3 (invalid Bearer refused) is plan task T3.2.a; F4 is track T; F5 is
+  M3.2; F11 is track V.
+
 ## What's next
 
 Every track above is done or parked. New work goes here.
