@@ -57,12 +57,17 @@ export const isSecretKey = (key: string): boolean => /^connectors\//.test(key) |
 /** Whether `key` belongs to `workspace`: some path segment is its id. Deployment-wide keys (the computer) belong to none. */
 export const inWorkspace = (key: string, workspace: string): boolean => key.split("/").some((segment) => segment === workspace || segment === `${workspace}.json`);
 
-/** A document is text that parses as JSON; anything else moves as bytes. */
+/**
+ * A document is anything that reads as UTF-8 text; anything else moves as
+ * bytes. Not only JSON: some documents are plain text (the open-job index's
+ * marker is a bare timestamp), and a store that keeps documents apart from
+ * binary objects (Postgres) must get them back as documents, or `get` stops
+ * finding them. Text that was stored as bytes loses nothing by arriving as a
+ * document: every driver reads a document back as its bytes too.
+ */
 function asDocument(bytes: Uint8Array): string | null {
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    JSON.parse(text);
-    return text;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return null;
   }

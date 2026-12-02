@@ -62,4 +62,12 @@ describe("a workspace moved onto Postgres", () => {
     expect(body(await archive(back))).toEqual(body(first));
     expect(await back.getBytes("computer/bot-computer/archives/1.tgz")).toEqual(new Uint8Array([0x1f, 0x8b, 0, 255, 254, 7]));
   });
+
+  it("keeps a plain-text document a document, where get() can find it", async () => {
+    const source = fileKv(dir("text-source"));
+    await source.put("index/open.built", "2026-12-02T03:32:04.233Z");
+    const onPostgres = await pg();
+    await importFrom(onPostgres, Readable.from(await archive(source)));
+    expect((await onPostgres.get("index/open.built"))?.value).toBe("2026-12-02T03:32:04.233Z");
+  });
 });
