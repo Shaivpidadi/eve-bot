@@ -33,6 +33,7 @@ import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
 import { isInternal, noteOrigin } from "../lib/self";
 import { isProjectWorker, workerEverySeconds, workerTick } from "../lib/worker";
+import { storeStatsLine } from "../lib/store/stats";
 import { connectFromEnv, connectOptions, connectTelegram, disconnectTelegram, readTelegramLink, repairTelegram, sendToPairedChat, statusOf, telegramChatFor, TelegramError } from "../lib/telegram";
 import telegram from "./telegram";
 import { ensureTelegramPolling } from "../lib/telegram-poll";
@@ -549,6 +550,8 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (outcome.dispatch.due > 0 || outcome.notes > 0) {
         console.log(`[bot] worker: ${outcome.dispatch.due} due, ${outcome.dispatch.dispatched} dispatched, ${outcome.notes} notes, ${outcome.dispatch.ms}ms`);
       }
+      const conflicts = storeStatsLine();
+      if (conflicts !== null) console.log(conflicts);
       return json({ ok: true, ...outcome.dispatch, notes: outcome.notes, slow: outcome.slow, everySeconds });
     }),
 

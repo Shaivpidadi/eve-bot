@@ -2,6 +2,7 @@ import { blobKv } from "./blob";
 import { fileKv } from "./fs";
 import { isConflict, type Kv } from "./kv";
 import { inMemoryKv } from "./memory";
+import { noteUpdate } from "./stats";
 
 export { KvConflictError, isConflict, type Kv, type KvRecord } from "./kv";
 
@@ -138,11 +139,16 @@ export async function updateDoc<T>(
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const doc = await readDoc<T>(key);
       const next = mutate(doc?.value ?? null);
-      if (next === null) return null;
+      if (next === null) {
+        noteUpdate(key, attempt + 1, false);
+        return null;
+      }
       try {
         await writeDoc(key, next, doc?.version ?? null);
+        noteUpdate(key, attempt + 1, false);
         return next;
       } catch (error) {
+        if (isConflict(error) && attempt === attempts - 1) noteUpdate(key, attempts, true);
         if (!isConflict(error) || attempt === attempts - 1) throw error;
         // The other writer may be another runtime mid-cycle: give it a moment, with jitter.
         // On Blob a cycle is a few hundred milliseconds, so a busy document (the
