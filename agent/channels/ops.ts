@@ -1264,6 +1264,29 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       }
     }),
 
+    /**
+     * Words in, speech out (plan C3.1): MP3, or Ogg Opus for the charm. The
+     * provider's key stays here; the charm's gateway calls this rather than
+     * the provider.
+     */
+    POST("/bot/v1/voice/speak", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { LIMITS, speechConfig, speechFor, SpeechError } = await import("../lib/speech/index");
+      const config = speechConfig(await effectiveEnv(gate.access.workspaceId));
+      if (config === null) return json({ error: "Voice is off. Turn it on in Settings, Voice." }, 400);
+      const body = await readJson(request);
+      const text = typeof body?.text === "string" ? body.text.trim() : "";
+      if (text === "") return json({ error: "text is required" }, 400);
+      if (text.length > LIMITS.speakChars) return json({ error: `Keep it under ${LIMITS.speakChars} characters.` }, 413);
+      try {
+        const { audio, mime } = await (await speechFor(config)).speak(text, { format: body?.format === "opus" ? "opus" : "mp3" });
+        return new Response(audio.slice(), { headers: { "content-type": mime, "cache-control": "no-store", ...SECURITY_HEADERS } });
+      } catch (error) {
+        return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not speak that." }, 502);
+      }
+    }),
+
     /** API clients (docs/http.md) for the signed-in workspace: made, listed, disabled from the console (never with a token); a secret is shown once. */
     GET("/bot/v1/auth/clients", async (request) => {
       const gate = await authenticate(request);
