@@ -78,3 +78,63 @@ Test that proves it: two concurrent `connectorToken` calls with a fake token
 endpoint that rotates refresh tokens and refuses reuse; today the endpoint
 sees two refreshes and the stored refresh token can end up the refused one
 (F1).
+
+## R2.7 Approvals
+
+`agent/lib/actions.ts` is the ledger: one document per action, created
+create-if-absent, each transition a guarded `updateDoc`; `transition()` is
+pure and `tests/actions.test.ts` covers it (19 cases, `delivery_unknown` in
+8). `delivery_unknown` is reachable (a timeout or a 5xx while sending,
+`agent/lib/email-send.ts:125`) and the Bot is told not to resend
+(`email-send.ts:216`). But nothing lets a person settle it: no route lists
+or changes actions (`listActions` is used only by `agent/lib/rewind.ts`), so
+an email in that state stays "possibly sent" for every retry of the job
+(F2).
+
+## R2.8 Console API
+
+`agent/channels/ops.ts` (1,948 lines) registers 85 routes. 76 call
+`authenticate()`. The other nine each have their own guard: the session
+routes (they are the sign-in), the health probe, `/bot/v1/setup` (yes-or-no
+answers only, by design), `internal/flush` and `internal/tick`
+(`isInternal`, `isProjectWorker`), `engine/mcp` (a running run's secret),
+the Connect trigger (`verifiedTrigger`), and the OAuth callback (a pending
+`state`). No unguarded route.
+
+`authenticate()` (`agent/lib/access.ts:184`) tries a presented token, then
+Vercel Authentication, then open access. A Bearer header that matches no
+token is ignored rather than refused (F3): harmless today, because tokens
+set means 401 unless Vercel has already authenticated the request, but it
+must answer 401 once tokens are minted by the app (plan T3.2.a). Console
+tokens are read from the environment once per process (`TOKENS`,
+`access.ts:51`): rotating one is a redeploy (F4, plan T). One doc comment in
+`ops.ts` describes the worker's pass above the `engine/mcp` route, not
+above `internal/tick` (F10).
+
+## R2.9 Store
+
+`updateDoc` retries 8 times (40 ms doubling to 1.6 s, with jitter) and then
+throws. Retries were not counted anywhere; `BOT_STORE_STATS=1` now logs
+them per kind of document on every worker pass
+(`agent/lib/store/stats.ts`). The numbers to collect before decision 0003:
+a day of a busy workspace on Blob, the `budget`, `jobs` and `actions`
+groups, retries per call and any `exhausted`.
+
+## R3. Ranked
+
+Score = severity (4 data loss or security, 3 wrong answer, 2 stuck work,
+1 annoyance) × likelihood (3 likely, 2 sometimes, 1 rare).
+
+| # | Finding | Sev | Lik | Score | Where it goes |
+|---|---|---|---|---|---|
+| F1 | OAuth refresh race: double refresh, older tokens can overwrite newer | 4 | 2 | 8 | fix now (R-fix 1) |
+| F3 | Invalid Bearer ignored instead of refused | 4 | 1 | 4 (8 once T ships) | T3.2.a, before any JWT |
+| F2 | `delivery_unknown` cannot be settled by a person | 2 | 2 | 4 | backlog R-2 |
+| F7 | Telegram reconnect can overwrite a pairing that landed in between | 2 | 1 | 2 | fix now (R-fix 2) |
+| F4 | Console tokens fixed at start; rotating is a redeploy | 2 | 1 | 2 | track T |
+| F5 | Local engines and backups use Linux commands outside `Hands`; shell is all-or-nothing | 2 | 1 | 2 (3 once M ships) | M3.2 |
+| F6 | New connector written unconditionally (fresh id, so only a theoretical clash) | 1 | 1 | 1 | fix now (R-fix 2) |
+| F8 | `ops.ts` is one 1,948-line module | 1 | 3 | 3 | backlog R-3, after T3.3 |
+| F9 | A stale install fails hundreds of tests with no hint | 1 | 3 | 3 | fixed (R1.2) |
+| F10 | Misplaced doc comment in `ops.ts` | 1 | 1 | 1 | fix now (R-fix 2) |
+| F11 | Telegram handles text only | 1 | 2 | 2 | track V |
