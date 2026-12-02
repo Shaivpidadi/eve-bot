@@ -34,6 +34,7 @@ describe("the Telegram room", () => {
     const { roomAttributes, TELEGRAM_ROOM } = await import("../agent/lib/rooms");
     expect(roomAttributes("default", TELEGRAM_ROOM)).toEqual({ workspaceId: "default", room: "telegram", channel: "telegram" });
     expect(roomAttributes("default", "desk")).toEqual({ workspaceId: "default", room: "desk" });
+    expect(roomAttributes("default", "charm")).toEqual({ workspaceId: "default", room: "charm", channel: "charm" });
   });
 
   it("is the paired chat, for its own workspace only", async () => {

@@ -11,6 +11,8 @@ export const HQ_ROOM = "desk";
  * no chat paired it goes to HQ's desk instead. The console never opens it.
  */
 export const TELEGRAM_ROOM = "telegram";
+/** The charm's room (docs/plan/charm.md): turns there are spoken, and get the charm's instructions. */
+export const CHARM_ROOM = "charm";
 
 const BOT_ROOM_PREFIX = "bot-";
 const ROOM_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
@@ -56,6 +58,7 @@ export function isSystemMessage(text: string): boolean {
 /** Auth attributes a turn in this room carries; tools read them, never model input. */
 export function roomAttributes(workspaceId: string, room: string): Record<string, string> {
   if (room === TELEGRAM_ROOM) return { workspaceId, room, channel: "telegram" };
+  if (room === CHARM_ROOM) return { workspaceId, room, channel: "charm" };
   const botId = botIdForRoom(room);
   return botId === null ? { workspaceId, room } : { workspaceId, room, botId };
 }

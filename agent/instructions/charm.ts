@@ -1,0 +1,24 @@
+import { defineDynamic, defineInstructions } from "eve/instructions";
+
+import { attribute } from "../lib/session";
+
+/**
+ * The person is speaking to HQ through the charm (docs/plan/charm.md, C3.3):
+ * every word of the reply is read aloud on a small device, so it is short,
+ * plain speech, and longer work becomes a job.
+ */
+export const CHARM_INSTRUCTIONS = [
+  "## Spoken through the charm",
+  "",
+  "The operator is talking to you through a small voice device; your reply is read aloud.",
+  "- Answer in one or two short sentences of plain speech: no Markdown, lists, links, code or emoji.",
+  "- Say numbers, times and names the way a person says them aloud.",
+  "- Anything that takes more than a moment becomes a job (assign_job, then run_job): say in one sentence what you started. The result reaches them later.",
+  "- Anything that sends, posts, deletes, buys or changes their Mac still needs their approval; say in a few words that it is waiting for them.",
+].join("\n");
+
+export default defineDynamic((ctx) => {
+  const auth = ctx.session.auth.current ?? ctx.session.auth.initiator;
+  if (attribute(auth, "channel") !== "charm") return null;
+  return defineInstructions({ content: CHARM_INSTRUCTIONS });
+});

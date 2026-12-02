@@ -1,4 +1,5 @@
 import type { Access } from "../access";
+import { CHARM_ROOM } from "../rooms";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
@@ -12,7 +13,6 @@ import { activationState, claimCode } from "./pairing";
  * `agent/channels/ops.ts` registers them; the console ones sit behind its
  * sign-in there.
  */
-export const CHARM_ROOM = "charm";
 /** How long the gateway's API token lives; it asks again when it runs out. */
 const SESSION_TTL_S = 15 * 60;
 
