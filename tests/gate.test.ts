@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { countLines, sizeProblem } from "../scripts/gate.mjs";
+import { countLines, sizeProblem, steps } from "../scripts/gate.mjs";
 
 describe("commit gate: size", () => {
   it("sums added and removed lines across files", () => {
@@ -26,5 +26,17 @@ describe("commit gate: size", () => {
     expect(sizeProblem({ lines: 199 })).toBeNull();
     expect(sizeProblem({ lines: 200 })).toContain("under 200");
     expect(sizeProblem({ lines: 250 })).toContain("250 changed lines");
+  });
+});
+
+describe("commit gate: steps", () => {
+  it("runs tests then types", () => {
+    expect(steps([]).map((step) => step.name)).toEqual(["tests", "types"]);
+  });
+
+  it("adds the build, without the sandbox prewarm, on --build", () => {
+    const build = steps(["--build"]).at(-1);
+    expect(build?.name).toBe("build");
+    expect(build?.env).toEqual({ BOT_SKIP_SANDBOX_PREWARM: "1" });
   });
 });

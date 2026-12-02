@@ -39,3 +39,41 @@ export function countLines(numstat) {
 export function sizeProblem({ lines }, limit = LIMIT) {
   return lines < limit ? null : `${lines} changed lines staged; a commit must stay under ${limit}. Split it along a seam that stays green.`;
 }
+
+/**
+ * The steps after the size check, in order; `--build` adds the build.
+ * @param {readonly string[]} argv
+ * @returns {{ name: string, command: string, args: string[], env?: Record<string, string> }[]}
+ */
+export function steps(argv) {
+  /** @type {{ name: string, command: string, args: string[], env?: Record<string, string> }[]} */
+  const list = [
+    { name: "tests", command: "npm", args: ["test"] },
+    { name: "types", command: "npm", args: ["run", "typecheck"] },
+  ];
+  if (argv.includes("--build")) list.push({ name: "build", command: "npm", args: ["run", "build"], env: { BOT_SKIP_SANDBOX_PREWARM: "1" } });
+  return list;
+}
+
+function main(argv) {
+  const count = countLines(execFileSync("git", ["diff", "--cached", "--numstat"], { encoding: "utf8" }));
+  const skipped = count.skipped.length > 0 ? ` (not counted: ${count.skipped.join(", ")})` : "";
+  console.log(`gate: ${count.lines} staged lines in ${count.files.length} files${skipped}`);
+  const problem = sizeProblem(count);
+  if (problem !== null) {
+    console.error(`gate: ${problem}`);
+    return 1;
+  }
+  for (const step of steps(argv)) {
+    console.log(`gate: ${step.name}…`);
+    const run = spawnSync(step.command, step.args, { stdio: "inherit", env: { ...process.env, ...step.env } });
+    if (run.status !== 0) {
+      console.error(`gate: ${step.name} failed.`);
+      return run.status ?? 1;
+    }
+  }
+  console.log("gate: all green.");
+  return 0;
+}
+
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) process.exit(main(process.argv.slice(2)));

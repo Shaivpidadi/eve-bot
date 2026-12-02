@@ -16,6 +16,7 @@
     "agent:dev": "eve dev",
     "agent:build": "eve build",
     "typecheck": "tsc --noEmit",
+    "gate": "node scripts/gate.mjs",
     "test": "vitest run",
     "jev:report": "npx --yes tsx scripts/jev-report.mjs",
     "qa": "node qa/run.mjs",
