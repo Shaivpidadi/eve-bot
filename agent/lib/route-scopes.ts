@@ -20,6 +20,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/internal/tick": "public",
   "POST /bot/v1/hooks/connect": "public",
   "GET /bot/v1/oauth/callback": "public",
+  "POST /bot/v1/auth/token": "public",
 
   "GET /bot/v1/state": "team:read",
   "GET /bot/v1/version": "team:read",
@@ -77,7 +78,8 @@ export const CONSOLE_ROUTES: readonly string[] = [
   "POST /bot/v1/bots/:botId/computer/control", "POST /bot/v1/bots/:botId/computer/control/heartbeat", "POST /bot/v1/bots/:botId/computer/viewing",
   "POST /bot/v1/bots/:botId/computer/release", "POST /bot/v1/bots/:botId/computer/handback", "GET /bot/v1/bots/:botId/computer/frame",
   "POST /bot/v1/bots/:botId/computer/input", "GET /bot/v1/computer/files", "GET /bot/v1/computer/files/content", "POST /bot/v1/computer/files",
-  "DELETE /bot/v1/computer/files",
+  "DELETE /bot/v1/computer/files", "GET /bot/v1/auth/clients", "POST /bot/v1/auth/clients", "DELETE /bot/v1/auth/clients/:clientId",
+  "POST /bot/v1/auth/keys/rotate",
 ];
 
 const patterns = Object.entries(ROUTE_ACCESS).map(([route, access]) => {

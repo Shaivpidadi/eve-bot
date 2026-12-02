@@ -34,6 +34,7 @@ import { deliverNotes } from "../lib/teammail";
 import { isInternal, noteOrigin } from "../lib/self";
 import { isProjectWorker, workerEverySeconds, workerTick } from "../lib/worker";
 import { storeStatsLine } from "../lib/store/stats";
+import { rateLimiter } from "../lib/rate-limit";
 import { connectFromEnv, connectOptions, connectTelegram, disconnectTelegram, readTelegramLink, repairTelegram, sendToPairedChat, statusOf, telegramChatFor, TelegramError } from "../lib/telegram";
 import telegram from "./telegram";
 import { ensureTelegramPolling } from "../lib/telegram-poll";
@@ -95,6 +96,10 @@ const json = (body: unknown, status = 200) =>
 const denied = (gate: Extract<Gate, { ok: false }>) => json({ error: gate.error }, gate.status);
 
 const POLICY_TOOLS = 200;
+
+/** Token requests: 30 a minute per address and 10 per client id, per instance. */
+const tokenByAddress = rateLimiter(30, 60_000);
+const tokenByClient = rateLimiter(10, 60_000);
 
 /**
  * Corrections to what a connector's tools do, from the console.
@@ -1189,6 +1194,64 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
 
     /** The still frame of a Bot's screen. Never wakes the computer. */
     /** Which EVE Bot this is, and whether the original has a newer one. */
+    /** API clients (docs/http.md) for the signed-in workspace: made, listed, disabled from the console (never with a token); a secret is shown once. */
+    GET("/bot/v1/auth/clients", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { listClients } = await import("../lib/service-auth");
+      return json({ clients: await listClients(gate.access.workspaceId) });
+    }),
+
+    POST("/bot/v1/auth/clients", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const body = await readJson(request);
+      const { createClient, isScope } = await import("../lib/service-auth");
+      const scopes = Array.isArray(body?.scopes) ? body.scopes.filter(isScope) : [];
+      try {
+        const made = await createClient({ workspaceId: gate.access.workspaceId, name: typeof body?.name === "string" ? body.name : "", scopes, by: gate.access.user });
+        return json(made, 201);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      }
+    }),
+
+    DELETE("/bot/v1/auth/clients/:clientId", async (request, { params }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { disableClient } = await import("../lib/service-auth");
+      const client = await disableClient(gate.access.workspaceId, params.clientId ?? "");
+      return client === null ? json({ error: "no such client" }, 404) : json({ client });
+    }),
+
+    /** A new signing key; tokens signed with the old one keep working until they expire. */
+    POST("/bot/v1/auth/keys/rotate", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      if (!gate.access.owner) return json({ error: "Only the owner rotates signing keys." }, 403);
+      const { rotateSigningKeys } = await import("../lib/signing-keys");
+      return json(await rotateSigningKeys());
+    }),
+
+    /** A client's id and secret for a token that lasts minutes. Floods are refused in memory, before any store read. */
+    POST("/bot/v1/auth/token", async (request) => {
+      const { callerAddress } = await import("../lib/rate-limit");
+      const body = await readJson(request);
+      const clientId = typeof body?.client_id === "string" ? body.client_id : "";
+      if (!tokenByAddress(callerAddress(request)) || !tokenByClient(clientId)) return json({ error: "too many requests" }, 429);
+      const { verifyClient } = await import("../lib/service-auth");
+      const client = await verifyClient(clientId, typeof body?.client_secret === "string" ? body.client_secret : "");
+      if (client === null) return json({ error: "invalid_client" }, 401);
+      const { mintToken } = await import("../lib/service-tokens");
+      try {
+        const scopes = typeof body?.scope === "string" ? body.scope.split(" ").filter(Boolean) : undefined;
+        const minted = await mintToken(client, { scopes, ttlS: typeof body?.expires_in === "number" ? body.expires_in : undefined });
+        return json({ access_token: minted.token, token_type: "Bearer", expires_in: minted.expiresIn, scope: minted.scopes.join(" ") });
+      } catch (error) {
+        return json({ error: "invalid_scope", message: error instanceof Error ? error.message : String(error) }, 400);
+      }
+    }),
+
     GET("/bot/v1/version", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
