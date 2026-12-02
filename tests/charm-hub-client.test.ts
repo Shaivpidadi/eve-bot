@@ -84,6 +84,38 @@ describe("httpHub", () => {
     await expect(collect(refused.turn(WORDS, new AbortController().signal))).rejects.toThrow("401");
   });
 
+  it("reports what a turn waits on, and follows it again once answered", async () => {
+    const asked = [
+      JSON.stringify({ type: "delivery.consumed", cursor: 9, data: { parts: [{ text: WORDS }] } }),
+      JSON.stringify({ type: "content.delta", cursor: 10, data: { partId: "a", kind: "text", delta: "Which one?" } }),
+      JSON.stringify({ type: "interaction.opened", cursor: 11, data: { interactionId: "ask-1", request: { kind: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }, { bad: 1 }] } } }),
+      JSON.stringify({ type: "turn.paused", data: {} }),
+    ];
+    const resumed = [
+      JSON.stringify({ type: "interaction.settled", data: { interactionId: "ask-1", outcome: "answered" } }),
+      JSON.stringify({ type: "content.delta", cursor: 13, data: { partId: "b", kind: "text", delta: "Work it is." } }),
+      JSON.stringify({ type: "turn.settled", data: { outcome: "completed" } }),
+    ];
+    const calls: string[] = [];
+    let streams = 0;
+    const fetcher = (async (url: string, init: RequestInit = {}) => {
+      const path = url.replace("http://hub/bot/v1/rooms/charm", "");
+      calls.push(`${init.method ?? "GET"} ${path}${init.body ? ` ${String(init.body)}` : ""}`);
+      if (path === "/length") return Response.json({ length: 8 });
+      if (!path.startsWith("/stream")) return Response.json({});
+      streams += 1;
+      return new Response(`${(streams === 1 ? asked : resumed).join("\n")}\n`);
+    }) as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([
+      { kind: "text", delta: "Which one?" },
+      { kind: "ask", ask: { requestId: "ask-1", type: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }] } },
+      { kind: "done" },
+    ]);
+    expect(await collect(client.answer("ask-1", { optionId: "w" }, new AbortController().signal))).toEqual([{ kind: "text", delta: "Work it is." }, { kind: "done" }]);
+    expect(calls.slice(-2)).toEqual(['POST /respond {"responses":[{"requestId":"ask-1","optionId":"w"}]}', "GET /stream?startIndex=11"]);
+  });
+
   it("names engines as people say them", () => {
     expect(engineName("custom/anthropic/claude-haiku-5.5")).toBe("Claude");
     expect(engineName("openai/gpt-5-mini")).toBe("ChatGPT");

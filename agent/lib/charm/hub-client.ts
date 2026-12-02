@@ -1,4 +1,4 @@
-import type { CharmHub, HubEvent } from "./types";
+import type { CharmAsk, CharmHub, HubEvent } from "./types";
 
 /**
  * The charm's way into the hub (docs/plan/charm.md, C1.5): eve's own console
@@ -26,6 +26,20 @@ export function engineName(modelId: string): string {
 }
 
 type Line = { type?: string; cursor?: number; data?: Record<string, unknown> };
+
+/** An `interaction.opened` fact as the charm needs it, or null when it is not one. */
+function askOf(data: Record<string, unknown>): CharmAsk | null {
+  const request = (data.request ?? {}) as { kind?: unknown; prompt?: unknown; title?: unknown; options?: unknown };
+  if (typeof data.interactionId !== "string" || typeof request.prompt !== "string") return null;
+  const options = Array.isArray(request.options) ? (request.options as { id?: unknown; label?: unknown }[]) : [];
+  return {
+    requestId: data.interactionId,
+    type: typeof request.kind === "string" ? request.kind : "question",
+    prompt: request.prompt,
+    ...(typeof request.title === "string" ? { title: request.title } : {}),
+    options: options.flatMap((option) => (typeof option.id === "string" && typeof option.label === "string" ? [{ id: option.id, label: option.label }] : [])),
+  };
+}
 
 async function* lines(body: ReadableStream<Uint8Array>): AsyncGenerator<Line> {
   const decoder = new TextDecoder();
@@ -65,40 +79,55 @@ export function httpHub(options: HubClientOptions): CharmHub {
     }
     throw new Error("The hub sent no stream.");
   };
+  // Where this conversation's reading got to, so an answer picks the turn up where it paused.
+  let cursor = 0;
+  /** Follows the stream from `from` until the turn settles or pauses; `ours` says when the reading is about our turn. */
+  async function* follow(from: number, ours: (event: Line) => boolean, signal: AbortSignal): AsyncGenerator<HubEvent> {
+    let mine = false;
+    const kinds = new Map<string, string>();
+    // A stream can end before the turn does (the room moved to a new session): pick up from the last line seen.
+    for (let attempt = 0; attempt < 4 && !signal.aborted; attempt += 1) {
+      for await (const event of lines(await open(from, signal))) {
+        if (typeof event.cursor === "number") from = cursor = Math.max(from, event.cursor);
+        const data = event.data ?? {};
+        if (!mine) {
+          mine = ours(event);
+          continue;
+        }
+        if (event.type === "model.started" && typeof data.modelId === "string") {
+          yield { kind: "engine", name: engineName(data.modelId) };
+        } else if (event.type === "content.delta") {
+          const part = String(data.partId ?? "");
+          if (typeof data.kind === "string") kinds.set(part, data.kind);
+          if ((kinds.get(part) ?? "text") === "text" && typeof data.delta === "string") yield { kind: "text", delta: data.delta };
+        } else if (event.type === "interaction.opened") {
+          const ask = askOf(data);
+          if (ask !== null) yield { kind: "ask", ask };
+        } else if (event.type === "turn.settled" || event.type === "turn.paused" || event.type === "session.ended") {
+          if (data.outcome === "failed") throw new Error("The turn failed.");
+          yield { kind: "done" };
+          return;
+        }
+      }
+    }
+    if (!signal.aborted) throw new Error(mine ? "The hub's stream ended before the reply did." : "The hub's stream never showed this turn.");
+  }
   return {
     async *turn(words, signal): AsyncGenerator<HubEvent> {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };
       await call("/messages", { method: "POST", body: JSON.stringify({ message: words }), signal });
       // Ours starts when our words are consumed; anything before that belongs to an earlier turn.
-      let ours = false;
-      let from = length;
-      const kinds = new Map<string, string>();
-      // A stream can end before the turn does (the room moved to a new session): pick up from the last line seen.
-      for (let attempt = 0; attempt < 4 && !signal.aborted; attempt += 1) {
-        const stream = await open(from, signal);
-        for await (const event of lines(stream)) {
-          if (typeof event.cursor === "number") from = Math.max(from, event.cursor);
-          const data = event.data ?? {};
-          if (event.type === "delivery.consumed") {
-            const parts = Array.isArray(data.parts) ? (data.parts as { text?: unknown }[]) : [];
-            if (parts.some((part) => typeof part.text === "string" && part.text.trim() === words.trim())) ours = true;
-          } else if (!ours) {
-            continue;
-          } else if (event.type === "model.started" && typeof data.modelId === "string") {
-            yield { kind: "engine", name: engineName(data.modelId) };
-          } else if (event.type === "content.delta") {
-            const part = String(data.partId ?? "");
-            if (typeof data.kind === "string") kinds.set(part, data.kind);
-            if ((kinds.get(part) ?? "text") === "text" && typeof data.delta === "string") yield { kind: "text", delta: data.delta };
-          } else if (event.type === "turn.settled" || event.type === "turn.paused" || event.type === "session.ended") {
-            if (data.outcome === "failed") throw new Error("The turn failed.");
-            yield { kind: "done" };
-            return;
-          }
-        }
-      }
-      if (!signal.aborted) throw new Error(ours ? "The hub's stream ended before the reply did." : "The hub's stream never showed this turn.");
+      const consumed = (event: Line) => {
+        const parts = event.type === "delivery.consumed" && Array.isArray(event.data?.parts) ? (event.data.parts as { text?: unknown }[]) : [];
+        return parts.some((part) => typeof part.text === "string" && part.text.trim() === words.trim());
+      };
+      yield* follow(length, consumed, signal);
     },
-
+    async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
+      const from = cursor;
+      await call("/respond", { method: "POST", body: JSON.stringify({ responses: [{ requestId, ...response }] }), signal });
+      // The turn carries on once eve has the answer.
+      yield* follow(from, (event) => event.type === "interaction.settled" && event.data?.interactionId === requestId, signal);
+    },
   };
 }

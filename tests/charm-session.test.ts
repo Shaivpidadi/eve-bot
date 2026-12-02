@@ -13,6 +13,7 @@ afterEach(() => {
 });
 
 const replying = (events: HubEvent[]): CharmHub => ({
+  async *answer() {},
   async *turn() {
     for (const event of events) yield event;
   },
@@ -93,6 +94,7 @@ describe("CharmSession", () => {
   it("apologises out loud when the hub fails", async () => {
     const r = rig({
       hub: {
+        async *answer() {},
         // eslint-disable-next-line require-yield
         async *turn() {
           throw new Error("hub down");

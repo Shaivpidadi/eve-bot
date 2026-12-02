@@ -12,12 +12,14 @@ afterEach(() => {
 });
 
 const replying = (events: HubEvent[]): CharmHub => ({
+  async *answer() {},
   async *turn() {
     for (const event of events) yield event;
   },
 });
 
 const silent: CharmHub = {
+  async *answer() {},
   // eslint-disable-next-line require-yield
   async *turn(_words, signal) {
     await new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true }));
@@ -59,6 +61,7 @@ describe("followReply", () => {
 
   it("passes a hub failure on", async () => {
     const failing: CharmHub = {
+      async *answer() {},
       // eslint-disable-next-line require-yield
       async *turn() {
         throw new Error("hub down");

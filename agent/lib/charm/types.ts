@@ -16,11 +16,27 @@ export interface CharmVoice {
   speak(text: string, signal: AbortSignal): Promise<Uint8Array[]>;
 }
 
-export type HubEvent = { readonly kind: "text"; readonly delta: string } | { readonly kind: "engine"; readonly name: string } | { readonly kind: "done" };
+/** Something the turn is waiting on (eve's `interaction.opened`): an approval, a question, a budget. */
+export interface CharmAsk {
+  readonly requestId: string;
+  /** eve's kind: `approval`, `question`, `budget`, or another it adds. */
+  readonly type: string;
+  readonly prompt: string;
+  readonly title?: string;
+  readonly options: readonly { readonly id: string; readonly label: string }[];
+}
+
+export type HubEvent =
+  | { readonly kind: "text"; readonly delta: string }
+  | { readonly kind: "engine"; readonly name: string }
+  | { readonly kind: "ask"; readonly ask: CharmAsk }
+  | { readonly kind: "done" };
 
 export interface CharmHub {
   /** Runs one turn and yields its reply as it streams; stops following when `signal` aborts. */
   turn(words: string, signal: AbortSignal): AsyncIterable<HubEvent>;
+  /** Answers what the last turn asked, and follows the turn as it carries on. */
+  answer(requestId: string, response: { readonly optionId?: string; readonly text?: string }, signal: AbortSignal): AsyncIterable<HubEvent>;
 }
 
 export interface CharmTimers {
