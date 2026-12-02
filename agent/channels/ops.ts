@@ -493,10 +493,6 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     }),
 
     /**
-     * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
-     * for every 30 seconds by this project's own Vercel Daemon, or by the server.
-     */
-    /**
      * The tools of a Claude Code or Codex run on the owner's plan (see
      * lib/engines/local.ts), as an MCP server the CLI reaches from the team's
      * computer: JSON-RPC over HTTP, one answer per request. Only a running
@@ -538,6 +534,10 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ jsonrpc: "2.0", id, error: { code: -32601, message: `${method} is not offered here.` } });
     }),
 
+    /**
+     * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
+     * for every 30 seconds by this project's own Vercel Daemon, or by the server.
+     */
     POST("/bot/v1/internal/tick", async (request, { attachSession, from, to }) => {
       if (!(await isProjectWorker(request)) && !(await isInternal(request))) return json({ error: "not found" }, 404);
       // The daemon takes its pace from the answer, so Settings change it without a redeploy.

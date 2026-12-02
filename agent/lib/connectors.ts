@@ -6,7 +6,7 @@ import { computerKey } from "./computer/keys";
 import { CONNECT_ID, connectSignIn, connectSignOut, connectToken } from "./connector-connect";
 import { newId } from "./ids";
 import { watchToolPolicy } from "./jev-watch";
-import { deleteDoc, listDocs, readDoc, updateDoc, writeDoc } from "./store";
+import { createDoc, deleteDoc, listDocs, readDoc, updateDoc, writeDoc } from "./store";
 
 /**
  * Connectors: the services the team connected, for every Bot.
@@ -256,7 +256,8 @@ export async function addConnector(
     createdAt: now,
     createdBy,
   };
-  await writeDoc(key(workspaceId, connector.id), connector);
+  // A fresh id: create-only, so a clash can never overwrite another connector.
+  await createDoc(key(workspaceId, connector.id), connector);
   // A second opinion on the classification, recorded only; nothing here defers to it.
   await watchToolPolicy(workspaceId, connector.id, probe.tools, connector.policy ?? {});
   return { ok: true, connector };
