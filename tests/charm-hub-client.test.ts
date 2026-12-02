@@ -1,0 +1,74 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+import { engineName, httpHub } from "../agent/lib/charm/hub-client";
+import type { HubEvent } from "../agent/lib/charm/types";
+
+/**
+ * The charm's hub client (plan C1.5), replaying a turn a dev server really
+ * streamed (fixtures/charm/turn.ndjson: "Now say only the word banana.").
+ */
+const RECORDED = readFileSync(join(__dirname, "fixtures", "charm", "turn.ndjson"), "utf8").trim().split("\n");
+const WORDS = "Now say only the word banana.";
+
+const line = (type: string, data: Record<string, unknown>) => JSON.stringify({ type, data });
+
+function hub(streamLines: string[], options: { chunk?: number } = {}) {
+  const calls: { path: string; method: string; auth: string | null; body?: string }[] = [];
+  const fetcher = (async (url: string, init: RequestInit = {}) => {
+    const path = url.replace("http://hub/bot/v1/rooms/charm", "");
+    calls.push({ path, method: init.method ?? "GET", auth: new Headers(init.headers).get("authorization"), ...(init.body ? { body: String(init.body) } : {}) });
+    if (path === "/length") return Response.json({ room: "charm", length: 8 });
+    if (path === "/messages") return Response.json({ room: "charm" });
+    const text = `\n${streamLines.join("\n")}\n`;
+    const size = options.chunk ?? text.length;
+    const bytes = new TextEncoder().encode(text);
+    return new Response(new ReadableStream({ start(c) { for (let i = 0; i < bytes.length; i += size) c.enqueue(bytes.slice(i, i + size)); c.close(); } }));
+  }) as typeof fetch;
+  return { client: httpHub({ baseUrl: "http://hub/", token: async () => "tok", room: "charm", fetcher }), calls };
+}
+
+async function collect(events: AsyncIterable<HubEvent>): Promise<HubEvent[]> {
+  const out: HubEvent[] = [];
+  for await (const event of events) out.push(event);
+  return out;
+}
+
+describe("httpHub", () => {
+  it("reads the length, sends the words, and follows the stream from there", async () => {
+    const { client, calls } = hub(RECORDED, { chunk: 37 });
+    expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "banana" }, { kind: "done" }]);
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /length", "POST /messages", "GET /stream?startIndex=8"]);
+    expect(calls.every((c) => c.auth === "Bearer tok")).toBe(true);
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ message: WORDS });
+  });
+
+  it("ignores an earlier turn still finishing, and reasoning", async () => {
+    const earlier = [line("content.delta", { partId: "p0", kind: "text", delta: "old" }), line("turn.settled", { outcome: "completed" })];
+    const ours = [
+      line("delivery.consumed", { parts: [{ kind: "text", text: WORDS }] }),
+      line("content.delta", { partId: "r", kind: "reasoning", delta: "hmm" }),
+      line("content.delta", { partId: "r", delta: "still thinking" }),
+      line("content.delta", { partId: "t", kind: "text", delta: "Yes." }),
+      line("turn.paused", {}),
+    ];
+    const { client } = hub([...earlier, "not json", ...ours]);
+    expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "text", delta: "Yes." }, { kind: "done" }]);
+  });
+
+  it("throws for a failed turn or a refused call", async () => {
+    const { client } = hub([line("delivery.consumed", { parts: [{ text: WORDS }] }), line("turn.settled", { outcome: "failed" })]);
+    await expect(collect(client.turn(WORDS, new AbortController().signal))).rejects.toThrow("The turn failed.");
+    const refused = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher: (async () => new Response(null, { status: 401 })) as typeof fetch });
+    await expect(collect(refused.turn(WORDS, new AbortController().signal))).rejects.toThrow("401");
+  });
+
+  it("names engines as people say them", () => {
+    expect(engineName("custom/anthropic/claude-haiku-5.5")).toBe("Claude");
+    expect(engineName("openai/gpt-5-mini")).toBe("ChatGPT");
+    expect(engineName("google/gemini-3-flash")).toBe("Gemini");
+    expect(engineName("custom/mistral-small")).toBe("mistral-small");
+  });
+});
