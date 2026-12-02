@@ -730,3 +730,32 @@ Load and failure checks (run once per milestone that touches them):
    - **0.10.0**: V, G.
    - **0.11.0**: M (and any S8 indexes by then).
    Each release has a changelog entry per track it ships.
+
+## 11. Progress (Dec 2, 2026)
+
+46 commits on stacked local branches (not pushed, not merged), each under
+200 lines and through `npm run gate` (size, tests, types; `--build` when it
+touched the build or the console). Suite: 125 files, 982 tests, plus the
+Postgres ones with `BOT_TEST_PG_URL`.
+
+| Track | Done | Verified beyond unit tests | Still open |
+|---|---|---|---|
+| R | R1 (gate, lock check), R2 (`docs/research/architecture-review.md`), R2.9 stats, R3, fixes F1, F6, F7, F10 | QA suite on a dev server | R-2, R-3 in the backlog |
+| S | S1, S2 (with S2.1.c bundling fix), S3.1–S3.2, S4.1–S4.3, S5.2, S5.3, S6.1–S6.3, S7 | whole app and QA on a Postgres server and on PGlite (`npm start`); CLI move from disk into Postgres; the two-connection race on a real server; a conversation surviving a restart on the Postgres world | S3.3 (no caller needs atomicity yet), S5.1 (Vercel + Neon: needs provisioning), compose run (needs Docker), S8 |
+| T | T1–T4, with T3.2.a (review F3) first | QA `auth` checks on a dev server as tenant and as owner | Vercel preview run |
+| V | V1.1–V1.3, V2.1–V2.2, V3.0 spike, V3.1, V4 | route and QA `voice` check against a local stand-in for the audio API | V1.4 (voice spend: the audio API reports no cost), V-2 with a real Telegram bot, V3.2 deferred, mic recording in a browser |
+| M | M1.0 (0004 proposed), M1.1, M2.3, M3.2.a | none: pure logic and store transitions | M0 spikes (a second macOS user, agent-desktop), M1.2 routes, M2 companion, M3.1, M3.3–M3.4, M4 |
+| G | G1.1–G1.3 | flags, settings keys and stream events read from the pinned CLI | G-1, G-2 need a Gemini API key; G2 waits for demand |
+
+Changes to the plan found while doing it:
+
+- S4.2: the store is chosen in the environment and `npm run setup`, not in
+  Settings: Settings are kept in the store.
+- S6.2: the rehearsal found plain-text documents moving as binary objects;
+  fixed in `transfer.ts`.
+- S5.3: npm 11.6 will not place `@workflow/world-postgres` as an optional
+  dependency; it stays a pinned manual install (0002 update).
+- T1.2: a workspace's own console session manages its clients (not only the
+  owner); rotating the signing key stays the owner's.
+- V2.1: the route is `/bot/v1/voice/transcribe`; the console sends the words
+  as a normal message, so a person sees them first.
