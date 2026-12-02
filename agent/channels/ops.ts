@@ -1198,6 +1198,14 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * Push-to-talk (plan V2): a recording in, its words out. The console shows
      * them, and sends them as an ordinary message once the person agrees.
      */
+    /** Whether push-to-talk goes through the server here (Settings, Voice). */
+    GET("/bot/v1/voice", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { speechConfig } = await import("../lib/speech/index");
+      return json({ on: speechConfig(await effectiveEnv(gate.access.workspaceId)) !== null });
+    }),
+
     POST("/bot/v1/voice/transcribe", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
