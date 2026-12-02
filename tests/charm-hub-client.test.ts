@@ -68,6 +68,15 @@ describe("httpHub", () => {
     expect(calls.filter((c) => c.path.startsWith("/stream")).length).toBe(3);
   });
 
+  it("picks up from the last line seen when the stream ends before the turn, and gives up loudly", async () => {
+    const consumed = JSON.stringify({ type: "delivery.consumed", cursor: 9, data: { parts: [{ text: WORDS }] } });
+    const cut = hub([consumed], {});
+    await expect(collect(cut.client.turn(WORDS, new AbortController().signal))).rejects.toThrow("ended before the reply");
+    expect(cut.calls.filter((c) => c.path.startsWith("/stream")).map((c) => c.path)).toEqual(["/stream?startIndex=8", "/stream?startIndex=9", "/stream?startIndex=9", "/stream?startIndex=9"]);
+    const never = hub([line("turn.settled", { outcome: "completed" })]);
+    await expect(collect(never.client.turn(WORDS, new AbortController().signal))).rejects.toThrow("never showed this turn");
+  });
+
   it("throws for a failed turn or a refused call", async () => {
     const { client } = hub([line("delivery.consumed", { parts: [{ text: WORDS }] }), line("turn.settled", { outcome: "failed" })]);
     await expect(collect(client.turn(WORDS, new AbortController().signal))).rejects.toThrow("The turn failed.");

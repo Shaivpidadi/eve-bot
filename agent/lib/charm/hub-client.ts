@@ -25,7 +25,7 @@ export function engineName(modelId: string): string {
   return modelId.split("/").pop() ?? modelId;
 }
 
-type Line = { type?: string; data?: Record<string, unknown> };
+type Line = { type?: string; cursor?: number; data?: Record<string, unknown> };
 
 async function* lines(body: ReadableStream<Uint8Array>): AsyncGenerator<Line> {
   const decoder = new TextDecoder();
@@ -56,39 +56,49 @@ export function httpHub(options: HubClientOptions): CharmHub {
     if (!response.ok) throw new Error(`The hub answered ${response.status} to ${path}.`);
     return response;
   };
+  /** The room's stream from `from`. A room's first message has no session to follow for a moment: 204 until it does. */
+  const open = async (from: number, signal: AbortSignal): Promise<ReadableStream<Uint8Array>> => {
+    for (let tries = 0; tries < 20 && !signal.aborted; tries += 1) {
+      const stream = await call(`/stream?startIndex=${from}`, { signal });
+      if (stream.status !== 204 && stream.body !== null) return stream.body;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error("The hub sent no stream.");
+  };
   return {
     async *turn(words, signal): AsyncGenerator<HubEvent> {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };
       await call("/messages", { method: "POST", body: JSON.stringify({ message: words }), signal });
-      // A room's first message has no session to follow for a moment: the stream answers 204 until it does.
-      let stream = await call(`/stream?startIndex=${length}`, { signal });
-      for (let tries = 0; stream.status === 204 && tries < 20 && !signal.aborted; tries += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        stream = await call(`/stream?startIndex=${length}`, { signal });
-      }
-      if (stream.body === null || stream.status === 204) throw new Error("The hub sent no stream.");
       // Ours starts when our words are consumed; anything before that belongs to an earlier turn.
       let ours = false;
+      let from = length;
       const kinds = new Map<string, string>();
-      for await (const event of lines(stream.body)) {
-        const data = event.data ?? {};
-        if (event.type === "delivery.consumed") {
-          const parts = Array.isArray(data.parts) ? (data.parts as { text?: unknown }[]) : [];
-          if (parts.some((part) => typeof part.text === "string" && part.text.trim() === words.trim())) ours = true;
-        } else if (!ours) {
-          continue;
-        } else if (event.type === "model.started" && typeof data.modelId === "string") {
-          yield { kind: "engine", name: engineName(data.modelId) };
-        } else if (event.type === "content.delta") {
-          const part = String(data.partId ?? "");
-          if (typeof data.kind === "string") kinds.set(part, data.kind);
-          if ((kinds.get(part) ?? "text") === "text" && typeof data.delta === "string") yield { kind: "text", delta: data.delta };
-        } else if (event.type === "turn.settled" || event.type === "turn.paused" || event.type === "session.ended") {
-          if (data.outcome === "failed") throw new Error("The turn failed.");
-          yield { kind: "done" };
-          return;
+      // A stream can end before the turn does (the room moved to a new session): pick up from the last line seen.
+      for (let attempt = 0; attempt < 4 && !signal.aborted; attempt += 1) {
+        const stream = await open(from, signal);
+        for await (const event of lines(stream)) {
+          if (typeof event.cursor === "number") from = Math.max(from, event.cursor);
+          const data = event.data ?? {};
+          if (event.type === "delivery.consumed") {
+            const parts = Array.isArray(data.parts) ? (data.parts as { text?: unknown }[]) : [];
+            if (parts.some((part) => typeof part.text === "string" && part.text.trim() === words.trim())) ours = true;
+          } else if (!ours) {
+            continue;
+          } else if (event.type === "model.started" && typeof data.modelId === "string") {
+            yield { kind: "engine", name: engineName(data.modelId) };
+          } else if (event.type === "content.delta") {
+            const part = String(data.partId ?? "");
+            if (typeof data.kind === "string") kinds.set(part, data.kind);
+            if ((kinds.get(part) ?? "text") === "text" && typeof data.delta === "string") yield { kind: "text", delta: data.delta };
+          } else if (event.type === "turn.settled" || event.type === "turn.paused" || event.type === "session.ended") {
+            if (data.outcome === "failed") throw new Error("The turn failed.");
+            yield { kind: "done" };
+            return;
+          }
         }
       }
+      if (!signal.aborted) throw new Error(ours ? "The hub's stream ended before the reply did." : "The hub's stream never showed this turn.");
     },
+
   };
 }
