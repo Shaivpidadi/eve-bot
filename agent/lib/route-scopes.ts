@@ -11,6 +11,10 @@ import type { Scope } from "./service-auth";
 export type RouteAccess = Scope | "console" | "public";
 
 export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
+  "GET /bot/v1/charm/devices": "console",
+  "POST /bot/v1/charm/devices": "console",
+  "PATCH /bot/v1/charm/devices/:id": "console",
+  "DELETE /bot/v1/charm/devices/:id": "console",
   "POST /bot/v1/session": "public",
   "POST /bot/v1/session/end": "public",
   "GET /bot/v1/setup/probe": "public",
@@ -21,6 +25,9 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/hooks/connect": "public",
   "GET /bot/v1/oauth/callback": "public",
   "POST /bot/v1/auth/token": "public",
+  "POST /bot/v1/charm/ota": "public",
+  "POST /bot/v1/charm/ota/activate": "public",
+  "POST /bot/v1/charm/session": "public",
 
   "GET /bot/v1/state": "team:read",
   "GET /bot/v1/version": "team:read",
