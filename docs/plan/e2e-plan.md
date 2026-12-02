@@ -451,30 +451,47 @@ interface Speech {
 - **V1.3** Settings (`agent/lib/settings/registry.ts`, area "Voice"):
   provider off / hosted / local, base URL, key (sensitive), voice name,
   "answer voice with voice". Off by default.
-- **V1.4** Spend: each call recorded like model spend (seconds transcribed,
-  characters spoken) through `agent/lib/pricing.ts`, so the Bot's panel shows
-  it.
+- **V1.4** Spend: each call recorded in the usage ledger
+  (`agent/lib/usage.ts`) and counted against the budget
+  (`agent/lib/budget.ts`), which is what `agent/lib/usage-report.ts` and the
+  Bot's panel read. Not `agent/lib/pricing.ts`: that is model middleware for
+  language-model tokens only.
 
 ### V2. Console push-to-talk
 
 - **V2.1** Route `POST /bot/v1/rooms/:room/voice` (scope `rooms:write`):
-  audio in, transcript out, then the same path as a typed message.
-  - V2.1.a Tests: too long, wrong type, voice off → 400 with a sentence.
-- **V2.2** Button in the composer (`MediaRecorder`, webm/opus): hold to
+  audio in (`audio/webm`, `audio/mp4`, `audio/ogg`), transcript out, then
+  the same path as a typed message.
+  - V2.1.a Tests: too long, an unlisted type, voice off → 400 with a
+    sentence; each listed type accepted.
+- **V2.2** Button in the composer (`MediaRecorder`). Pick the format with
+  `MediaRecorder.isTypeSupported`: webm/opus where offered, `audio/mp4` on
+  Safari, which does not record webm reliably. Manual pass on Chrome and
+  Safari (desktop and iOS) in V-1. Hold to
   talk, release to send, shows the transcript before it goes; hidden when
   voice is off or the browser has no microphone permission.
 - **V2.3** Optional playback of the reply (`speak`) with a stop control.
 
 ### V3. Telegram voice notes
 
-- **V3.1** In `agent/channels/telegram.ts` (webhook) and
-  `agent/lib/telegram-poll.ts` (polling): a `voice` message → `getFile` →
-  download (ogg/opus) → `transcribe` → handled as the text message it says,
-  with "🎙 transcript" shown back once.
+Telegram is eve's `telegramChannel()` (`agent/channels/telegram.ts`);
+polling (`agent/lib/telegram-poll.ts`) feeds updates into that same handler,
+so voice is handled once, in the channel. Its `uploadPolicy` admits images,
+PDFs and text today, not audio.
+
+- **V3.0 Spike** (doc only): does `eve/channels/telegram` hand `onMessage` a
+  voice note (and with `audio/ogg` added to `uploadPolicy`, its bytes)? Can
+  `onMessage` replace the message text with a transcript for HQ? Can the
+  outbound reply be intercepted to send it with `sendVoice`? Each "no"
+  becomes either an upstream eve request or a narrower V3 (for example,
+  transcripts in, text out).
+- **V3.1** In the channel only: a `voice` message → its bytes (through eve,
+  or `getFile` if the spike says so) → `transcribe` → handled as the text it
+  says, with "🎙 transcript" shown back once.
   - V3.1.a Tests with a recorded Telegram update and the fake provider; a
     voice note from an unpaired chat is refused before any download.
-- **V3.2** Reply with `sendVoice` when the message came in as voice and the
-  setting is on; text otherwise. Long answers stay text.
+- **V3.2** If V3.0 allows it: reply with `sendVoice` when the message came
+  in as voice and the setting is on; text otherwise. Long answers stay text.
 
 ### V4. Docs and QA
 
