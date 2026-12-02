@@ -116,6 +116,38 @@ describe("reading a run", () => {
   });
 });
 
+describe("the Gemini CLI (plan G1)", () => {
+  it("runs headless on the run's own settings: eve-bot's MCP server, no web tools, builtins only when allowed", async () => {
+    const { launchCommand, geminiSettings } = await import("../agent/lib/engines/local");
+    const command = launchCommand({ engine: "gemini-local", runId: "local_g1", workingDirectory: "/workspace/bots/Ava", brief: "b", instructions: "i", toolsUrl: "http://host.docker.internal:3000/bot/v1/engine/mcp", secret: "s", model: "gemini-2.5-pro", builtins: false, env: {} });
+    expect(command).toContain("/workspace/.engines/cli/bin/gemini -p");
+    expect(command).toContain("--output-format stream-json --approval-mode yolo --allowed-mcp-server-names bot");
+    expect(command).toMatch(/ -m \S*gemini-2\.5-pro/);
+    expect(command).not.toContain("BOT_RUN_SECRET");
+    const locked = JSON.parse(geminiSettings("http://h/bot/v1/engine/mcp", false));
+    expect(locked.mcpServers.bot).toEqual({ httpUrl: "http://h/bot/v1/engine/mcp", headers: { Authorization: "Bearer $BOT_RUN_SECRET" }, trust: true });
+    expect(locked.tools.exclude).toEqual(expect.arrayContaining(["run_shell_command", "write_file", "web_fetch", "google_web_search"]));
+    expect(JSON.parse(geminiSettings("http://h", true)).tools.exclude).toEqual(["web_fetch", "google_web_search", "save_memory"]);
+  });
+
+  it("joins its streamed words into one reply, holding a reply still arriving for the next look", async () => {
+    const { parseLook, lookResult } = await import("../agent/lib/engines/local");
+    const ev = (event: object) => `${JSON.stringify(event)}\n`;
+    const head = ev({ type: "init", session_id: "x", model: "gemini-2.5-pro" }) + ev({ type: "message", role: "user", content: "brief" });
+    const partial = ev({ type: "message", role: "assistant", content: "Reading ", delta: true }) + ev({ type: "message", role: "assistant", content: "the brief.", delta: true });
+    const first = parseLook(`exit:\nsize:9\n---\n${head}${partial}`, 0);
+    expect(first.said).toEqual([]);
+    expect(first.cursor).toBe(Buffer.byteLength(head));
+    const rest = partial + ev({ type: "tool_use", tool_name: "job_brief" }) + ev({ type: "result", status: "success", stats: {} });
+    const second = parseLook(`exit:0\nsize:9\n---\n${rest}`, first.cursor);
+    expect(second.said).toEqual(["Reading the brief."]);
+    expect(second.outcome).toEqual({ ok: true, error: null, usd: null, model: null });
+    expect(lookResult(second, "")).toEqual({ kind: "ended", ok: true });
+    const failed = parseLook(`exit:1\nsize:9\n---\n${ev({ type: "init", model: "m" })}${ev({ type: "result", status: "error", error: { type: "FatalAuthenticationError", message: "API key not valid: AIzaSyD******abcd" } })}`, 0);
+    expect(failed.outcome).toEqual({ ok: false, error: "API key not valid: [a key, hidden]", usd: null, model: "m" });
+  });
+});
+
 describe("where a plan engine runs", () => {
   const standalone = { BOT_COMPUTER: "local", BOT_LOCAL_CLAUDE_TOKEN: "sk-ant-oat01-plan" };
 
@@ -127,6 +159,19 @@ describe("where a plan engine runs", () => {
     expect(engineRefusal("claude-code-local", { workspaceId: "tenant", env: standalone })).toMatch(/owner's workspace/);
     expect(engineRefusal("codex-local", { workspaceId: "default", env: standalone })).toMatch(/codex login --device-auth/);
     expect(engineChoices("default", standalone)).toEqual(["eve", "claude-code-local"]);
+  });
+
+  it("offers the Gemini CLI once its API key is saved (plan G1)", async () => {
+    const { engineRefusal, engineChoices, ENGINE_NAMES } = await import("../agent/lib/engines");
+    const { signIn, CLI_PACKAGES } = await import("../agent/lib/engines/local");
+    expect(engineRefusal("gemini-local", { workspaceId: "default", env: standalone })).toMatch(/Gemini API key/);
+    const keyed = { ...standalone, BOT_LOCAL_GEMINI_API_KEY: "AIza-test" };
+    expect(engineRefusal("gemini-local", { workspaceId: "default", env: keyed })).toBeNull();
+    expect(engineChoices("default", keyed)).toEqual(["eve", "claude-code-local", "gemini-local"]);
+    expect(signIn("gemini-local", keyed)).toEqual({ env: { GEMINI_API_KEY: "AIza-test" }, files: {}, paid: true });
+    expect(signIn("gemini-local", standalone)).toBeNull();
+    expect(CLI_PACKAGES["gemini-local"]).toEqual({ name: "@google/gemini-cli", version: "0.68.0", bin: "gemini" });
+    expect(ENGINE_NAMES["gemini-local"]).toBe("Gemini CLI");
   });
 });
 
