@@ -1,0 +1,95 @@
+# The charm: setting one up
+
+A charm is a small xiaozhi-esp32 board (built and tested for the Waveshare
+ESP32-S3-Touch-AMOLED-1.8) that you hold a button on to talk to HQ. It runs
+**stock xiaozhi firmware**: no build, no fork. The design is in
+[plan/charm.md](plan/charm.md) and [decisions/0005](decisions/0005-charm-gateway.md).
+
+## 1. Turn voice on (once)
+
+Settings → Voice, as the owner:
+
+| Setting | Value |
+|---|---|
+| Speech | ElevenLabs (or Hosted for OpenAI, or Local) |
+| Speech API key | your ElevenLabs key |
+| Voice | an ElevenLabs voice id (blank: a stock voice) |
+
+Local works too: run whisper.cpp's server **with `--convert`** (it needs
+ffmpeg to read the charm's Ogg Opus), or Speaches, and choose Local with its
+address. The local server must also speak Opus.
+
+## 2. Run the hub where the charm can reach it
+
+**On your Mac:** run `npm start`. It runs the console on :3000 and the
+charm's socket server on :4275; the charm needs to reach both.
+
+- On the same Wi-Fi, use the Mac's address, for example `192.168.1.20`.
+- Away from home, use Tailscale and the Mac's Tailscale name. Never forward
+  ports to the internet.
+- macOS may ask whether Node can accept connections; say yes.
+- With `npm run dev` instead, also run `npm run charm -- --hub http://127.0.0.1:3000`.
+
+**On Vercel:** nothing extra. The socket is `/charm/v1/ws` on the same
+deployment, on its production address (previews sit behind Deployment
+Protection). A connection lasts at most 300 s on Hobby; the charm reconnects
+on its next press.
+
+## 3. Flash and point the charm
+
+1. Flash stock xiaozhi firmware for "Waveshare ESP32-S3-Touch-AMOLED-1.8"
+   with the flasher in xiaozhi's guide (docs.xiaozhi.me, Firmware → Flashing).
+   Building it yourself: ESP-IDF 6, board folder
+   `main/boards/waveshare/esp32-s3-touch-amoled-1.8`.
+2. On first start it opens a Wi-Fi network named `Xiaozhi-XXXX`. Join it
+   from your phone; the setup page opens at `http://192.168.4.1`.
+3. Choose your Wi-Fi. Under the advanced **OTA** settings, set **Custom OTA
+   URL** to:
+   - Mac: `http://<your Mac's address>:3000/bot/v1/charm/ota`
+   - Vercel: `https://<your deployment>/bot/v1/charm/ota`
+4. The charm restarts, asks the hub, and shows a six-digit code.
+
+(Building your own firmware instead: `idf.py menuconfig` → Xiaozhi Assistant
+→ Default OTA URL, `CONFIG_OTA_URL`. The setup page's value wins.)
+
+## 4. Pair it
+
+Settings → Devices: type the code (spaces are fine) and a name, then Pair.
+Within a few seconds the charm is ready. If it is not, restart it.
+
+## 5. Talk
+
+Hold the button (or say the wake word, if your firmware listens for one),
+speak, and let go.
+
+- **What you hear:** HQ answers in a sentence or two, and the screen shows
+  your words and the answer, starting with which model answered ("Claude ·").
+- **Longer work:** it becomes a job; HQ says what it started.
+- **Questions:** when HQ needs you to choose ("Which calendar? Say Work or
+  Home."), press and say the choice, or "never mind".
+- **Approvals:** anything that sends, posts, deletes, buys or touches your Mac
+  is **never approved by voice**, because anyone near the charm can speak. The
+  charm says what is waiting and shows it; approve it in the console or on
+  Telegram.
+
+The charm's conversation is the `charm` thread in the console.
+
+## When something is off
+
+| What you see | Why, and what to do |
+|---|---|
+| The code never appears | The charm cannot reach the OTA URL. Check the address and port from a phone on the same Wi-Fi. |
+| A code, but pairing does nothing | Check the hub log. The code lives 10 minutes; restart the charm for a new one. |
+| Paired, but it never connects | The socket address it was given is not reachable: port 4275 locally, or Deployment Protection on Vercel. |
+| Your words, then "Sorry, something went wrong" | The hub logs `[charm] <session>: <reason>`: voice off, a refused key, or a failed turn. |
+| Silence after a long question | Turns over 240 s are handed off: "I'll tell you when it's done." |
+| The hub was down when it started | Stock firmware then falls back to MQTT and cannot talk until it restarts. |
+
+Revoking a charm in Settings → Devices stops it at once; it shows a new code
+the next time it starts.
+
+## Checking it without the board
+
+`npm run qa` with `QA_JOBS=1` includes a stand-in board that pairs, asks
+"What is the capital of Japan?" as real Opus packets, and checks the answer
+and the audio pacing (`qa/checks/charm.mjs`).
