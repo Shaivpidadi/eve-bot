@@ -147,6 +147,23 @@ const children = [
   }),
 ];
 
+// The charm's socket (docs/plan/charm.md, C4.2): Next.js cannot upgrade a
+// connection here, so a small server on port 4275 (what the charm's boot
+// check hands out, agent/lib/charm/ota.ts) takes the board's socket and talks
+// to the agent over HTTP.
+const tsxCli = join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+if (existsSync(tsxCli)) {
+  const charm = spawn(process.execPath, [tsxCli, join(process.cwd(), "scripts", "charm-server.ts"), "--hub", `http://127.0.0.1:${agentPort}`, "--port", "4275", "--host", host], {
+    stdio: "inherit",
+    env: process.env,
+  });
+  // The charm is extra: if its server stops, the console keeps running.
+  charm.on("exit", (code, signal) => {
+    if (!stopping) console.error(`[bot] The charm's socket server stopped (${signal ?? code}); the console keeps running.`);
+  });
+  process.once("exit", () => charm.exitCode === null && charm.kill("SIGTERM"));
+}
+
 let stopping = false;
 
 function stop(code, signal = "SIGTERM") {
