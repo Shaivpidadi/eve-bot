@@ -346,3 +346,66 @@ out the console. The console's own sign-in (`bot_console` cookie in
   workspace `qa` cannot read `default`.
 
 Exit for T: §9 rows T-1 to T-4 pass on a Vercel preview and on standalone.
+
+## 5. Track V: voice
+
+Goal: speech to text and text to speech behind one interface, local or
+hosted, chosen in Settings; voice notes in Telegram; push-to-talk in the
+console.
+
+### V1. The interface (`agent/lib/speech/`, new)
+
+```ts
+interface Speech {
+  readonly name: string;
+  transcribe(audio: Uint8Array, mime: string, opts?: { language?: string }): Promise<{ text: string; seconds: number }>;
+  speak(text: string, opts?: { voice?: string; format?: "ogg" | "mp3" }): Promise<{ audio: Uint8Array; mime: string }>;
+}
+```
+
+- **V1.1** Types, limits (2 min of audio, 10 MB, 4,000 characters to speak)
+  and a fake provider for tests.
+- **V1.2** One OpenAI-compatible adapter (`/audio/transcriptions`,
+  `/audio/speech`) with a base URL and key: hosted (OpenAI) and local (any
+  server that speaks the same API, such as a whisper.cpp or Speaches
+  container) are the same code. Check the AI SDK's current transcription
+  and speech helpers first and use them if they cover both.
+  - V1.2.a Request building + response parsing, tested against recorded
+    fixtures with `fetch` stubbed.
+  - V1.2.b Errors: 401, 413, 429, timeout → plain sentences, no retries on 4xx.
+- **V1.3** Settings (`agent/lib/settings/registry.ts`, area "Voice"):
+  provider off / hosted / local, base URL, key (sensitive), voice name,
+  "answer voice with voice". Off by default.
+- **V1.4** Spend: each call recorded like model spend (seconds transcribed,
+  characters spoken) through `agent/lib/pricing.ts`, so the Bot's panel shows
+  it.
+
+### V2. Console push-to-talk
+
+- **V2.1** Route `POST /bot/v1/rooms/:room/voice` (scope `rooms:write`):
+  audio in, transcript out, then the same path as a typed message.
+  - V2.1.a Tests: too long, wrong type, voice off → 400 with a sentence.
+- **V2.2** Button in the composer (`MediaRecorder`, webm/opus): hold to
+  talk, release to send, shows the transcript before it goes; hidden when
+  voice is off or the browser has no microphone permission.
+- **V2.3** Optional playback of the reply (`speak`) with a stop control.
+
+### V3. Telegram voice notes
+
+- **V3.1** In `agent/channels/telegram.ts` (webhook) and
+  `agent/lib/telegram-poll.ts` (polling): a `voice` message → `getFile` →
+  download (ogg/opus) → `transcribe` → handled as the text message it says,
+  with "🎙 transcript" shown back once.
+  - V3.1.a Tests with a recorded Telegram update and the fake provider; a
+    voice note from an unpaired chat is refused before any download.
+- **V3.2** Reply with `sendVoice` when the message came in as voice and the
+  setting is on; text otherwise. Long answers stay text.
+
+### V4. Docs and QA
+
+- **V4.1** `docs/configuration.md` Voice section: hosted vs local, what
+  audio leaves the machine in each.
+- **V4.2** `qa/checks/voice.mjs` (new): a 3-second fixture clip through the
+  console route returns non-empty text; skipped when voice is off.
+
+Exit for V: §9 rows V-1 to V-3 pass with a hosted and with a local provider.
