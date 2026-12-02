@@ -19,6 +19,7 @@ import {
   readCommand,
   runDir,
   runSecretHash,
+  geminiSettings,
   runSecretKey,
   signIn,
   toolsUrl,
@@ -91,22 +92,25 @@ export async function startLocalRun(
     "instructions.md": instructions,
     "prompt.md": `${instructions}\n\n${input.brief}`,
   };
+  const base = (await publicOrigin()) ?? `http://localhost:${process.env.PORT ?? "3000"}`;
+  const tools = toolsUrl(base, env);
+  // The Gemini CLI takes its MCP server and tool limits from a settings file of the run's own.
+  if (engine === "gemini-local") files["gemini-settings.json"] = geminiSettings(tools, harnessBuiltins(env));
   // Codex keeps its sign-in in its home: the run's own, so it is gone with the run (and read back for a refreshed one).
   for (const [path, text] of Object.entries(login.files)) files[path.replace(/^\.codex\//, "codex-home/")] = text;
   if (Object.keys(login.files).length > 0) await io.run(`mkdir -p ${quote(`${dir}/codex-home`)} && chmod 2770 ${quote(`${dir}/codex-home`)}`, { timeoutMs: 15_000 });
   for (const [path, text] of Object.entries(files)) await io.writeBinaryFile(`${dir}/${path}`, encoder.encode(text));
   await io.run(`chmod -R g+rw ${quote(dir)}`, { timeoutMs: 15_000 });
 
-  const base = (await publicOrigin()) ?? `http://localhost:${process.env.PORT ?? "3000"}`;
   const launch = launchCommand({
     engine,
     runId,
     workingDirectory: folder,
     brief: input.brief,
     instructions,
-    toolsUrl: toolsUrl(base, env),
+    toolsUrl: tools,
     secret,
-    model: (engine === "claude-code-local" ? env.BOT_LOCAL_CLAUDE_MODEL : env.BOT_LOCAL_CODEX_MODEL)?.trim() || null,
+    model: { "claude-code-local": env.BOT_LOCAL_CLAUDE_MODEL, "codex-local": env.BOT_LOCAL_CODEX_MODEL, "gemini-local": env.BOT_LOCAL_GEMINI_MODEL }[engine]?.trim() || null,
     builtins: harnessBuiltins(env),
     env: login.env,
   });
@@ -114,6 +118,7 @@ export async function startLocalRun(
     ...login.env,
     BOT_RUN_SECRET: secret,
     ...(Object.keys(login.files).length > 0 ? { CODEX_HOME: `${dir}/codex-home` } : {}),
+    ...(engine === "gemini-local" ? { GEMINI_CLI_SYSTEM_SETTINGS_PATH: `${dir}/gemini-settings.json` } : {}),
   };
   const started = await io.run(runCommand(launch, { workingDirectory: folder, env: runEnv, runId }), { timeoutMs: 30_000 });
   if (started.exitCode !== 0) {

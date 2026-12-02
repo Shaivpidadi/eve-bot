@@ -1,6 +1,6 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 
-import { deleteDoc, readDoc, updateDoc, writeDoc } from "./store";
+import { deleteDoc, readDoc, updateDoc } from "./store";
 
 /**
  * Telegram, connected from the console (see `docs/plan/telegram.md`).
@@ -184,15 +184,19 @@ export async function connectTelegram(input: {
     secret,
     mode,
     webhookUrl,
-    pairCode: sameBot ? before.pairCode : fresh(12),
-    chat: sameBot ? before.chat : null,
-    offset: sameBot ? before.offset : 0,
+    pairCode: fresh(12),
+    chat: null,
+    offset: 0,
     at: new Date().toISOString(),
     by: input.by,
   };
-  await writeDoc(TELEGRAM_KEY, link);
+  // The same bot keeps its pairing, as stored now: a chat can pair, or polling
+  // move the offset, while the webhook calls above are under way.
+  const saved = await updateDoc<TelegramLink>(TELEGRAM_KEY, (current) =>
+    current !== null && current.botId === link.botId ? { ...link, pairCode: current.pairCode, chat: current.chat, offset: current.offset } : link,
+  );
   forget();
-  return statusOf(link);
+  return statusOf(saved ?? link);
 }
 
 async function dropWebhook(link: TelegramLink, call?: typeof fetch): Promise<void> {

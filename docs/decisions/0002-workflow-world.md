@@ -34,3 +34,32 @@ world carrying one session across six hops between `npm run dev` and a built
   @workflow/world-postgres@<version matching eve>` and running the bootstrap.
 - Track D2's export does not cover Workflow state; a moved store plus a
   shared world is the full move.
+
+## Update (Dec 2026, plan S5.3)
+
+Track E landed (eve 0.86.0), so the re-evaluation in decision 3 is due.
+
+- **The pin.** eve 0.86.0 ships `@workflow/world` 5.0.5, `world-local` 5.1.2,
+  `errors` 5.0.5 and `utils` 5.0.2; `@workflow/world-postgres@5.0.5` depends on
+  exactly those. Install that version, not `latest` (5.5.x expects
+  `world` 5.4 and `world-local` 5.6).
+- **Not an optional dependency yet.** With npm 11.6, adding it to
+  `optionalDependencies` records it in the lockfile and installs its
+  dependencies, but leaves the package itself out of `node_modules`, with no
+  warning (eve declares it as an optional peer, which looks to be the cause).
+  So the opt-in stays a manual install:
+
+  ```bash
+  npm install --no-save @workflow/world-postgres@5.0.5
+  WORKFLOW_POSTGRES_URL=postgres://… node node_modules/@workflow/world-postgres/bin/setup.js
+  ```
+
+  then `BOT_WORKFLOW_WORLD=@workflow/world-postgres` and
+  `WORKFLOW_POSTGRES_URL`. The compose file's `postgres` profile serves both
+  this world and the Postgres store (0003), in separate databases.
+- **Checked.** On a dev server with the Postgres store and this world, a
+  conversation started, the server was stopped and started again, and the
+  next message continued the same session (same run id, the second turn
+  remembered the first). The free QA suite passes on that server too.
+- **Still to do** before it becomes a dependency: npm placing it, and
+  `npm run reset` clearing the world's tables.

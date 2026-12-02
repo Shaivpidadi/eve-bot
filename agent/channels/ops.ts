@@ -33,6 +33,8 @@ import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
 import { isInternal, noteOrigin } from "../lib/self";
 import { isProjectWorker, workerEverySeconds, workerTick } from "../lib/worker";
+import { storeStatsLine } from "../lib/store/stats";
+import { rateLimiter } from "../lib/rate-limit";
 import { connectFromEnv, connectOptions, connectTelegram, disconnectTelegram, readTelegramLink, repairTelegram, sendToPairedChat, statusOf, telegramChatFor, TelegramError } from "../lib/telegram";
 import telegram from "./telegram";
 import { ensureTelegramPolling } from "../lib/telegram-poll";
@@ -56,12 +58,13 @@ import { exportEnabled, exportTo } from "../lib/store/transfer";
 import { PassThrough, Readable } from "node:stream";
 import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
-import { store } from "../lib/store";
+import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
 import { builtFrom, updateLink, versionReport } from "../lib/version";
+import { guardStream } from "../lib/stream-guard";
 
 /**
  * The ops channel: how people and machines reach the team.
@@ -94,6 +97,10 @@ const json = (body: unknown, status = 200) =>
 const denied = (gate: Extract<Gate, { ok: false }>) => json({ error: gate.error }, gate.status);
 
 const POLICY_TOOLS = 200;
+
+/** Token requests: 30 a minute per address and 10 per client id, per instance. */
+const tokenByAddress = rateLimiter(30, 60_000);
+const tokenByClient = rateLimiter(10, 60_000);
 
 /**
  * Corrections to what a connector's tools do, from the console.
@@ -450,7 +457,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         tokens: tokensConfigured(),
         storage: {
           driver,
-          ready: driver !== "vercel-blob" || Boolean(process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN),
+          // A database is ready when it answers (connected, migrated); Blob when it has credentials.
+          ready:
+            driver === "postgres" || driver === "pglite"
+              ? (await probeStore()).ok
+              : driver !== "vercel-blob" || Boolean(process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN),
         },
         // A local computer is ready when Docker answers (a microsandbox VM needs no daemon); see lib/setup-probe.ts.
         computer: {
@@ -491,10 +502,6 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ flushing: true }, 202);
     }),
 
-    /**
-     * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
-     * for every 30 seconds by this project's own Vercel Daemon, or by the server.
-     */
     /**
      * The tools of a Claude Code or Codex run on the owner's plan (see
      * lib/engines/local.ts), as an MCP server the CLI reaches from the team's
@@ -537,6 +544,10 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ jsonrpc: "2.0", id, error: { code: -32601, message: `${method} is not offered here.` } });
     }),
 
+    /**
+     * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
+     * for every 30 seconds by this project's own Vercel Daemon, or by the server.
+     */
     POST("/bot/v1/internal/tick", async (request, { attachSession, from, to }) => {
       if (!(await isProjectWorker(request)) && !(await isInternal(request))) return json({ error: "not found" }, 404);
       // The daemon takes its pace from the answer, so Settings change it without a redeploy.
@@ -549,6 +560,8 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (outcome.dispatch.due > 0 || outcome.notes > 0) {
         console.log(`[bot] worker: ${outcome.dispatch.due} due, ${outcome.dispatch.dispatched} dispatched, ${outcome.notes} notes, ${outcome.dispatch.ms}ms`);
       }
+      const conflicts = storeStatsLine();
+      if (conflicts !== null) console.log(conflicts);
       return json({ ok: true, ...outcome.dispatch, notes: outcome.notes, slow: outcome.slow, everySeconds });
     }),
 
@@ -913,12 +926,26 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const encoder = new TextEncoder();
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       let open = true;
+      let unguard: () => void = () => {};
       const ndjson = new ReadableStream<Uint8Array>({
         start(controller) {
+          // Aborted when the reader leaves or its API token stops holding; ends eve's reader too.
+          const reading = new AbortController();
           const stop = () => {
             open = false;
             clearInterval(heartbeat);
+            unguard();
           };
+          // A stream opened with an API token ends when the token expires or its client is disabled.
+          unguard = guardStream(gate.access, () => {
+            stop();
+            reading.abort();
+            try {
+              controller.close();
+            } catch {
+              // Already closed.
+            }
+          });
           heartbeat = setInterval(() => {
             if (!open) return;
             try {
@@ -933,7 +960,6 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
 
           void (async () => {
             try {
-              const reading = new AbortController();
               request.signal.addEventListener("abort", () => reading.abort(), { once: true });
               // Each event goes out with its place in the thread (see `inThread`), so the reader's cursor runs across sessions.
               const pipe = async (events: AsyncIterable<unknown>, offset: number): Promise<number> => {
@@ -973,6 +999,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
               // The session is gone or the reader left; either way the stream ends.
             } finally {
               clearInterval(heartbeat);
+              unguard();
               if (open) {
                 open = false;
                 try {
@@ -987,6 +1014,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         cancel() {
           open = false;
           clearInterval(heartbeat);
+          unguard();
         },
       });
 
@@ -1182,6 +1210,93 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
 
     /** The still frame of a Bot's screen. Never wakes the computer. */
     /** Which EVE Bot this is, and whether the original has a newer one. */
+    /**
+     * Push-to-talk (plan V2): a recording in, its words out. The console shows
+     * them, and sends them as an ordinary message once the person agrees.
+     */
+    /** Whether push-to-talk goes through the server here (Settings, Voice). */
+    GET("/bot/v1/voice", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { speechConfig } = await import("../lib/speech/index");
+      return json({ on: speechConfig(await effectiveEnv(gate.access.workspaceId)) !== null });
+    }),
+
+    POST("/bot/v1/voice/transcribe", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { AUDIO_TYPES, LIMITS, openAiSpeech, speechConfig, SpeechError } = await import("../lib/speech/index");
+      const config = speechConfig(await effectiveEnv(gate.access.workspaceId));
+      if (config === null) return json({ error: "Voice is off. Turn it on in Settings, Voice." }, 400);
+      const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+      if (!(AUDIO_TYPES as readonly string[]).includes(mime)) return json({ error: `Send a recording (${AUDIO_TYPES.join(", ")}).` }, 400);
+      if (Number(request.headers.get("content-length") ?? 0) > LIMITS.audioBytes) return json({ error: "That recording is too long; keep it under two minutes." }, 413);
+      const audio = new Uint8Array(await request.arrayBuffer());
+      try {
+        return json(await openAiSpeech(config).transcribe(audio, request.headers.get("content-type") ?? mime));
+      } catch (error) {
+        return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not transcribe that." }, 502);
+      }
+    }),
+
+    /** API clients (docs/http.md) for the signed-in workspace: made, listed, disabled from the console (never with a token); a secret is shown once. */
+    GET("/bot/v1/auth/clients", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { listClients } = await import("../lib/service-auth");
+      return json({ clients: await listClients(gate.access.workspaceId) });
+    }),
+
+    POST("/bot/v1/auth/clients", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const body = await readJson(request);
+      const { createClient, isScope } = await import("../lib/service-auth");
+      const scopes = Array.isArray(body?.scopes) ? body.scopes.filter(isScope) : [];
+      try {
+        const made = await createClient({ workspaceId: gate.access.workspaceId, name: typeof body?.name === "string" ? body.name : "", scopes, by: gate.access.user });
+        return json(made, 201);
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400);
+      }
+    }),
+
+    DELETE("/bot/v1/auth/clients/:clientId", async (request, { params }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { disableClient } = await import("../lib/service-auth");
+      const client = await disableClient(gate.access.workspaceId, params.clientId ?? "");
+      return client === null ? json({ error: "no such client" }, 404) : json({ client });
+    }),
+
+    /** A new signing key; tokens signed with the old one keep working until they expire. */
+    POST("/bot/v1/auth/keys/rotate", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      if (!gate.access.owner) return json({ error: "Only the owner rotates signing keys." }, 403);
+      const { rotateSigningKeys } = await import("../lib/signing-keys");
+      return json(await rotateSigningKeys());
+    }),
+
+    /** A client's id and secret for a token that lasts minutes. Floods are refused in memory, before any store read. */
+    POST("/bot/v1/auth/token", async (request) => {
+      const { callerAddress } = await import("../lib/rate-limit");
+      const body = await readJson(request);
+      const clientId = typeof body?.client_id === "string" ? body.client_id : "";
+      if (!tokenByAddress(callerAddress(request)) || !tokenByClient(clientId)) return json({ error: "too many requests" }, 429);
+      const { verifyClient } = await import("../lib/service-auth");
+      const client = await verifyClient(clientId, typeof body?.client_secret === "string" ? body.client_secret : "");
+      if (client === null) return json({ error: "invalid_client" }, 401);
+      const { mintToken } = await import("../lib/service-tokens");
+      try {
+        const scopes = typeof body?.scope === "string" ? body.scope.split(" ").filter(Boolean) : undefined;
+        const minted = await mintToken(client, { scopes, ttlS: typeof body?.expires_in === "number" ? body.expires_in : undefined });
+        return json({ access_token: minted.token, token_type: "Bearer", expires_in: minted.expiresIn, scope: minted.scopes.join(" ") });
+      } catch (error) {
+        return json({ error: "invalid_scope", message: error instanceof Error ? error.message : String(error) }, 400);
+      }
+    }),
+
     GET("/bot/v1/version", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);

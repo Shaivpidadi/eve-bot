@@ -702,6 +702,7 @@ const ENGINE_NAME: Readonly<Record<Engine, string>> = {
   codex: "Codex",
   "claude-code-local": "Claude Code (your plan)",
   "codex-local": "Codex (your plan)",
+  "gemini-local": "Gemini CLI (your key)",
 };
 
 function SettingsPanel({

@@ -6,7 +6,7 @@ import { computerKey } from "./computer/keys";
 import { CONNECT_ID, connectSignIn, connectSignOut, connectToken } from "./connector-connect";
 import { newId } from "./ids";
 import { watchToolPolicy } from "./jev-watch";
-import { deleteDoc, listDocs, readDoc, updateDoc, writeDoc } from "./store";
+import { createDoc, deleteDoc, listDocs, readDoc, updateDoc, writeDoc } from "./store";
 
 /**
  * Connectors: the services the team connected, for every Bot.
@@ -256,7 +256,8 @@ export async function addConnector(
     createdAt: now,
     createdBy,
   };
-  await writeDoc(key(workspaceId, connector.id), connector);
+  // A fresh id: create-only, so a clash can never overwrite another connector.
+  await createDoc(key(workspaceId, connector.id), connector);
   // A second opinion on the classification, recorded only; nothing here defers to it.
   await watchToolPolicy(workspaceId, connector.id, probe.tools, connector.policy ?? {});
   return { ok: true, connector };
@@ -509,7 +510,7 @@ export async function completeOAuth(state: string, code: string | null, failure:
   } catch (error) {
     return fail(error instanceof Error ? error.message : String(error));
   }
-  const auth = { ...connector.auth, sealed: await sealText(JSON.stringify(tokens)), connectedAt: new Date().toISOString() };
+  const auth = { ...connector.auth, sealed: await sealTokens(tokens), connectedAt: new Date().toISOString() };
   const connected = await updateDoc<Connector>(key(workspaceId, connectorId), (current) => (current === null ? null : { ...current, auth, ...bump(current) }));
   if (connected !== null) await recheckConnector(connected);
   return { workspaceId, connectorId, error: null };
@@ -551,7 +552,7 @@ export async function disconnectOAuth(workspaceId: string, id: string): Promise<
  * minutes of expiry and the refresh saved. Null when nobody has signed in or
  * the refresh failed, which is when a Bot should ask the person to connect.
  */
-export async function connectorToken(connector: Connector): Promise<{ readonly token: string; readonly expiresAt?: number } | null> {
+export async function connectorToken(connector: Connector, fetcher: typeof fetch = fetch): Promise<{ readonly token: string; readonly expiresAt?: number } | null> {
   if (connector.auth.kind === "connect") return connector.auth.connectedAt === null ? null : connectToken(connector.auth.connector, connector.workspaceId);
   if (connector.auth.kind !== "oauth" || connector.auth.sealed === null || connector.auth.client === null) return null;
   let tokens: TokenSet;
@@ -562,15 +563,52 @@ export async function connectorToken(connector: Connector): Promise<{ readonly t
   }
   if (needsRefresh(tokens)) {
     try {
-      tokens = await refreshTokens(connector.auth.metadata, connector.auth.client, tokens);
-      const sealed = await sealText(JSON.stringify(tokens));
-      await updateDoc<Connector>(key(connector.workspaceId, connector.id), (current) => (current === null || current.auth.kind !== "oauth" ? null : { ...current, auth: { ...current.auth, sealed } }));
+      tokens = await refreshOnce(connector, fetcher);
     } catch {
       // The old token may still work for a few minutes; the next call finds out.
       if (tokens.expiresAt !== null && tokens.expiresAt <= Date.now()) return null;
     }
   }
   return { token: tokens.accessToken, ...(tokens.expiresAt === null ? {} : { expiresAt: tokens.expiresAt }) };
+}
+
+/** Refreshes in flight in this process, by connector key: callers due at once share one refresh. */
+const refreshing = new Map<string, Promise<TokenSet>>();
+
+/**
+ * One refresh for a connector, however many callers ask at once. A provider
+ * that rotates refresh tokens refuses (or revokes the grant on) a second use
+ * of the same one, so this process refreshes once and shares the answer; it
+ * starts from the stored tokens, not the caller's copy, which may be stale;
+ * and it saves only over the tokens it refreshed from, so a slower refresh in
+ * another runtime never puts older tokens back. Losing that race means
+ * adopting the tokens that won.
+ */
+function refreshOnce(connector: Connector, fetcher: typeof fetch): Promise<TokenSet> {
+  const docKey = key(connector.workspaceId, connector.id);
+  const running = refreshing.get(docKey);
+  if (running !== undefined) return running;
+  const attempt = (async () => {
+    const stored = (await readDoc<Connector>(docKey))?.value ?? connector;
+    if (stored.auth.kind !== "oauth" || stored.auth.sealed === null || stored.auth.client === null) throw new Error("This connector is no longer signed in.");
+    const from = stored.auth.sealed;
+    const current = JSON.parse(await unseal(from)) as TokenSet;
+    if (!needsRefresh(current)) return current;
+    const fresh = await refreshTokens(stored.auth.metadata, stored.auth.client, current, fetcher);
+    const sealed = await sealTokens(fresh);
+    const lost: { sealed: string | null } = { sealed: null };
+    await updateDoc<Connector>(docKey, (doc) => {
+      if (doc === null || doc.auth.kind !== "oauth") return null;
+      if (doc.auth.sealed !== from) {
+        lost.sealed = doc.auth.sealed;
+        return null;
+      }
+      return { ...doc, auth: { ...doc.auth, sealed } };
+    });
+    return lost.sealed === null ? fresh : (JSON.parse(await unseal(lost.sealed)) as TokenSet);
+  })().finally(() => refreshing.delete(docKey));
+  refreshing.set(docKey, attempt);
+  return attempt;
 }
 
 function checkUrl(raw: string): string | { error: string } {
@@ -607,6 +645,9 @@ function uniqueName(label: string, taken: readonly string[]): string {
 async function sealingKey(): Promise<Buffer> {
   return createHash("sha256").update(`bot-connectors:${await computerKey()}`).digest();
 }
+
+/** Seals an OAuth token set for a connector record. */
+export const sealTokens = (tokens: TokenSet): Promise<string> => sealText(JSON.stringify(tokens));
 
 /** Seals any text with the workspace's key; the OAuth token set goes through here. */
 async function sealText(text: string): Promise<string> {

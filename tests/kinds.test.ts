@@ -25,7 +25,7 @@ describe("computer kinds", () => {
   it("refuses what a kind cannot do, and says nothing for what it can", async () => {
     const { lacking, KINDS } = await import("../agent/lib/hands/kinds");
     expect(lacking(KINDS["docker-linux"], "browser")).toBeNull();
-    const shellOnly = { name: "docker-linux" as const, label: "a Mac over SSH", capabilities: { screen: false, browser: false, handover: false, shell: true } };
+    const shellOnly = { name: "docker-linux" as const, label: "a Mac over SSH", capabilities: { screen: false, browser: false, handover: false, shell: "full" as const } };
     expect(lacking(shellOnly, "browser")).toBe("The team's computer (a Mac over SSH) has no web browser. Do this another way, or tell the operator it needs a computer with a web browser.");
     expect(lacking(shellOnly, "shell")).toBeNull();
   });
@@ -33,6 +33,16 @@ describe("computer kinds", () => {
   it("puts one line in the brief", async () => {
     const { describeKind, KINDS } = await import("../agent/lib/hands/kinds");
     expect(describeKind(KINDS["vercel-linux"])).toBe("computer: Vercel Sandbox (screen, browser, handover, shell)");
+  });
+
+  it("knows a paired Mac: watched, not taken over, its shell limited to the allowlist (plan M3.2)", async () => {
+    const { describeKind, lacking, KINDS } = await import("../agent/lib/hands/kinds");
+    const mac = KINDS["mac-companion"];
+    expect(describeKind(mac)).toBe("computer: a paired Mac (screen, browser, shell (allowlisted commands only))");
+    expect(lacking(mac, "shell")).toBeNull();
+    expect(lacking(mac, "handover")).toMatch(/has no screen a person can take over/);
+    const noShell = { ...mac, capabilities: { ...mac.capabilities, shell: "none" as const } };
+    expect(lacking(noShell, "shell")).toMatch(/has no shell/);
   });
 
   it("restores a backup only onto its own kind", async () => {

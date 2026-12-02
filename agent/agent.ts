@@ -4,7 +4,7 @@ import { defineAgent, defineDynamic } from "eve";
 
 import type { DynamicModelContext } from "eve";
 
-import { enginesOn } from "./lib/engines";
+import { externalDependencies } from "./lib/packaging";
 import { contextToSend, customEndpoint, defaultModelFor, endpointModel, gatewaySelection, levelOf, reasoningFor, sessionUsage, withOutputLimit } from "./lib/models";
 
 /**
@@ -77,10 +77,7 @@ export default defineAgent({
       ...(process.env.BOT_WORKFLOW_WORLD?.trim() ? { world: process.env.BOT_WORKFLOW_WORLD.trim() } : {}),
     },
   },
-  // Bots on Claude Code (lib/engines): with BOT_ENGINES on at build,
-  // durable-harness ships as a runtime dependency, loaded only when such a job
-  // runs. Off (the default), the agent service is built without it.
-  ...(enginesOn() ? { build: { externalDependencies: ["durable-harness"] } } : {}),
+  build: { externalDependencies: externalDependencies() },
   limits: {
     // A thread is long-lived by design; cap spend, not lifetime: per window of
     // the session (a person's Continue starts the next). A job's run checks its

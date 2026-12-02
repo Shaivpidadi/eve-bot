@@ -177,3 +177,20 @@ describe("alerts", () => {
     }
   });
 });
+
+describe("reconnecting while a chat pairs", () => {
+  it("keeps a pairing that lands during the webhook calls (review F7)", async () => {
+    const telegram = await import("../agent/lib/telegram");
+    const first = await telegram.connectTelegram({ workspaceId: "default", token: TOKEN, by: "owner", origin: null, fetch: fakeApi().call });
+    const code = first.pairLink!.split("start=")[1]!;
+    const api = fakeApi();
+    const pairing = (async (url: string, init: RequestInit) => {
+      // The person opens the pairing link while the reconnect is setting the webhook.
+      if (url.endsWith("/setWebhook")) await telegram.pairTelegramChat(code, { id: "7", name: "Sam" });
+      return api.call(url, init);
+    }) as unknown as typeof fetch;
+    const status = await telegram.connectTelegram({ workspaceId: "default", token: TOKEN, by: "owner", origin: "https://bot.example.com", fetch: pairing });
+    expect(status).toMatchObject({ mode: "webhook", chat: { name: "Sam" } });
+    expect((await telegram.readTelegramLink())?.chat).toMatchObject({ id: "7" });
+  });
+});

@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 
 import { Avatar } from "./avatar";
 import { mentionChoices, typedMention, useTeam } from "./mentions";
+import { startRecording, serverVoice, type Recording } from "./recorder";
 import type { RoomStore } from "./room-store";
 import { suggestionsFor } from "./suggestions";
 import type { Member } from "./types";
@@ -101,7 +102,39 @@ export function Composer({ member, live, store }: { member: Member; live: boolea
     if (!(await store.send(message))) setText(message);
   };
 
+  // Server transcription (Settings, Voice) when it is on: click to record, click again for the words.
+  const [voice, setVoice] = useState(false);
+  const recording = useRef<Recording | null>(null);
+  useEffect(() => {
+    void serverVoice().then(setVoice);
+    return () => recording.current?.cancel();
+  }, []);
+  const record = async () => {
+    const before = text;
+    if (recording.current !== null) {
+      const current = recording.current;
+      recording.current = null;
+      setListening(false);
+      const spoken = await current.stop().catch((error: unknown) => {
+        setText(`${before}${before === "" ? "" : " "}[${error instanceof Error ? error.message : "Could not transcribe that."}]`);
+        return "";
+      });
+      if (spoken !== "") setText(`${before}${before === "" ? "" : " "}${spoken}`);
+      return;
+    }
+    try {
+      recording.current = await startRecording();
+      setListening(true);
+    } catch {
+      setListening(false);
+    }
+  };
+
   const dictate = () => {
+    if (voice) {
+      void record();
+      return;
+    }
     if (recognition.current !== null) {
       recognition.current.stop();
       return;
@@ -244,7 +277,7 @@ export function Composer({ member, live, store }: { member: Member; live: boolea
           <Button type="button" variant="ghost" size="icon-sm" className="rounded-full text-muted-foreground" aria-label="Stop" title="Stop" onClick={() => void store.cancel()}>
             <SquareIcon className="fill-current" />
           </Button>
-        ) : Recognition !== undefined ? (
+        ) : voice || Recognition !== undefined ? (
           <Button
             type="button"
             variant="ghost"

@@ -5,6 +5,7 @@ import { telegramChannel, type TelegramContext } from "eve/channels/telegram";
 import { roomAttributes, TELEGRAM_ROOM } from "../lib/rooms";
 import { noteAsked } from "../lib/roomstate";
 import { pairTelegramChat, readTelegramLink, telegramToken } from "../lib/telegram";
+import { downloadVoice, MAX_VOICE_SECONDS, voiceContext, voiceNoteOf } from "../lib/telegram-voice";
 
 /**
  * HQ on Telegram (see `docs/plan/telegram.md`). The bot is connected from the
@@ -24,6 +25,30 @@ const nameOf = (from: { readonly firstName?: string; readonly lastName?: string;
   [from?.firstName, from?.lastName].filter(Boolean).join(" ") || (from?.username === undefined ? "Telegram" : `@${from.username}`);
 
 const say = (ctx: TelegramContext, text: string) => ctx.telegram.post(text).catch(() => undefined);
+
+/**
+ * The transcript of a voice note in `raw`: null when there is none, false when
+ * there was one and it could not be turned into words (the person is told).
+ */
+async function voiceTranscript(ctx: TelegramContext, raw: unknown): Promise<string | null | false> {
+  const note = voiceNoteOf(raw);
+  if (note === null) return null;
+  const { effectiveEnv } = await import("../lib/settings/store");
+  const { openAiSpeech, speechConfig } = await import("../lib/speech/index");
+  const config = speechConfig(await effectiveEnv());
+  if (config === null) return say(ctx, "Voice notes need voice turned on in the console: Settings → Voice. Type it for now?").then(() => false);
+  if (note.seconds > MAX_VOICE_SECONDS) return say(ctx, "That voice note is over two minutes; send a shorter one, or type it.").then(() => false);
+  try {
+    const token = await telegramToken();
+    if (token === null) return false;
+    const { text } = await openAiSpeech(config).transcribe(await downloadVoice(token, note), note.mime);
+    if (text === "") return say(ctx, "I could not make out any words in that voice note.").then(() => false);
+    await say(ctx, `🎙 ${text}`);
+    return text;
+  } catch (error) {
+    return say(ctx, `I could not transcribe that: ${error instanceof Error ? error.message : String(error)}`).then(() => false);
+  }
+}
 
 export default telegramChannel({
   credentials: {
@@ -52,8 +77,12 @@ export default telegramChannel({
     }
 
     await ctx.telegram.startTyping();
+    // A voice note: its words, as context (eve builds the turn's text from the message, empty here).
+    const heard = await voiceTranscript(ctx, message.raw);
+    if (heard === false) return null;
     // What the person said, so "ask Atlas to…" hands the work to Atlas (see `lib/routing.ts`), as in the console.
-    if (text !== "") await noteAsked(link.workspaceId, TELEGRAM_ROOM, text, new Date().toISOString()).catch(() => undefined);
+    const asked = text !== "" ? text : (heard ?? "");
+    if (asked !== "") await noteAsked(link.workspaceId, TELEGRAM_ROOM, asked, new Date().toISOString()).catch(() => undefined);
     return {
       auth: {
         principalType: "user",
@@ -62,6 +91,7 @@ export default telegramChannel({
         attributes: { ...roomAttributes(link.workspaceId, TELEGRAM_ROOM), name: nameOf(message.from) },
       },
       title: "Telegram",
+      ...(heard ? { context: [voiceContext(heard)] } : {}),
     };
   },
 });

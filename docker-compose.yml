@@ -4,6 +4,9 @@
 #   npm run setup                       # writes .env; pick Standalone
 #   docker compose up -d --build        # http://localhost:3000/bot
 #   docker compose --profile ollama up -d --build   # with Ollama alongside
+#   docker compose --profile postgres up -d --build # with Postgres for records
+#                                     # (in .env: BOT_STORE=postgres and
+#                                     # BOT_POSTGRES_URL=postgres://bot:bot@postgres:5432/bot)
 #
 # The team's computer is a sibling container that the server starts on this
 # machine's Docker daemon through /var/run/docker.sock; its live view is
@@ -20,7 +23,8 @@ services:
     env_file: .env
     environment:
       BOT_COMPUTER: local
-      BOT_STORE: fs
+      # Files on disk unless .env says otherwise (postgres, with the profile below).
+      BOT_STORE: ${BOT_STORE:-fs}
       BOT_DATA_DIR: /app/.data
       # SearXNG from this file, unless .env picks a hosted provider.
       BOT_SEARCH_URL: http://searxng:8080
@@ -51,6 +55,23 @@ services:
       - "127.0.0.1:${SEARXNG_PORT:-8888}:8080"
     restart: unless-stopped
 
+  postgres:
+    image: postgres:17
+    profiles: [postgres]
+    environment:
+      POSTGRES_USER: bot
+      # Reached only from this compose network; change it anyway.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bot}
+      POSTGRES_DB: bot
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U bot -d bot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   ollama:
     image: ollama/ollama:latest
     profiles: [ollama]
@@ -61,6 +82,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  postgres:
   bot-data:
   bot-state:
   ollama:

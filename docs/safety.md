@@ -148,6 +148,23 @@ The Bots' shell runs as a separate unprivileged user behind a network fence,
 so it cannot reach the browser, the team's sign-ins, or the gateway key. See
 [The Bots' shell](configuration.md#the-bots-shell).
 
+## API tokens
+
+An API token (`docs/http.md`) reaches one workspace, only the routes its
+scopes name, for at most 15 minutes (5 by default); a leaked one is worth
+that and no more. Its client can be disabled (its tokens stop within 30
+seconds), and the signing key rotated without signing anyone out. Tokens never
+reach console-only routes: settings, the computer's screen and files,
+Telegram, updates, export. A Bearer header that is wrong is refused, never
+waved through by Vercel Authentication or an open dev server.
+
+Signing keys are sealed in the store. By default the seal's key lives in the
+same store, so anyone who can read the store can mint tokens, as they can
+already read connector secrets. Set `BOT_AUTH_SECRET` (a long random value,
+in the environment only) and signing keys are sealed with it instead: a copy
+of the store alone can then neither verify nor mint. Changing it orphans the
+keys sealed under the old value: rotate after changing it.
+
 ## Limits
 
 - One computer per deployment, shared by every Bot and workspace. Sign-ins are

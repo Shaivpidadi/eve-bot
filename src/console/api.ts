@@ -20,14 +20,14 @@ export function redirectToLogin(error?: "unconfigured"): void {
  */
 export async function api(
   path: string,
-  init: { method?: string; body?: string; signal?: AbortSignal } = {},
+  init: { method?: string; body?: string | Blob; contentType?: string; signal?: AbortSignal } = {},
 ): Promise<Response> {
   const response = await fetch(path, {
     credentials: "same-origin",
     method: init.method ?? "GET",
     body: init.body,
     signal: init.signal,
-    headers: init.body === undefined ? undefined : { "content-type": "application/json" },
+    headers: init.body === undefined ? undefined : { "content-type": init.contentType ?? "application/json" },
   });
   if (response.status === 401) {
     redirectToLogin();

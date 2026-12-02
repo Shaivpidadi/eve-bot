@@ -51,18 +51,23 @@ const isSettingsKey = (key: string): boolean => /^settings\/(?:_deployment|[^/]+
 /** Push notifications: the deployment's signing keys (sealed), and each device's subscription, which lets anyone holding it notify that device. */
 const isPushKey = (key: string): boolean => /^push(?:-queue)?\//.test(key);
 
-/** Keys that hold credentials: connector keys and OAuth tokens, sealed, settings with sealed secrets, push keys and subscriptions, and the key they are sealed with. */
-export const isSecretKey = (key: string): boolean => /^connectors\//.test(key) || /^oauth-pending\//.test(key) || isSettingsKey(key) || isPushKey(key) || isSealingKey(key);
+/** Keys that hold credentials: API signing keys and client secret hashes, connector keys and OAuth tokens, sealed, settings with sealed secrets, push keys and subscriptions, and the key they are sealed with. */
+export const isSecretKey = (key: string): boolean => /^auth\//.test(key) || /^connectors\//.test(key) || /^oauth-pending\//.test(key) || isSettingsKey(key) || isPushKey(key) || isSealingKey(key);
 
 /** Whether `key` belongs to `workspace`: some path segment is its id. Deployment-wide keys (the computer) belong to none. */
 export const inWorkspace = (key: string, workspace: string): boolean => key.split("/").some((segment) => segment === workspace || segment === `${workspace}.json`);
 
-/** A document is text that parses as JSON; anything else moves as bytes. */
+/**
+ * A document is anything that reads as UTF-8 text; anything else moves as
+ * bytes. Not only JSON: some documents are plain text (the open-job index's
+ * marker is a bare timestamp), and a store that keeps documents apart from
+ * binary objects (Postgres) must get them back as documents, or `get` stops
+ * finding them. Text that was stored as bytes loses nothing by arriving as a
+ * document: every driver reads a document back as its bytes too.
+ */
 function asDocument(bytes: Uint8Array): string | null {
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    JSON.parse(text);
-    return text;
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return null;
   }

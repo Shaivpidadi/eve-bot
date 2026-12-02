@@ -31,6 +31,22 @@ jobs:
     if: github.repository == 'Shaivpidadi/eve-bot'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # A real Postgres for the store's tests (BOT_TEST_PG_URL): PGlite covers the
+    # rest, but only a server shows two connections racing.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: bot
+          POSTGRES_PASSWORD: bot
+          POSTGRES_DB: bot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bot -d bot_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -43,6 +59,8 @@ jobs:
 
       - name: Test
         run: npm test
+        env:
+          BOT_TEST_PG_URL: postgres://bot:bot@localhost:5432/bot_test
 
       - name: Typecheck
         run: npm run typecheck

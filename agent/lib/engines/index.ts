@@ -26,17 +26,17 @@ import "../settings/built";
  * on the team's computer of a standalone server, signed in with the owner's
  * own Claude or ChatGPT plan (see `./local`).
  */
-export const ENGINES = ["eve", "claude-code", "codex", "claude-code-local", "codex-local"] as const;
+export const ENGINES = ["eve", "claude-code", "codex", "claude-code-local", "codex-local", "gemini-local"] as const;
 export type Engine = (typeof ENGINES)[number];
 /** Every engine but eve. */
 export type HarnessEngine = Exclude<Engine, "eve">;
 /** The engines durable-harness runs, on Vercel Sandbox. */
 export type DurableEngine = "claude-code" | "codex";
 /** The engines that run the CLI on the team's computer, on the owner's plan. */
-export type LocalEngine = "claude-code-local" | "codex-local";
+export type LocalEngine = "claude-code-local" | "codex-local" | "gemini-local";
 
 const HARNESS_ENGINES: readonly DurableEngine[] = ["claude-code", "codex"];
-export const LOCAL_ENGINES: readonly LocalEngine[] = ["claude-code-local", "codex-local"];
+export const LOCAL_ENGINES: readonly LocalEngine[] = ["claude-code-local", "codex-local", "gemini-local"];
 
 export const isLocalEngine = (engine: Engine): engine is LocalEngine => (LOCAL_ENGINES as readonly string[]).includes(engine);
 
@@ -46,6 +46,7 @@ export const ENGINE_LABELS: Readonly<Record<Engine, string>> = {
   codex: "Codex (its own sandbox, no browser)",
   "claude-code-local": "Claude Code on your plan (the team's computer)",
   "codex-local": "Codex on your plan (the team's computer)",
+  "gemini-local": "Gemini CLI with your key (the team's computer)",
 };
 
 /** The engine's name alone, for sentences. */
@@ -55,6 +56,7 @@ export const ENGINE_NAMES: Readonly<Record<Engine, string>> = {
   codex: "Codex",
   "claude-code-local": "Claude Code",
   "codex-local": "Codex",
+  "gemini-local": "Gemini CLI",
 };
 
 /**
@@ -152,11 +154,12 @@ function localEngineRefusal(engine: LocalEngine, workspaceId: string, env: Env):
   if ((env.BOT_COMPUTER ?? "").trim() !== "local") return `${name} on your own plan runs on the team's computer on this machine (BOT_COMPUTER=local).`;
   const owners = env.BOT_DEFAULT_WORKSPACE ?? "default";
   if (workspaceId !== owners) return `Only the owner's workspace can run Bots on the owner's own ${name} plan.`;
-  const signedIn = engine === "claude-code-local" ? (env.BOT_LOCAL_CLAUDE_TOKEN ?? "").trim() !== "" : (env.BOT_LOCAL_CODEX_AUTH ?? "").trim() !== "" || (env.BOT_LOCAL_CODEX_API_KEY ?? "").trim() !== "";
+  const set = (name: string) => (env[name] ?? "").trim() !== "";
+  const signedIn = engine === "claude-code-local" ? set("BOT_LOCAL_CLAUDE_TOKEN") : engine === "gemini-local" ? set("BOT_LOCAL_GEMINI_API_KEY") : set("BOT_LOCAL_CODEX_AUTH") || set("BOT_LOCAL_CODEX_API_KEY");
   if (!signedIn) {
-    return engine === "claude-code-local"
-      ? `${name} needs your sign-in: run "claude setup-token" and save the token in Settings → Engines.`
-      : `${name} needs your sign-in: run "codex login --device-auth", then save the contents of ~/.codex/auth.json in Settings → Engines.`;
+    if (engine === "claude-code-local") return `${name} needs your sign-in: run "claude setup-token" and save the token in Settings → Engines.`;
+    if (engine === "gemini-local") return `${name} needs a Gemini API key (aistudio.google.com/apikey), saved in Settings → Engines.`;
+    return `${name} needs your sign-in: run "codex login --device-auth", then save the contents of ~/.codex/auth.json in Settings → Engines.`;
   }
   return null;
 }

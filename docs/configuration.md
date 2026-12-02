@@ -38,7 +38,7 @@ Vercel. Each setting says where its value comes from (changed here, from
   changing them from a web page would be unsafe:
   - a first model credential for the server to start with (`AI_GATEWAY_API_KEY`, or your provider in
     `BOT_MODEL_BASE_URL` and `BOT_MODEL`); Settings → Models can change the provider afterwards;
-  - the store (`BOT_STORE`, `BLOB_READ_WRITE_TOKEN`, `BOT_DATA_DIR`);
+  - the store (`BOT_STORE`, `BLOB_READ_WRITE_TOKEN`, `BOT_DATA_DIR`, `BOT_POSTGRES_URL`, `BOT_PGLITE_DIR`): Settings live in it;
   - sign-in (`BOT_CONSOLE_TOKEN`, `BOT_CONSOLE_TOKENS`, `BOT_CONSOLE_AUTH`, `BOT_CONSOLE_OPEN`);
   - the computer's name and key (`BOT_COMPUTER_NAME`, `BOT_COMPUTER_KEY`), which name its drive and seal secrets;
   - shell isolation (`BOT_SHELL_ISOLATION`);
@@ -132,6 +132,53 @@ paid option: $30 buys $80 of usage on the models it covers.
 | `BOT_MEMORY_FLOOR` | how sure Jev must be before something is remembered (`0`–`1`; defaults to `BOT_JEV_CONFIDENCE`) |
 | `BOT_MEMORY_MODEL` | the model that reads exchanges for memories (`anthropic/claude-haiku-4-5` on Gateway; the quick model on a custom endpoint) |
 | `BOT_MEMORY_EMBEDDINGS` / `BOT_MEMORY_EMBEDDING_MODEL` | `off` ranks lessons by words only; the model that embeds them otherwise (`openai/text-embedding-3-small`, on Gateway only) |
+
+## Where records are kept
+
+The team, jobs, memory, approvals and settings are documents in one store,
+chosen by `BOT_STORE` (environment only: Settings are kept in it):
+
+| `BOT_STORE` | Where | When |
+| --- | --- | --- |
+| unset | Vercel Blob on Vercel or with Blob credentials, else files under `BOT_DATA_DIR` (`.data/`) | the default |
+| `fs` | files under `BOT_DATA_DIR` | a standalone server |
+| `postgres` | a Postgres database: `BOT_POSTGRES_URL` (Neon, Supabase, Docker's `postgres` profile), else PGlite, Postgres inside the server, in `BOT_PGLITE_DIR` (default `.data/pglite`; `memory://` keeps nothing) | transactions and several server processes on one store; see [decisions/0003](decisions/0003-postgres-state.md) |
+| `memory` | this process only, lost on restart | tests |
+
+With Postgres, computer backups and rewind archives stay on Blob (on Vercel)
+or under `BOT_DATA_DIR`: they are tens to hundreds of MB, which do not belong
+in database rows. A pooled URL is fine (Neon's default goes through PgBouncer;
+no prepared statements are used); set `BOT_POSTGRES_URL_UNPOOLED` (Neon's
+`DATABASE_URL_UNPOOLED`) and migrations run over it. The schema is created and
+updated when the server first touches the store. On Vercel, PGlite is refused:
+a function's disk does not outlive it.
+
+A database URL already in the environment never switches the store by
+itself; only `BOT_STORE=postgres` does. To move an existing workspace, stop
+the server, `npm run export -- --out ws.bot.gz` on the old store, set
+`BOT_STORE=postgres`, and `npm run import -- --in ws.bot.gz`.
+
+`BOT_STORE_STATS=1` logs, on each worker pass, how often `updateDoc` met a
+conflict per kind of document: the number that says whether Blob or disk is
+still enough.
+
+## Voice
+
+Off by default. Settings → Voice (or `BOT_VOICE=hosted|local`) turns on
+speech to text for the console's mic and for voice notes in the paired
+Telegram chat. Both go through one OpenAI-compatible audio API:
+
+| | Address (`BOT_VOICE_URL`) | Where the recording goes |
+| --- | --- | --- |
+| hosted | `https://api.openai.com/v1` unless set; needs `BOT_VOICE_KEY` | to that provider |
+| local | a server of yours that speaks `/audio/transcriptions`, such as a whisper.cpp server or Speaches | nowhere else |
+
+`BOT_VOICE_STT_MODEL` (default `whisper-1`), `BOT_VOICE_TTS_MODEL`
+(`tts-1`) and `BOT_VOICE_NAME` (`alloy`) name what the server offers.
+Recordings are up to 10 MB, about two minutes. A transcript goes into the
+message box (console) or is shown back with 🎙 (Telegram) before HQ acts on
+it. Replies stay text for now. Voice minutes are not yet counted in Usage:
+the audio API reports no cost, so check the provider's dashboard.
 
 ## Console, schedules, and deployment
 

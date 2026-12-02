@@ -65,7 +65,9 @@ npm run metrics              # verified vs recovered closes, interruptions, how 
 npm run metrics -- --days 7
 ```
 
-Run it before and after a change, on the same kind of work. What a job cost
+Run it before and after a change, on the same kind of work. With
+`BOT_STORE_STATS=1`, each worker pass also logs how often `updateDoc` met a
+conflict, per kind of document (`[bot] store: budget 40 calls, 12 retries…`). What a job cost
 is on the job itself and in its Bot's panel, as the provider priced it; the
 report leaves it out rather than average numbers from different models.
 

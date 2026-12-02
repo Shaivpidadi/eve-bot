@@ -33,6 +33,7 @@ export type SettingArea =
   | "Team"
   | "Data controls"
   | "Engines"
+  | "Voice"
   | "Web search"
   | "Server"
   | "Updates";
@@ -194,6 +195,23 @@ export const SETTINGS: readonly SettingDef[] = [
   { env: "BOT_SEARCH_URL", area: "Web search", label: "SearXNG address", help: "With its JSON output on (docker-compose.yml starts one).", scope: "deployment", tier: "rebuild", kind: { type: "text", placeholder: "http://localhost:8888" }, fallback: "Not set", where: "endpoint", sensitive: true },
   { env: "BOT_SEARCH_API_KEY", area: "Web search", label: "Search API key", help: "For Brave, Tavily or Exa. Stored sealed, read on every search.", scope: "deployment", tier: "live", kind: { type: "secret" }, fallback: "None", where: "endpoint", sensitive: true },
 
+  // ─── Voice ───────────────────────────────────────────────────────────────
+  {
+    env: "BOT_VOICE",
+    area: "Voice",
+    label: "Speech",
+    help: "Push-to-talk in the console turns speech into text. Hosted sends the recording to OpenAI (or the address below); local sends it to a server of yours that speaks the same API (whisper.cpp, Speaches).",
+    scope: "deployment",
+    tier: "live",
+    kind: { type: "choice", options: [{ value: "hosted", label: "Hosted" }, { value: "local", label: "Local" }] },
+    fallback: "Off",
+  },
+  { env: "BOT_VOICE_URL", area: "Voice", label: "Speech server address", help: "An OpenAI-compatible audio API, ending in /v1. Needed for local; hosted defaults to OpenAI.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "http://localhost:8000/v1" }, fallback: "https://api.openai.com/v1 (hosted)", sensitive: true },
+  { env: "BOT_VOICE_KEY", area: "Voice", label: "Speech API key", help: "Stored sealed. Blank for a local server without one.", scope: "deployment", tier: "live", kind: { type: "secret" }, fallback: "None", sensitive: true },
+  { env: "BOT_VOICE_STT_MODEL", area: "Voice", label: "Transcription model", help: "As the server names it.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "whisper-1" }, fallback: "whisper-1" },
+  { env: "BOT_VOICE_TTS_MODEL", area: "Voice", label: "Speech model", help: "As the server names it.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "tts-1" }, fallback: "tts-1" },
+  { env: "BOT_VOICE_NAME", area: "Voice", label: "Voice", help: "One of the server's voices.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "alloy" }, fallback: "alloy" },
+
   // ─── Server ──────────────────────────────────────────────────────────────
   { env: "BOT_PUBLIC_URL", area: "Server", label: "This server's address", help: "Where people and connected apps reach it: OAuth sign-ins come back here, and the server calls itself here. Empty: the address requests arrive on.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "https://bot.example.com" }, fallback: "The address requests arrive on", sensitive: true },
   { env: "BOT_TICK_CRON", area: "Server", label: "Watchdog schedule", help: "When the watchdog sweeps for stranded and due work, as a UTC cron. Vercel Hobby allows once a day; Pro and a standalone server, every minute (* * * * *).", scope: "deployment", tier: "rebuild", kind: { type: "text", placeholder: "* * * * *" }, fallback: "17 6 * * * (daily)" },
@@ -254,6 +272,8 @@ export const SETTINGS: readonly SettingDef[] = [
   { env: "BOT_LOCAL_CODEX_API_KEY", area: "Engines", label: "Codex on your plan: API key instead", help: "An OpenAI API key (or one for the address below), billed per token, instead of a ChatGPT plan's sign-in. Stored sealed.", scope: "deployment", tier: "live", kind: { type: "secret" }, fallback: "None", where: "standalone", sensitive: true },
   { env: "BOT_LOCAL_CODEX_BASE_URL", area: "Engines", label: "Codex with a key: API address", help: "A provider that speaks OpenAI's Responses API, for the key above.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "https://api.openai.com/v1" }, fallback: "OpenAI", where: "standalone", sensitive: true },
   { env: "BOT_LOCAL_CODEX_MODEL", area: "Engines", label: "Codex on your plan: model", help: "A model your plan or key offers.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "gpt-5.4" }, fallback: "Codex's default", where: "standalone" },
+  { env: "BOT_LOCAL_GEMINI_API_KEY", area: "Engines", label: "Gemini CLI: API key", help: "A Gemini API key from aistudio.google.com/apikey, billed by Google per token. Stored sealed.", scope: "deployment", tier: "live", kind: { type: "secret" }, fallback: "None", where: "standalone", sensitive: true },
+  { env: "BOT_LOCAL_GEMINI_MODEL", area: "Engines", label: "Gemini CLI: model", help: "A Gemini model your key offers.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "gemini-2.5-pro" }, fallback: "The CLI's default", where: "standalone" },
   { env: "BOT_ENGINE_TOOLS_URL", area: "Engines", label: "Where the team's computer reaches this server", help: "For the CLIs above. Docker Desktop, OrbStack and Colima reach it as host.docker.internal on its own port; set the address on Docker on Linux.", scope: "deployment", tier: "live", kind: { type: "text", placeholder: "http://172.17.0.1:3000/bot/v1/engine/mcp" }, fallback: "host.docker.internal, on this server's port", where: "standalone", sensitive: true },
   { env: "BOT_ENGINE_BUILTINS", area: "Engines", label: "Shell and file tools", help: "Gives these Bots a shell and file editing in their job's Sandbox. Each call is logged before it runs and never re-run.", scope: "deployment", tier: "rebuild", kind: SWITCH, fallback: "Off" },
   { env: "BOT_ENGINE_NETWORK", area: "Engines", label: "What their Sandbox may reach", help: "allow-all, or the domains it may reach, comma separated. Empty: no network at all. Model calls never need it.", scope: "deployment", tier: "rebuild", kind: { type: "text", placeholder: "registry.npmjs.org, *.github.com" }, fallback: "No network" },

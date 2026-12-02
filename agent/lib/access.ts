@@ -28,6 +28,8 @@ export interface Access {
    * one whose token names the default workspace.
    */
   readonly owner: boolean;
+  /** Set when an API token let the caller in: long requests recheck it (`stillGranted`). */
+  readonly token?: import("./service-tokens").TokenAccess;
 }
 
 export interface Profile {
@@ -39,7 +41,7 @@ export interface Profile {
 
 export type Gate =
   | { ok: true; access: Access }
-  | { ok: false; status: 400 | 401 | 503; error: string };
+  | { ok: false; status: 400 | 401 | 403 | 503; error: string };
 
 const COOKIE = "bot_console";
 const COOKIE_MAX_AGE_S = 30 * 24 * 60 * 60;
@@ -88,6 +90,8 @@ export function workspaceForToken(token: string): string | null {
 
 /** The local development console (not on Vercel, not production) is its machine's owner's. */
 const developmentDefault = (): boolean => process.env.VERCEL !== "1" && process.env.NODE_ENV !== "production";
+
+const hasBearer = (request: Request): boolean => /^bearer\s+/i.test(request.headers.get("authorization") ?? "");
 
 function presentedToken(request: Request): string | null {
   const header = request.headers.get("authorization");
@@ -183,8 +187,29 @@ async function accessFor(request: Request, workspaceId: string, owner: boolean):
 
 export async function authenticate(request: Request): Promise<Gate> {
   const token = presentedToken(request);
+  // An API token (plan T): it must verify, and carry the scope this route needs.
+  // Refused outright otherwise, wherever the server runs: its holder relies on it.
+  if (token !== null && hasBearer(request)) {
+    const { looksLikeToken, verifyToken } = await import("./service-tokens");
+    if (looksLikeToken(token)) {
+      const granted = await verifyToken(token);
+      if (granted === null) return { ok: false, status: 401, error: "unauthorized" };
+      const { scopeFor } = await import("./route-scopes");
+      const needed = scopeFor(request.method, new URL(request.url).pathname);
+      if (needed === null || !granted.scopes.includes(needed)) return { ok: false, status: 403, error: "forbidden" };
+      return {
+        ok: true,
+        access: { workspaceId: granted.workspaceId, user: `client:${granted.clientId}`, profile: { name: granted.clientId, avatarUrl: null, source: "none" }, owner: false, token: granted },
+      };
+    }
+  }
   const matched = token === null || !tokensConfigured() ? null : tokenMatch(token);
   if (matched !== null) return { ok: true, access: await accessFor(request, matched.workspaceId, matched.owner) };
+  // A caller that sends a Bearer token is relying on it: a wrong one is refused
+  // here, not let in by Vercel Authentication or an open server below. (Only
+  // where tokens exist: an open dev server lets everyone in anyway, and the QA
+  // suite sends one there.) A stale console cookie still falls through.
+  if (token !== null && tokensConfigured() && hasBearer(request)) return { ok: false, status: 401, error: "unauthorized" };
 
   if (vercelAuthentication()) {
     const host = requestHost(request);

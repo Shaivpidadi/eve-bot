@@ -75,4 +75,5 @@ export interface Hands {
 }
 
 /** The kinds of machine the app knows how to drive. */
-export type HandsKindId = "linux";
+/** The machine families: the team computer is Linux; a paired Mac (plan M3) is reached through its companion. */
+export type HandsKindId = "linux" | "mac";

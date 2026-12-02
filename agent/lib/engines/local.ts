@@ -36,6 +36,7 @@ export const ENGINES_ROOT = "/workspace/.engines";
 export const CLI_PACKAGES: Readonly<Record<LocalEngine, { readonly name: string; readonly version: string; readonly bin: string }>> = {
   "claude-code-local": { name: "@anthropic-ai/claude-code", version: "2.1.308", bin: "claude" },
   "codex-local": { name: "@openai/codex", version: "0.163.0", bin: "codex" },
+  "gemini-local": { name: "@google/gemini-cli", version: "0.68.0", bin: "gemini" },
 };
 
 /** The secret a run's MCP calls carry, kept only as its hash. */
@@ -81,6 +82,10 @@ export function signIn(engine: LocalEngine, env: Env): { readonly env: Record<st
     if (baseUrl) return { env: { ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: token }, files: {}, paid: true };
     if (token.startsWith("sk-ant-api")) return { env: { ANTHROPIC_API_KEY: token }, files: {}, paid: true };
     return { env: { CLAUDE_CODE_OAUTH_TOKEN: token }, files: {}, paid: false };
+  }
+  if (engine === "gemini-local") {
+    const key = env.BOT_LOCAL_GEMINI_API_KEY?.trim();
+    return key ? { env: { GEMINI_API_KEY: key }, files: {}, paid: true } : null;
   }
   const auth = env.BOT_LOCAL_CODEX_AUTH?.trim();
   const key = env.BOT_LOCAL_CODEX_API_KEY?.trim();
@@ -154,6 +159,10 @@ export function launchCommand(plan: LaunchPlan): string {
       `--disallowedTools ${quote(refused.join(","))}`,
       ...(plan.model ? [`--model ${quote(plan.model)}`] : []),
     ].join(" ");
+  } else if (plan.engine === "gemini-local") {
+    // Its tools and MCP server come from the run's own settings file (GEMINI_CLI_SYSTEM_SETTINGS_PATH, see geminiSettings).
+    // Headless, nobody can approve a call: yolo approves what the settings leave it, and eve-bot's tools gate what needs a person.
+    cli = [bin, "-p", `"$(cat ${dir}/prompt.md)"`, "--output-format stream-json", "--approval-mode yolo", "--allowed-mcp-server-names bot", ...(plan.model ? [`-m ${quote(plan.model)}`] : [])].join(" ");
   } else {
     // With an API key, Codex is pointed at the provider that takes it (OpenAI's, or another that speaks the Responses API).
     const provider = plan.env.BOT_CODEX_KEY
@@ -180,6 +189,26 @@ export function launchCommand(plan: LaunchPlan): string {
   }
   const body = `cd ${quote(plan.workingDirectory)} 2>/dev/null || cd ${quote(dir)}; ${cli} > ${dir}/events.jsonl 2> ${dir}/stderr.log < /dev/null; echo $? > ${dir}/exit`;
   return `nohup setsid bash -c ${quote(body)} > /dev/null 2>&1 &`;
+}
+
+/** Gemini CLI's built-in tools: with builtins off, none; on, the file and shell ones, never the web or its memory. */
+const GEMINI_TOOLS = ["run_shell_command", "read_file", "read_many_files", "write_file", "replace", "glob", "search_file_content", "list_directory"];
+
+/**
+ * The Gemini CLI's settings for one run, written to the run's folder and
+ * named by GEMINI_CLI_SYSTEM_SETTINGS_PATH: eve-bot's MCP server (the run's
+ * secret is expanded from the environment by the CLI), trusted, and the
+ * built-in tools it may use.
+ */
+export function geminiSettings(toolsUrl: string, builtins: boolean): string {
+  return JSON.stringify(
+    {
+      mcpServers: { bot: { httpUrl: toolsUrl, headers: { Authorization: "Bearer $BOT_RUN_SECRET" }, trust: true } },
+      tools: { exclude: [...(builtins ? [] : GEMINI_TOOLS), "web_fetch", "google_web_search", "save_memory"] },
+    },
+    null,
+    2,
+  );
 }
 
 /** One look's worth of what the CLI wrote, read by the computer's own user. */
@@ -215,18 +244,43 @@ export function parseLook(output: string, offset: number): LocalLook {
   const exitCode = exitText === "" ? null : Number(exitText);
   const body = rest.join("\n---\n");
   const complete = body.lastIndexOf("\n") + 1;
-  const lines = body.slice(0, complete).split("\n").filter((line) => line.trim() !== "");
+  // Every whole line, empty ones too, so a line's byte offset is exact.
+  const lines = body.slice(0, complete).split("\n").slice(0, -1);
   const said: string[] = [];
   let outcome: LocalLook["outcome"] = null;
+  // Gemini CLI streams its words as deltas: joined into one entry, and held back until the message ends.
+  let words = "";
+  let wordsFrom = -1;
+  let geminiModel: string | null = null;
+  let read = 0;
+  const speak = () => {
+    if (words.trim() !== "") said.push(words.trim());
+    words = "";
+    wordsFrom = -1;
+  };
   for (const line of lines) {
+    const at = read;
+    read += Buffer.byteLength(line) + 1;
+    if (line.trim() === "") continue;
     let event: Record<string, unknown>;
     try {
       event = JSON.parse(line) as Record<string, unknown>;
     } catch {
       continue;
     }
+    const delta = event.type === "message" && event.role === "assistant" && typeof event.content === "string";
+    if (!delta && words !== "") speak();
+    // Gemini CLI: init names the model; assistant deltas are its words; the result ends the turn.
+    if (event.type === "init" && typeof event.model === "string") geminiModel = event.model;
+    else if (delta) {
+      if (wordsFrom < 0) wordsFrom = at;
+      words += event.content as string;
+    } else if (event.type === "result" && typeof event.status === "string") {
+      const failed = event.status !== "success";
+      outcome = { ok: !failed, error: failed ? withoutKeys((event.error as { message?: string } | undefined)?.message ?? "The turn failed.") : null, usd: null, model: geminiModel };
+    }
     // Claude Code: assistant messages carry text parts; the result ends the turn.
-    if (event.type === "assistant") {
+    else if (event.type === "assistant") {
       const content = (event.message as { content?: readonly { type?: string; text?: string }[] } | undefined)?.content ?? [];
       const text = content.filter((part) => part.type === "text" && typeof part.text === "string").map((part) => part.text!.trim()).filter((part) => part !== "").join("\n\n");
       if (text !== "") said.push(text);
@@ -250,6 +304,9 @@ export function parseLook(output: string, offset: number): LocalLook {
     }
   }
   const ended = exitCode !== null;
+  // Words still arriving wait for the next look, so one reply is never split in two.
+  if (words !== "" && !ended && outcome === null) return { ended, exitCode, cursor: offset + wordsFrom, said, outcome };
+  if (words !== "") speak();
   return { ended, exitCode, cursor: offset + Buffer.byteLength(body.slice(0, complete)), said, outcome };
 }
 
