@@ -34,14 +34,14 @@ async function voiceTranscript(ctx: TelegramContext, raw: unknown): Promise<stri
   const note = voiceNoteOf(raw);
   if (note === null) return null;
   const { effectiveEnv } = await import("../lib/settings/store");
-  const { openAiSpeech, speechConfig } = await import("../lib/speech/index");
+  const { speechConfig, speechFor } = await import("../lib/speech/index");
   const config = speechConfig(await effectiveEnv());
   if (config === null) return say(ctx, "Voice notes need voice turned on in the console: Settings → Voice. Type it for now?").then(() => false);
   if (note.seconds > MAX_VOICE_SECONDS) return say(ctx, "That voice note is over two minutes; send a shorter one, or type it.").then(() => false);
   try {
     const token = await telegramToken();
     if (token === null) return false;
-    const { text } = await openAiSpeech(config).transcribe(await downloadVoice(token, note), note.mime);
+    const { text } = await (await speechFor(config)).transcribe(await downloadVoice(token, note), note.mime);
     if (text === "") return say(ctx, "I could not make out any words in that voice note.").then(() => false);
     await say(ctx, `🎙 ${text}`);
     return text;

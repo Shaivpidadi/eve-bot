@@ -10,8 +10,11 @@
 export interface Speech {
   readonly name: string;
   transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string }): Promise<{ readonly text: string }>;
-  speak(text: string, options?: { readonly voice?: string }): Promise<{ readonly audio: Uint8Array; readonly mime: string }>;
+  /** MP3 by default; `opus` is Ogg Opus, which the charm splits into packets. */
+  speak(text: string, options?: { readonly voice?: string; readonly format?: SpeechFormat }): Promise<{ readonly audio: Uint8Array; readonly mime: string }>;
 }
+
+export type SpeechFormat = "mp3" | "opus";
 
 /** What one request may carry: about two minutes of compressed speech, and a long paragraph back. */
 export const LIMITS = { audioBytes: 10 * 1024 * 1024, speakChars: 4_000 } as const;
@@ -31,6 +34,8 @@ export class SpeechError extends Error {
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface SpeechConfig {
+  /** OpenAI's audio API (hosted, or a local server speaking it), or ElevenLabs. */
+  readonly provider: "openai" | "elevenlabs";
   readonly baseUrl: string;
   readonly apiKey: string | null;
   readonly sttModel: string;
@@ -41,10 +46,23 @@ export interface SpeechConfig {
 /** Voice settings, or null when voice is off (the default). */
 export function speechConfig(env: Env = process.env): SpeechConfig | null {
   const mode = env.BOT_VOICE?.trim().toLowerCase();
+  if (mode === "elevenlabs") {
+    const key = env.BOT_VOICE_KEY?.trim();
+    if (!key) return null;
+    return {
+      provider: "elevenlabs",
+      baseUrl: (env.BOT_VOICE_URL?.trim() || "https://api.elevenlabs.io/v1").replace(/\/+$/, ""),
+      apiKey: key,
+      sttModel: env.BOT_VOICE_STT_MODEL?.trim() || "scribe_v1",
+      ttsModel: env.BOT_VOICE_TTS_MODEL?.trim() || "eleven_flash_v2_5",
+      voice: env.BOT_VOICE_NAME?.trim() || "JBFqnCBsd6RMkjVDRZzb",
+    };
+  }
   if (mode !== "hosted" && mode !== "local") return null;
   const url = env.BOT_VOICE_URL?.trim() || (mode === "hosted" ? "https://api.openai.com/v1" : "");
   if (url === "") return null;
   return {
+    provider: "openai",
     baseUrl: url.replace(/\/+$/, ""),
     apiKey: env.BOT_VOICE_KEY?.trim() || null,
     sttModel: env.BOT_VOICE_STT_MODEL?.trim() || "whisper-1",
@@ -53,9 +71,15 @@ export function speechConfig(env: Env = process.env): SpeechConfig | null {
   };
 }
 
-const extension = (mime: string) => ({ "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" })[mime.split(";")[0]!.trim()] ?? "bin";
+/** The adapter for a configuration. */
+export async function speechFor(config: SpeechConfig): Promise<Speech> {
+  if (config.provider === "elevenlabs") return (await import("./elevenlabs")).elevenLabsSpeech(config);
+  return openAiSpeech(config);
+}
 
-async function failure(response: Response, what: string): Promise<SpeechError> {
+export const extension = (mime: string) => ({ "audio/webm": "webm", "audio/mp4": "m4a", "audio/ogg": "ogg", "audio/mpeg": "mp3", "audio/wav": "wav" })[mime.split(";")[0]!.trim()] ?? "bin";
+
+export async function failure(response: Response, what: string): Promise<SpeechError> {
   const detail = (await response.text().catch(() => "")).slice(0, 200);
   if (response.status === 401 || response.status === 403) return new SpeechError(`The voice provider refused the key (${response.status}). Check Settings, Voice.`, 502);
   if (response.status === 413) return new SpeechError("That recording is too large for the voice provider.", 413);
@@ -91,10 +115,10 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
       const response = await send("/audio/speech", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: "mp3" }),
+        body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: options.format ?? "mp3" }),
       });
       if (!response.ok) throw await failure(response, "speak it");
-      return { audio: new Uint8Array(await response.arrayBuffer()), mime: "audio/mpeg" };
+      return { audio: new Uint8Array(await response.arrayBuffer()), mime: options.format === "opus" ? "audio/ogg" : "audio/mpeg" };
     },
   };
 }
