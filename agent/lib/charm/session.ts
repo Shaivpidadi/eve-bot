@@ -1,8 +1,9 @@
 import { emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
+import { matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
 import { Speaker } from "./speaker";
-import { LIMITS, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
+import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
 export const APOLOGY = "Sorry, something went wrong. Try again?";
 
@@ -19,6 +20,8 @@ export class CharmSession {
   private packets: Uint8Array[] = [];
   private timer: unknown = null;
   private turn: AbortController | null = null;
+  /** A question the next press answers (see ./asks). */
+  private pending: CharmAsk | null = null;
   private readonly speaker: Speaker;
 
   constructor(
@@ -79,7 +82,22 @@ export class CharmSession {
       if (turn.signal.aborted || words === "") return;
       this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
-      await followReply({ hub: this.hub, words, signal: turn.signal, timers: this.timers, say });
+      const asked = this.pending;
+      let events = (signal: AbortSignal) => this.hub.turn(words, signal);
+      if (asked !== null) {
+        const answer = matchAnswer(words, asked);
+        if (answer === null) return await say(planAsk(asked).line, planAsk(asked).line);
+        this.pending = null;
+        if (answer === "cancel") return await say("Okay, I left it.", "Okay, I left it.");
+        events = (signal) => this.hub.answer(asked.requestId, answer, signal);
+      }
+      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
+      if (reply.ask !== null && !turn.signal.aborted) {
+        const plan = planAsk(reply.ask);
+        if (plan.alert !== undefined) this.send(plan.alert);
+        this.pending = plan.byVoice ? reply.ask : null;
+        await say(plan.line, plan.line);
+      }
     } catch (error) {
       this.report(error);
       if (!turn.signal.aborted) await say(APOLOGY, APOLOGY).catch((again: unknown) => this.report(again));

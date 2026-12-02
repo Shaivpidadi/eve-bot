@@ -1,10 +1,16 @@
 import { SentenceStream } from "./spoken";
-import { LIMITS, type CharmHub, type CharmTimers } from "./types";
+import { LIMITS, type CharmAsk, type CharmTimers, type HubEvent } from "./types";
 
 /** Said when a turn outlives `LIMITS.handOffMs`; its result arrives later through the outbox. */
 export const HAND_OFF_LINE = "This is taking a while. I'll tell you when it's done.";
 
 export type ReplyEnd = "done" | "handed-off" | "aborted";
+
+export interface Reply {
+  readonly end: ReplyEnd;
+  /** What the turn ended up waiting on, if anything. */
+  readonly ask: CharmAsk | null;
+}
 
 /**
  * Follows one turn and says it a sentence at a time as it streams (plan C1.4,
@@ -13,15 +19,16 @@ export type ReplyEnd = "done" | "handed-off" | "aborted";
  * turn on its own.
  */
 export async function followReply(input: {
-  readonly hub: CharmHub;
-  readonly words: string;
+  /** The turn's events: a new turn, or one carrying on after an answer. */
+  readonly events: (signal: AbortSignal) => AsyncIterable<HubEvent>;
   readonly signal: AbortSignal;
   readonly timers: CharmTimers;
   readonly say: (sentence: string, subtitle: string) => Promise<void>;
-}): Promise<ReplyEnd> {
+}): Promise<Reply> {
   const stream = new SentenceStream();
   let engine: string | null = null;
   let first = true;
+  let ask: CharmAsk | null = null;
   const follow = new AbortController();
   const stopFollowing = () => follow.abort();
   input.signal.addEventListener("abort", stopFollowing, { once: true });
@@ -34,9 +41,10 @@ export async function followReply(input: {
     }
   };
   try {
-    for await (const event of input.hub.turn(input.words, follow.signal)) {
+    for await (const event of input.events(follow.signal)) {
       if (follow.signal.aborted) break;
       if (event.kind === "engine") engine = event.name;
+      else if (event.kind === "ask") ask = event.ask;
       else if (event.kind === "text") await sayAll(stream.push(event.delta));
       else break;
     }
@@ -46,11 +54,11 @@ export async function followReply(input: {
     input.timers.clearTimeout(handOff);
     input.signal.removeEventListener("abort", stopFollowing);
   }
-  if (input.signal.aborted) return "aborted";
+  if (input.signal.aborted) return { end: "aborted", ask: null };
   if (follow.signal.aborted) {
     await input.say(HAND_OFF_LINE, HAND_OFF_LINE);
-    return "handed-off";
+    return { end: "handed-off", ask: null };
   }
   await sayAll(stream.flush());
-  return "done";
+  return { end: "done", ask };
 }

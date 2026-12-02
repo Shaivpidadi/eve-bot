@@ -28,18 +28,25 @@ const silent: CharmHub = {
 
 function run(hub: CharmHub, signal = new AbortController().signal) {
   const said: [string, string][] = [];
-  const end = followReply({ hub, words: "hi", signal, timers: realTimers, say: async (sentence, subtitle) => void said.push([sentence, subtitle]) });
+  const end = followReply({ events: (s) => hub.turn("hi", s), signal, timers: realTimers, say: async (sentence, subtitle) => void said.push([sentence, subtitle]) });
   return { said, end };
 }
 
 describe("followReply", () => {
   it("says each sentence as it completes, naming the engine on the first subtitle only", async () => {
     const r = run(replying([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "Hi there. Sec" }, { kind: "text", delta: "ond one" }, { kind: "done" }]));
-    expect(await r.end).toBe("done");
+    expect(await r.end).toEqual({ end: "done", ask: null });
     expect(r.said).toEqual([
       ["Hi there.", "Claude · Hi there."],
       ["Second one", "Second one"],
     ]);
+  });
+
+  it("says the reply, then returns what the turn ended up waiting on", async () => {
+    const ask = { requestId: "q", type: "question", prompt: "Which?", options: [{ id: "a", label: "A" }] };
+    const r = run(replying([{ kind: "text", delta: "Let me check." }, { kind: "ask", ask }, { kind: "done" }]));
+    expect(await r.end).toEqual({ end: "done", ask });
+    expect(r.said).toEqual([["Let me check.", "Let me check."]]);
   });
 
   it("hands a silent turn off at 240 s, with a line saying so", async () => {
@@ -47,7 +54,7 @@ describe("followReply", () => {
     await vi.advanceTimersByTimeAsync(LIMITS.handOffMs - 1);
     expect(r.said).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
-    expect(await r.end).toBe("handed-off");
+    expect(await r.end).toEqual({ end: "handed-off", ask: null });
     expect(r.said).toEqual([[HAND_OFF_LINE, HAND_OFF_LINE]]);
   });
 
@@ -55,7 +62,7 @@ describe("followReply", () => {
     const turn = new AbortController();
     const r = run(silent, turn.signal);
     turn.abort();
-    expect(await r.end).toBe("aborted");
+    expect(await r.end).toEqual({ end: "aborted", ask: null });
     expect(r.said).toEqual([]);
   });
 
