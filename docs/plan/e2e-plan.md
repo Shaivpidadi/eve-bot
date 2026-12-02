@@ -331,12 +331,18 @@ out the console. The console's own sign-in (`bot_console` cookie in
 
 ### T1. Clients and their secrets
 
-- **T1.1** A client record per workspace: `auth/clients/<id>.json` with a
+- **T1.1** A client record per workspace: `auth/clients/<workspaceId>/<id>.json`
+  (the workspace as a path segment, so `inWorkspace` in
+  `agent/lib/store/transfer.ts:57` carries clients with a one-workspace
+  export) with a
   name, the scopes it may ask for, a hashed secret (sha256, compared in
   constant time as `tokenMatch` already does), created and last-used
   times, and `disabled`.
   - T1.1.a Record type + create/disable functions in `agent/lib/service-auth.ts`
     (new), tests in `tests/service-auth.test.ts` (new).
+  - T1.1.b `isSecretKey` (`agent/lib/store/transfer.ts:54`) gains `^auth/`,
+    so an export with `secrets: false` carries neither signing keys nor
+    client secret hashes. Test in `tests/transfer.test.ts`.
 - **T1.2** Owner-only routes in `agent/channels/ops.ts`:
   `POST /bot/v1/auth/clients` (returns the secret once),
   `GET` (no secrets), `DELETE /bot/v1/auth/clients/:id`.
@@ -352,6 +358,15 @@ out the console. The console's own sign-in (`bot_console` cookie in
   `active`; previous ones stay `verifying` for the longest token lifetime +
   skew, then `retired`.
   - T2.1.a First key made on first use (`createDoc`, so two instances agree).
+- **T2.3 Threat model**: `agent/lib/seal.ts` derives its AES key from
+  `computerKey()`, which lives in the same store; anyone who can read the
+  store can unseal `auth/keys.json` and mint tokens (true of connector
+  secrets today). Optional `BOT_AUTH_SECRET`: when set, signing keys are
+  sealed with a key derived from it instead, under their own label only
+  (connectors keep their current sealing; nothing existing needs
+  re-sealing). Documented in T4.1 either way.
+  - T2.3.a Tests: with the variable, a store copy alone cannot verify or
+    mint; without it, behaviour is as above.
 - **T2.2 Rotate**: `POST /bot/v1/auth/keys/rotate` (owner) makes a new
   `active`, demotes the old to `verifying`; an `updateDoc` with the guard
   "exactly one active".
@@ -363,23 +378,44 @@ out the console. The console's own sign-in (`bot_console` cookie in
 - **T3.1 Exchange**: `POST /bot/v1/auth/token` with client id + secret →
   JWT (HS256 via `jose`, already a dependency): `iss` deployment, `aud`
   `bot/v1`, `sub` client id, `ws` workspace, `scope`, `iat`, `exp` (default
-  5 min, max 15), `jti`, header `kid`.
+  5 min, max 15), `jti`, header `kid`. The response also carries
+  `expires_in` (seconds): clients refresh from that, never from comparing
+  `exp` with their own clock, since only the hub mints and verifies.
   - T3.1.a Mint + verify functions, pure, with fixed clocks in tests.
-  - T3.1.b The route; rate-limited per client (10/min) by a counter doc.
+  - T3.1.b The route. Rate limiting never writes the store for a caller
+    that has not proved anything: an in-memory per-IP and per-client-id
+    limiter first (per instance; good enough to stop spam), then the client
+    record is read, and a store counter (10 tokens/min) is touched only for
+    a client that exists. Test: 1,000 requests with unknown ids cause zero
+    store writes.
 - **T3.2 Gate**: `agent/lib/access.ts` accepts `Bearer <jwt>` next to console
   tokens. A verified token yields `Access { workspaceId: ws, owner: false }`
   and its scopes; anything else is 401 with no hint which part failed.
-  - T3.2.a Tests: expired, wrong `aud`, wrong `kid`, `alg: none`, tampered
+  - T3.2.a Fix first, as its own commit: today `authenticate()`
+    (`agent/lib/access.ts:184`) falls through to Vercel Authentication and
+    then to open access when a presented token does not match, so a forged
+    or expired Bearer would pass on a protected host or a local dev server.
+    An `Authorization: Bearer` header that is present and invalid now
+    answers 401 at once. The cookie keeps today's behaviour (a stale
+    `bot_console` cookie on a Vercel-protected host still goes through
+    Vercel Authentication). Tests for both, on all three homes' settings.
+  - T3.2.b Tests: expired, wrong `aud`, wrong `kid`, `alg: none`, tampered
     payload, a `ws` that is not the client's, a disabled client (checked on
-    each request; cached at most 30 s), 30 s clock skew allowed.
+    each request; cached at most 30 s), 30 s skew between hub instances.
 - **T3.3 Scopes**: `rooms:write`, `rooms:read`, `jobs:write`, `team:read`,
-  `connectors:write`, `hands:mac` (for M). Each route in `ops.ts` declares
-  its scope; one table test walks every route and fails if one has none.
+  `connectors:write`, `hands:mac` (for M). The table lives in its own module
+  (`agent/lib/route-scopes.ts`, new: method + path pattern → scope) and is
+  enforced in one place where `ops.ts` authenticates, so `ops.ts` (1,948
+  lines) changes by a few lines, not per route. A test walks every route
+  `ops.ts` registers and fails if one has no scope; the table can land in
+  several commits by route group, each with its slice of the test.
 
 ### T4. Docs and QA
 
-- **T4.1** `docs/http.md`: getting a token, refreshing before expiry,
-  rotating, revoking. `docs/safety.md`: what a leaked token reaches.
+- **T4.1** `docs/http.md`: getting a token, refreshing from `expires_in`,
+  rotating, revoking. `docs/safety.md`: what a leaked token reaches, and
+  that store read access equals minting power unless `BOT_AUTH_SECRET` is
+  set (T2.3).
 - **T4.2** `qa/checks/auth.mjs` (new): create client → token → call →
   rotate → old token still works → disable client → 401; and a token for
   workspace `qa` cannot read `default`.
