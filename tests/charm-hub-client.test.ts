@@ -15,13 +15,17 @@ const WORDS = "Now say only the word banana.";
 
 const line = (type: string, data: Record<string, unknown>) => JSON.stringify({ type, data });
 
-function hub(streamLines: string[], options: { chunk?: number } = {}) {
+function hub(streamLines: string[], options: { chunk?: number; noSessionYet?: number } = {}) {
   const calls: { path: string; method: string; auth: string | null; body?: string }[] = [];
   const fetcher = (async (url: string, init: RequestInit = {}) => {
     const path = url.replace("http://hub/bot/v1/rooms/charm", "");
     calls.push({ path, method: init.method ?? "GET", auth: new Headers(init.headers).get("authorization"), ...(init.body ? { body: String(init.body) } : {}) });
     if (path === "/length") return Response.json({ room: "charm", length: 8 });
     if (path === "/messages") return Response.json({ room: "charm" });
+    if ((options.noSessionYet ?? 0) > 0) {
+      options.noSessionYet! -= 1;
+      return new Response(null, { status: 204 });
+    }
     const text = `\n${streamLines.join("\n")}\n`;
     const size = options.chunk ?? text.length;
     const bytes = new TextEncoder().encode(text);
@@ -56,6 +60,12 @@ describe("httpHub", () => {
     ];
     const { client } = hub([...earlier, "not json", ...ours]);
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "text", delta: "Yes." }, { kind: "done" }]);
+  });
+
+  it("waits for a new room's session instead of giving up on its first stream", async () => {
+    const { client, calls } = hub(RECORDED, { noSessionYet: 2 });
+    expect((await collect(client.turn(WORDS, new AbortController().signal))).at(-1)).toEqual({ kind: "done" });
+    expect(calls.filter((c) => c.path.startsWith("/stream")).length).toBe(3);
   });
 
   it("throws for a failed turn or a refused call", async () => {

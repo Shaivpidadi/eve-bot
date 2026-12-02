@@ -60,8 +60,13 @@ export function httpHub(options: HubClientOptions): CharmHub {
     async *turn(words, signal): AsyncGenerator<HubEvent> {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };
       await call("/messages", { method: "POST", body: JSON.stringify({ message: words }), signal });
-      const stream = await call(`/stream?startIndex=${length}`, { signal });
-      if (stream.body === null) throw new Error("The hub sent no stream.");
+      // A room's first message has no session to follow for a moment: the stream answers 204 until it does.
+      let stream = await call(`/stream?startIndex=${length}`, { signal });
+      for (let tries = 0; stream.status === 204 && tries < 20 && !signal.aborted; tries += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        stream = await call(`/stream?startIndex=${length}`, { signal });
+      }
+      if (stream.body === null || stream.status === 204) throw new Error("The hub sent no stream.");
       // Ours starts when our words are consumed; anything before that belongs to an earlier turn.
       let ours = false;
       const kinds = new Map<string, string>();
