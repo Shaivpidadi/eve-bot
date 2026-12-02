@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { oggCrc, packetsFromOgg } from "../agent/lib/charm/ogg";
+import { oggCrc, oggFromPackets, packetsFromOgg } from "../agent/lib/charm/ogg";
 
 /**
  * Ogg Opus (plan C1.2). Fixtures: what the device sends, made with ffmpeg
@@ -59,5 +59,30 @@ describe("packetsFromOgg", () => {
   it("refuses what is not Ogg Opus", () => {
     expect(() => packetsFromOgg(new TextEncoder().encode("not audio"))).toThrow("Not an Ogg page");
     expect(() => packetsFromOgg(DEVICE.subarray(0, DEVICE.length - 10))).toThrow();
+  });
+});
+
+describe("oggFromPackets", () => {
+  it("round-trips the device's packets, with valid CRCs, 48 kHz granules and the end flagged", () => {
+    const { packets } = packetsFromOgg(DEVICE);
+    const built = oggFromPackets(packets, { frameMs: 60 });
+    const again = packetsFromOgg(built);
+    expect(again.inputRate).toBe(16_000);
+    expect(again.packets).toEqual(packets);
+    const all = pages(built);
+    for (const p of all) expect(oggCrc(p.zeroed)).toBe(p.stored);
+    expect(all[0]!.flags & 0x02).toBe(0x02);
+    expect(all.at(-1)!.flags & 0x04).toBe(0x04);
+    expect(all.at(-1)!.granule).toBe(BigInt(packets.length * 2880));
+  });
+
+  it("laces packets of 255 bytes and more", () => {
+    const sizes = [254, 255, 256, 510, 600, 1];
+    const packets = sizes.map((size, i) => new Uint8Array(size).fill(i + 1));
+    expect(packetsFromOgg(oggFromPackets(packets, { frameMs: 20 })).packets.map((p) => p.length)).toEqual(sizes);
+  });
+
+  it("writes a valid file for no packets", () => {
+    expect(packetsFromOgg(oggFromPackets([], { frameMs: 60 })).packets).toEqual([]);
   });
 });

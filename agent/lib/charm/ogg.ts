@@ -22,7 +22,83 @@ export function oggCrc(bytes: Uint8Array): number {
   return crc;
 }
 
+const BOS = 0x02;
+const EOS = 0x04;
 const CONTINUED = 0x01;
+/** Opus granule positions count 48 kHz samples, whatever rate was coded. */
+const GRANULE_RATE = 48_000;
+/** Packets per page: about a second of 60 ms packets, well under a page's 255 segments. */
+const PER_PAGE = 16;
+
+function page(packets: readonly Uint8Array[], flags: number, granule: bigint, serial: number, sequence: number): Uint8Array {
+  const lacing: number[] = [];
+  for (const packet of packets) {
+    for (let left = packet.length; ; left -= 255) {
+      lacing.push(Math.min(left, 255));
+      if (left < 255) break;
+    }
+  }
+  const body = packets.reduce((sum, packet) => sum + packet.length, 0);
+  const out = new Uint8Array(27 + lacing.length + body);
+  const view = new DataView(out.buffer);
+  out.set([0x4f, 0x67, 0x67, 0x53], 0); // "OggS"
+  out[5] = flags;
+  view.setBigInt64(6, granule, true);
+  view.setUint32(14, serial, true);
+  view.setUint32(18, sequence, true);
+  out[26] = lacing.length;
+  out.set(lacing, 27);
+  let at = 27 + lacing.length;
+  for (const packet of packets) {
+    out.set(packet, at);
+    at += packet.length;
+  }
+  view.setUint32(22, oggCrc(out), true);
+  return out;
+}
+
+function opusHead(inputRate: number, preSkip: number): Uint8Array {
+  const head = new Uint8Array(19);
+  const view = new DataView(head.buffer);
+  head.set(new TextEncoder().encode("OpusHead"), 0);
+  head[8] = 1; // version
+  head[9] = 1; // mono
+  view.setUint16(10, preSkip, true);
+  view.setUint32(12, inputRate, true);
+  return head;
+}
+
+function opusTags(): Uint8Array {
+  const vendor = new TextEncoder().encode("eve-bot");
+  const tags = new Uint8Array(8 + 4 + vendor.length + 4);
+  const view = new DataView(tags.buffer);
+  tags.set(new TextEncoder().encode("OpusTags"), 0);
+  view.setUint32(8, vendor.length, true);
+  tags.set(vendor, 12);
+  return tags;
+}
+
+/** Mono Opus packets of `frameMs` each, as an Ogg Opus file a speech service reads. */
+export function oggFromPackets(packets: readonly Uint8Array[], options: { readonly frameMs: number; readonly inputRate?: number; readonly serial?: number }): Uint8Array {
+  const serial = options.serial ?? 0x6576_6521;
+  const perPacket = BigInt(Math.round((options.frameMs * GRANULE_RATE) / 1000));
+  const pages = [page([opusHead(options.inputRate ?? 16_000, 0)], BOS, 0n, serial, 0), page([opusTags()], 0, 0n, serial, 1)];
+  let granule = 0n;
+  for (let start = 0; start < packets.length || start === 0; start += PER_PAGE) {
+    const chunk = packets.slice(start, start + PER_PAGE);
+    granule += perPacket * BigInt(chunk.length);
+    const last = start + PER_PAGE >= packets.length;
+    pages.push(page(chunk, last ? EOS : 0, granule, serial, pages.length));
+    if (last) break;
+  }
+  const out = new Uint8Array(pages.reduce((sum, p) => sum + p.length, 0));
+  let at = 0;
+  for (const p of pages) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
 
 export interface OggOpus {
   /** The input rate the encoder reported, from OpusHead. */
