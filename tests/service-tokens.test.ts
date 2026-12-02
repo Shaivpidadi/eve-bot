@@ -25,7 +25,7 @@ describe("API tokens", () => {
     const { tokens, record } = await setup();
     const minted = await tokens.mintToken(record, { now: T0 });
     expect(minted.expiresIn).toBe(300);
-    expect(await tokens.verifyToken(minted.token, T0 + 1000)).toEqual({ clientId: record.id, workspaceId: "acme", scopes: ["rooms:write", "team:read"] });
+    expect(await tokens.verifyToken(minted.token, T0 + 1000)).toEqual({ clientId: record.id, workspaceId: "acme", scopes: ["rooms:write", "team:read"], expiresAt: T0 + 330_000 });
     expect(await tokens.verifyToken(minted.token, T0 + 320_000)).not.toBeNull();
     expect(await tokens.verifyToken(minted.token, T0 + 331_000)).toBeNull();
   });

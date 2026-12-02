@@ -64,6 +64,7 @@ import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
 import { builtFrom, updateLink, versionReport } from "../lib/version";
+import { guardStream } from "../lib/stream-guard";
 
 /**
  * The ops channel: how people and machines reach the team.
@@ -925,12 +926,26 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const encoder = new TextEncoder();
       let heartbeat: ReturnType<typeof setInterval> | undefined;
       let open = true;
+      let unguard: () => void = () => {};
       const ndjson = new ReadableStream<Uint8Array>({
         start(controller) {
+          // Aborted when the reader leaves or its API token stops holding; ends eve's reader too.
+          const reading = new AbortController();
           const stop = () => {
             open = false;
             clearInterval(heartbeat);
+            unguard();
           };
+          // A stream opened with an API token ends when the token expires or its client is disabled.
+          unguard = guardStream(gate.access, () => {
+            stop();
+            reading.abort();
+            try {
+              controller.close();
+            } catch {
+              // Already closed.
+            }
+          });
           heartbeat = setInterval(() => {
             if (!open) return;
             try {
@@ -945,7 +960,6 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
 
           void (async () => {
             try {
-              const reading = new AbortController();
               request.signal.addEventListener("abort", () => reading.abort(), { once: true });
               // Each event goes out with its place in the thread (see `inThread`), so the reader's cursor runs across sessions.
               const pipe = async (events: AsyncIterable<unknown>, offset: number): Promise<number> => {
@@ -985,6 +999,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
               // The session is gone or the reader left; either way the stream ends.
             } finally {
               clearInterval(heartbeat);
+              unguard();
               if (open) {
                 open = false;
                 try {
@@ -999,6 +1014,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         cancel() {
           open = false;
           clearInterval(heartbeat);
+          unguard();
         },
       });
 

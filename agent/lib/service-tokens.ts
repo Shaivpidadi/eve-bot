@@ -27,6 +27,8 @@ export interface TokenAccess {
   readonly clientId: string;
   readonly workspaceId: string;
   readonly scopes: readonly Scope[];
+  /** When the token stops verifying (its `exp` plus the allowed skew), in ms. */
+  readonly expiresAt: number;
 }
 
 /** A token for `client`, with the scopes asked for (all of the client's when none are). */
@@ -79,10 +81,23 @@ export async function verifyToken(token: string, now = Date.now()): Promise<Toke
     if (record === null || record.disabled || record.workspaceId !== payload.ws) return null;
     const scopes = payload.scope.split(" ").filter(isScope);
     if (scopes.some((scope) => !record.scopes.includes(scope))) return null;
-    return { clientId: record.id, workspaceId: record.workspaceId, scopes };
+    const expiresAt = ((payload.exp ?? 0) + SKEW_S) * 1000;
+    return { clientId: record.id, workspaceId: record.workspaceId, scopes, expiresAt };
   } catch {
     return null;
   }
+}
+
+/**
+ * Whether a token already let in still holds, for requests that outlive their
+ * start (a room stream): not expired, and its client, read fresh from the
+ * store, still enabled, in the same workspace and with the same scopes.
+ */
+export async function stillGranted(access: TokenAccess, now = Date.now()): Promise<boolean> {
+  if (now >= access.expiresAt) return false;
+  const record = await readClient(access.clientId).catch(() => null);
+  clients.set(access.clientId, { record, at: now });
+  return record !== null && !record.disabled && record.workspaceId === access.workspaceId && access.scopes.every((scope) => record.scopes.includes(scope));
 }
 
 /** For tests: forget cached client records. */

@@ -28,6 +28,8 @@ export interface Access {
    * one whose token names the default workspace.
    */
   readonly owner: boolean;
+  /** Set when an API token let the caller in: long requests recheck it (`stillGranted`). */
+  readonly token?: import("./service-tokens").TokenAccess;
 }
 
 export interface Profile {
@@ -197,7 +199,7 @@ export async function authenticate(request: Request): Promise<Gate> {
       if (needed === null || !granted.scopes.includes(needed)) return { ok: false, status: 403, error: "forbidden" };
       return {
         ok: true,
-        access: { workspaceId: granted.workspaceId, user: `client:${granted.clientId}`, profile: { name: granted.clientId, avatarUrl: null, source: "none" }, owner: false },
+        access: { workspaceId: granted.workspaceId, user: `client:${granted.clientId}`, profile: { name: granted.clientId, avatarUrl: null, source: "none" }, owner: false, token: granted },
       };
     }
   }
