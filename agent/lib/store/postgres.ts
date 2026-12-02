@@ -1,5 +1,8 @@
+import { mkdir } from "node:fs/promises";
+
 import { KvConflictError, type Kv, type KvPutOptions } from "./kv";
-import type { Sql } from "./sql";
+import { migrate } from "./migrations";
+import { openSql, type Sql, type SqlConfig } from "./sql";
 
 /** Escapes `\`, `%` and `_` so a prefix matches only itself in `like … escape '\'`. */
 export const likePrefix = (prefix: string): string => `${prefix.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -85,5 +88,45 @@ function documents(sql: Sql, bytes: Kv, name: string): Kv {
       const doc = await this.get(key);
       return doc === null ? null : new TextEncoder().encode(doc.value);
     },
+  };
+}
+
+/**
+ * The Postgres store as `store()` hands it out: synchronous to create, and it
+ * opens the connection and applies migrations on first use (over the unpooled
+ * URL when one is configured). A failed start is retried on the next call.
+ */
+export function lazyPostgresKv(config: SqlConfig, bytes: Kv): TransactionalKv {
+  let ready: Promise<TransactionalKv> | undefined;
+  const open = async (): Promise<TransactionalKv> => {
+    if (config.driver === "pglite" && config.dir !== null) await mkdir(config.dir, { recursive: true });
+    const sql = await openSql(config);
+    try {
+      if (config.driver === "postgres" && config.migrateUrl !== config.url) {
+        const direct = await openSql(config, config.migrateUrl);
+        await migrate(direct).finally(() => direct.close());
+      } else {
+        await migrate(sql);
+      }
+    } catch (error) {
+      await sql.close().catch(() => undefined);
+      throw error;
+    }
+    return postgresKv(sql, bytes, config.driver);
+  };
+  const kv = () =>
+    (ready ??= open().catch((error: unknown) => {
+      ready = undefined;
+      throw error;
+    }));
+  return {
+    name: config.driver,
+    get: async (key) => (await kv()).get(key),
+    put: async (key, value, options) => (await kv()).put(key, value, options),
+    delete: async (key) => (await kv()).delete(key),
+    list: async (prefix) => (await kv()).list(prefix),
+    putBytes: async (key, data) => (await kv()).putBytes(key, data),
+    getBytes: async (key) => (await kv()).getBytes(key),
+    transaction: async (work) => (await kv()).transaction(work),
   };
 }

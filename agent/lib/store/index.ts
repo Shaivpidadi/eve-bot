@@ -2,7 +2,8 @@ import { blobKv } from "./blob";
 import { fileKv } from "./fs";
 import { isConflict, type Kv } from "./kv";
 import { inMemoryKv } from "./memory";
-import type { TransactionalKv } from "./postgres";
+import { lazyPostgresKv, type TransactionalKv } from "./postgres";
+import { sqlConfig } from "./sql";
 import { noteUpdate } from "./stats";
 
 export { KvConflictError, isConflict, type Kv, type KvRecord } from "./kv";
@@ -12,7 +13,9 @@ let cached: Kv | undefined;
 /**
  * Picks the durable store once per process.
  *
- * - `BOT_STORE=blob|fs|memory` forces a driver.
+ * - `BOT_STORE=blob|fs|memory|postgres` forces a driver. Postgres is never
+ *   picked on its own, even with a database URL in the environment: a project
+ *   may hold one for something else, and must keep the store it has.
  * - Vercel Blob when its credentials are present, or when running on Vercel.
  * - Local disk (`BOT_DATA_DIR`, default `.data`) everywhere else: a standalone
  *   server as much as `eve dev`. In-memory, the only lossy option, is never
@@ -30,11 +33,16 @@ function select(): Kv {
   if (forced === "blob") return blobKv(prefix);
   if (forced === "fs") return fileKv(process.env.BOT_DATA_DIR ?? ".data");
   if (forced === "memory") return inMemoryKv();
+  if (forced === "postgres") return lazyPostgresKv(sqlConfig(), blobConfigured() ? blobKv(prefix) : fileKv(process.env.BOT_DATA_DIR ?? ".data"));
 
-  // An empty `BLOB_READ_WRITE_TOKEN=` line in .env is not a credential.
-  const set = (name: string) => (process.env[name] ?? "").trim() !== "";
-  if (set("BLOB_READ_WRITE_TOKEN") || set("BLOB_STORE_ID") || process.env.VERCEL === "1") return blobKv(prefix);
+  if (blobConfigured()) return blobKv(prefix);
   return fileKv(process.env.BOT_DATA_DIR ?? ".data");
+}
+
+/** Blob credentials, or running on Vercel. An empty `BLOB_READ_WRITE_TOKEN=` line in .env is not a credential. */
+function blobConfigured(): boolean {
+  const set = (name: string) => (process.env[name] ?? "").trim() !== "";
+  return set("BLOB_READ_WRITE_TOKEN") || set("BLOB_STORE_ID") || process.env.VERCEL === "1";
 }
 
 export interface Doc<T> {
