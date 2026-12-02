@@ -1,0 +1,69 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { packetsFromOgg } from "../agent/lib/charm/ogg";
+import { CharmSession } from "../agent/lib/charm/session";
+import { realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
+
+/** A charm session in the firmware's auto mode: the server hears when the person is done (plan C0.5). */
+beforeEach(() => {
+  vi.useFakeTimers({ now: 0 });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const PACKETS = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+
+function rig() {
+  const turns: string[] = [];
+  const closed: string[] = [];
+  const heard: number[] = [];
+  const hub: CharmHub = {
+    async *answer() {},
+    async *turn(words): AsyncGenerator<HubEvent> {
+      turns.push(words);
+      yield { kind: "text", delta: "Tokyo." };
+      yield { kind: "done" };
+    },
+  };
+  const voice = { transcribe: async (ogg: Uint8Array) => (heard.push(packetsFromOgg(ogg).packets.length), "capital of Japan"), speak: async () => [new Uint8Array([1])] };
+  const socket = { sendText: () => undefined, sendBinary: () => undefined, close: (_code: number, reason: string) => closed.push(reason) };
+  const session = new CharmSession(socket, voice, hub, realTimers, "s");
+  session.onText('{"type":"hello"}');
+  return { session, turns, closed, heard };
+}
+
+describe("auto mode", () => {
+  it("answers once the person has stopped, without waiting for listen stop", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    for (const packet of PACKETS) r.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(r.turns).toEqual(["capital of Japan"]);
+    // Up to the end of speech plus 840 ms, not the trailing noise.
+    expect(r.heard[0]).toBeGreaterThan(95);
+    expect(r.heard[0]).toBeLessThan(110);
+  });
+
+  it("closes when nothing is said, so the device can sleep", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    for (let i = 0; i < 140; i += 1) r.session.onBinary(PACKETS[i % 20]!);
+    expect(r.closed).toEqual(["no speech"]);
+    expect(r.turns).toEqual([]);
+  });
+
+  it("leaves hold-to-talk alone: manual mode waits for listen stop", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    for (const packet of PACKETS) r.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(r.turns).toEqual([]);
+    r.session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(r.turns).toEqual(["capital of Japan"]);
+  });
+});

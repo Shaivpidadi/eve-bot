@@ -2,6 +2,7 @@ import { emotion, encodeServerMessage, parseDeviceMessage, serverHello, type Ser
 import { oggFromPackets } from "./ogg";
 import { matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
+import { Endpointer } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
@@ -22,6 +23,8 @@ export class CharmSession {
   private turn: AbortController | null = null;
   /** A question the next press answers (see ./asks). */
   private pending: CharmAsk | null = null;
+  /** Set in the firmware's auto and realtime modes, where the server decides when the person is done. */
+  private endpointer: Endpointer | null = null;
   private readonly speaker: Speaker;
 
   constructor(
@@ -51,6 +54,7 @@ export class CharmSession {
       this.abort();
       this.state = "listening";
       this.packets = [];
+      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer() : null;
       this.disarm();
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
@@ -58,7 +62,15 @@ export class CharmSession {
   }
 
   onBinary(data: Uint8Array): void {
-    if (this.state === "listening" && this.packets.length < LIMITS.maxPackets) this.packets.push(data);
+    if (this.state !== "listening") return;
+    if (this.packets.length < LIMITS.maxPackets) this.packets.push(data);
+    const heard = this.endpointer?.push(data) ?? null;
+    if (heard === "speech-ended") void this.answer(this.packets);
+    else if (heard === "no-speech") {
+      // Nothing said after a tap or a reply: the conversation is over, and the device can sleep.
+      this.onClose();
+      this.socket.close(1000, "no speech");
+    }
   }
 
   /** The socket went away: stop everything. A turn already sent goes on in eve. */
@@ -71,6 +83,7 @@ export class CharmSession {
 
   private async answer(packets: readonly Uint8Array[]): Promise<void> {
     this.state = "thinking";
+    this.endpointer = null;
     const turn = new AbortController();
     this.turn = turn;
     const say = (sentence: string, subtitle: string) => {
