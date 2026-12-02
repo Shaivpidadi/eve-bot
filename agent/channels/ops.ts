@@ -57,7 +57,7 @@ import { exportEnabled, exportTo } from "../lib/store/transfer";
 import { PassThrough, Readable } from "node:stream";
 import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
-import { store } from "../lib/store";
+import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
@@ -451,7 +451,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         tokens: tokensConfigured(),
         storage: {
           driver,
-          ready: driver !== "vercel-blob" || Boolean(process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN),
+          // A database is ready when it answers (connected, migrated); Blob when it has credentials.
+          ready:
+            driver === "postgres" || driver === "pglite"
+              ? (await probeStore()).ok
+              : driver !== "vercel-blob" || Boolean(process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN),
         },
         // A local computer is ready when Docker answers (a microsandbox VM needs no daemon); see lib/setup-probe.ts.
         computer: {

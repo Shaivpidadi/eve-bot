@@ -220,3 +220,24 @@ export async function transaction<T>(work: (tx: Transaction) => Promise<T>): Pro
     }),
   );
 }
+
+/**
+ * Whether the store answers, within `timeoutMs`: a read of a key nobody
+ * writes. On Postgres that also means connected and migrated. For the setup
+ * page, which says yes or no.
+ */
+export async function probeStore(timeoutMs = 3_000): Promise<{ readonly ok: boolean; readonly ms: number; readonly error?: string }> {
+  const started = Date.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`no answer in ${timeoutMs} ms`)), timeoutMs);
+  });
+  try {
+    await Promise.race([store().get("health/probe.json"), timeout]);
+    return { ok: true, ms: Date.now() - started };
+  } catch (error) {
+    return { ok: false, ms: Date.now() - started, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    clearTimeout(timer);
+  }
+}

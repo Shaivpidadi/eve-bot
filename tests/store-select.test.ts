@@ -59,3 +59,19 @@ describe("store selection", () => {
     expect([...(await readFile(join(process.env.BOT_DATA_DIR!, "backups", "a.tgz")))]).toEqual([1, 2, 3]);
   });
 });
+
+describe("store probe", () => {
+  it("is ok for a working store, and says why not within the timeout otherwise", async () => {
+    vi.stubEnv("BOT_STORE", "postgres");
+    vi.stubEnv("BOT_PGLITE_DIR", "memory://");
+    expect(await (await import("../agent/lib/store/index")).probeStore()).toMatchObject({ ok: true });
+
+    vi.resetModules();
+    // Nothing listens on port 1: the connection is refused (or times out), never hangs the setup page.
+    vi.stubEnv("BOT_POSTGRES_URL", "postgres://nobody@127.0.0.1:1/none");
+    const down = await (await import("../agent/lib/store/index")).probeStore(2_000);
+    expect(down.ok).toBe(false);
+    expect(down.ms).toBeLessThan(2_500);
+    expect(down.error).toBeTruthy();
+  });
+});
