@@ -55,6 +55,19 @@ describe("authenticate", () => {
     vi.doUnmock("../agent/lib/protection");
   });
 
+  it("refuses a wrong Bearer token on a Vercel-protected host instead of letting Vercel's sign-in vouch for it (review F3)", async () => {
+    vi.stubEnv("VERCEL", "1");
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("BOT_CONSOLE_TOKEN", "top-secret");
+    vi.doMock("../agent/lib/protection", async (original) => ({ ...(await original<object>()), hostIsProtected: async () => true, requestHost: () => "bot.example" }));
+    const { authenticate } = await import("../agent/lib/access");
+    expect(await authenticate(request({ authorization: "Bearer forged" }))).toEqual({ ok: false, status: 401, error: "unauthorized" });
+    // A browser with a stale console cookie is still let in by Vercel Authentication.
+    expect(await authenticate(request({ cookie: "bot_console=stale" }))).toMatchObject({ ok: true, access: { owner: true } });
+    expect(await authenticate(request({ authorization: "Bearer top-secret" }))).toMatchObject({ ok: true, access: { owner: true } });
+    vi.doUnmock("../agent/lib/protection");
+  });
+
   it("makes nobody the owner of a deployment opened to everyone", async () => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("BOT_CONSOLE_OPEN", "1");

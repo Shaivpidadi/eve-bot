@@ -89,6 +89,8 @@ export function workspaceForToken(token: string): string | null {
 /** The local development console (not on Vercel, not production) is its machine's owner's. */
 const developmentDefault = (): boolean => process.env.VERCEL !== "1" && process.env.NODE_ENV !== "production";
 
+const hasBearer = (request: Request): boolean => /^bearer\s+/i.test(request.headers.get("authorization") ?? "");
+
 function presentedToken(request: Request): string | null {
   const header = request.headers.get("authorization");
   if (header !== null && /^bearer\s+/i.test(header)) return header.replace(/^bearer\s+/i, "").trim();
@@ -185,6 +187,11 @@ export async function authenticate(request: Request): Promise<Gate> {
   const token = presentedToken(request);
   const matched = token === null || !tokensConfigured() ? null : tokenMatch(token);
   if (matched !== null) return { ok: true, access: await accessFor(request, matched.workspaceId, matched.owner) };
+  // A caller that sends a Bearer token is relying on it: a wrong one is refused
+  // here, not let in by Vercel Authentication or an open server below. (Only
+  // where tokens exist: an open dev server lets everyone in anyway, and the QA
+  // suite sends one there.) A stale console cookie still falls through.
+  if (token !== null && tokensConfigured() && hasBearer(request)) return { ok: false, status: 401, error: "unauthorized" };
 
   if (vercelAuthentication()) {
     const host = requestHost(request);
