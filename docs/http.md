@@ -1,8 +1,39 @@
 # HTTP API
 
 Everything the console does goes through `/bot/v1`, so anything else can too.
-Send `Authorization: Bearer <console token>`. Rooms are `desk` for HQ and
-`bot-<botId>` for a Bot.
+Send `Authorization: Bearer <console token>`, or better, a short-lived API
+token (below). Rooms are `desk` for HQ and `bot-<botId>` for a Bot.
+
+## API tokens
+
+A program that calls the API gets a client of its own instead of a console
+password: it reaches one workspace, only the routes its scopes allow, and its
+tokens die in minutes. Make one from the console (signed in to the workspace;
+a token cannot make clients), keep the secret, which is shown once:
+
+```bash
+curl -X POST localhost:3000/bot/v1/auth/clients -H 'content-type: application/json' -d '{"name":"CI","scopes":["rooms:write","rooms:read"]}'
+# → {"client":{"id":"default.cli_k3f9x2",…},"secret":"bsk_…"}
+curl -X POST localhost:3000/bot/v1/auth/token -H 'content-type: application/json' -d '{"client_id":"default.cli_k3f9x2","client_secret":"bsk_…"}'
+# → {"access_token":"eyJ…","token_type":"Bearer","expires_in":300,"scope":"rooms:write rooms:read"}
+curl -H 'authorization: Bearer eyJ…' localhost:3000/bot/v1/state      # 403: team:read was not granted
+```
+
+- **Refresh** from `expires_in` (seconds; ask for up to 900 with
+  `"expires_in"`), not from the token's `exp` against your own clock. Ask for
+  fewer scopes with `"scope":"rooms:read"`.
+- **Scopes**: `rooms:read`, `rooms:write`, `jobs:write`, `team:read`,
+  `team:write`, `connectors:write` (`hands:mac` is reserved). Settings, the
+  computer's screen and files, Telegram, push, updates and export are the
+  console's alone; every route's scope is listed in
+  `agent/lib/route-scopes.ts`.
+- **Revoke**: `curl -X DELETE localhost:3000/bot/v1/auth/clients/<id>`; its
+  tokens stop within 30 seconds. `GET /bot/v1/auth/clients` lists them.
+- **Rotate** the signing key (owner only):
+  `curl -X POST localhost:3000/bot/v1/auth/keys/rotate`. Tokens already out
+  keep working until they expire; nobody is signed out of the console.
+- A wrong or expired token is answered 401, a route outside its scopes 403.
+  Token requests are limited to 30 a minute per address and 10 per client.
 
 ## Talk to a room
 
