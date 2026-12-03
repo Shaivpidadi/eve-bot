@@ -112,11 +112,23 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
     async speak(text, options = {}) {
       const words = text.trim();
       if (words === "") throw new SpeechError("Nothing to say.", 400);
-      const response = await send("/audio/speech", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: options.format ?? "mp3" }),
-      });
+      const request = (format: SpeechFormat | "wav") =>
+        send("/audio/speech", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: format }),
+        });
+      const response = await request(options.format ?? "mp3");
+      // A local server without Opus (Speaches) refuses the format: take WAV and encode Opus here.
+      if (options.format === "opus" && (response.status === 400 || response.status === 422)) {
+        const wav = await request("wav");
+        if (!wav.ok) throw await failure(wav, "speak it");
+        const { oggOpusFromWav } = await import("./opus");
+        const audio = await oggOpusFromWav(new Uint8Array(await wav.arrayBuffer())).catch((error: unknown) => {
+          throw new SpeechError(`The voice provider's audio could not be turned into Opus: ${error instanceof Error ? error.message : String(error)}.`, 502);
+        });
+        return { audio, mime: "audio/ogg" };
+      }
       if (!response.ok) throw await failure(response, "speak it");
       return { audio: new Uint8Array(await response.arrayBuffer()), mime: options.format === "opus" ? "audio/ogg" : "audio/mpeg" };
     },

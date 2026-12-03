@@ -15,9 +15,21 @@ Settings → Voice, as the owner:
 | Speech API key | your ElevenLabs key |
 | Voice | an ElevenLabs voice id (blank: a stock voice) |
 
-Local works too: run whisper.cpp's server **with `--convert`** (it needs
-ffmpeg to read the charm's Ogg Opus), or Speaches, and choose Local with its
-address. The local server must also speak Opus.
+Local works too, and costs nothing: run Speaches (it both hears and speaks)
+and choose Local with its address, for example
+
+| Setting | Value |
+|---|---|
+| Speech server address | `http://127.0.0.1:8000/v1` |
+| Transcription model | `Systran/faster-whisper-small` |
+| Speech model | `speaches-ai/Kokoro-82M-v1.0-ONNX-int8` |
+| Voice | `af_heart` |
+
+(`docker run -p 127.0.0.1:8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu`,
+then `curl -X POST localhost:8000/v1/models/<model>` once for each model.)
+Speaches cannot send Opus, so the hub asks it for WAV and encodes Opus
+itself. whisper.cpp's server can hear for the charm if started **with
+`--convert`** (it needs ffmpeg to read Ogg Opus), but it cannot speak.
 
 ## 2. Run the hub where the charm can reach it
 

@@ -5,13 +5,13 @@ import { sqlConfig } from "../agent/lib/store/sql";
 
 describe("what the agent's build keeps external", () => {
   it("keeps PGlite external off Vercel, where it loads its WASM from beside its module", () => {
-    expect(externalDependencies({}, false)).toEqual(["@electric-sql/pglite"]);
-    expect(externalDependencies({}, true)).toEqual(["durable-harness", "@electric-sql/pglite"]);
+    expect(externalDependencies({}, false)).toEqual(["@electric-sql/pglite", "opusscript"]);
+    expect(externalDependencies({}, true)).toEqual(["durable-harness", "@electric-sql/pglite", "opusscript"]);
   });
 
   it("leaves PGlite out on Vercel, which never runs it", () => {
-    expect(externalDependencies({ VERCEL: "1" }, false)).toEqual([]);
-    expect(externalDependencies({ VERCEL: "1" }, true)).toEqual(["durable-harness"]);
+    expect(externalDependencies({ VERCEL: "1" }, false)).toEqual(["opusscript"]);
+    expect(externalDependencies({ VERCEL: "1" }, true)).toEqual(["durable-harness", "opusscript"]);
   });
 
   it("refuses PGlite on Vercel in plain words", () => {
