@@ -40,6 +40,15 @@ export class Speaker {
     }
   }
 
+  /** Shows a line with no audio, when speech itself failed; `stop()` then ends it, so the device goes back to idle. */
+  show(subtitle: string): void {
+    if (!this.started) {
+      this.started = true;
+      this.send({ type: "tts", state: "start" });
+    }
+    this.send({ type: "tts", state: "sentence_start", text: subtitle });
+  }
+
   /** Ends speech, if any was started. */
   stop(): void {
     if (!this.started) return;

@@ -109,4 +109,20 @@ describe("CharmSession", () => {
     expect(r.spoken).toEqual([APOLOGY]);
     expect(r.session.state).toBe("idle");
   });
+
+  it("shows the apology and ends the turn when speech itself fails, so the device is not left waiting", async () => {
+    const r = rig();
+    const reports: unknown[] = [];
+    const voice = { transcribe: async () => "hello", speak: async () => Promise.reject(new Error("422 no opus")) };
+    const session = new CharmSession({ sendText: (t: string) => r.texts.push(JSON.parse(t)), sendBinary: () => undefined, close: () => undefined }, voice, replying([{ kind: "text", delta: "Hi." }, { kind: "done" }]), realTimers, "s", (e) => reports.push(e));
+    session.onText('{"type":"hello"}');
+    session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    session.onBinary(new Uint8Array([0xf8]));
+    session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const tts = r.texts.filter((t) => t.type === "tts").map((t) => `${t.state}${t.text ? `:${t.text}` : ""}`);
+    expect(tts).toEqual(["start", `sentence_start:${APOLOGY}`, "stop"]);
+    expect(reports.length).toBe(2);
+    expect(session.state).toBe("idle");
+  });
 });

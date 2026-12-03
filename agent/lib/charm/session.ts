@@ -115,7 +115,13 @@ export class CharmSession {
       }
     } catch (error) {
       this.report(error);
-      if (!turn.signal.aborted) await say(APOLOGY, APOLOGY).catch((again: unknown) => this.report(again));
+      if (!turn.signal.aborted) {
+        await say(APOLOGY, APOLOGY).catch((again: unknown) => {
+          // Speech itself failed: the apology goes on screen, and the stop below ends the turn on the device.
+          this.report(again);
+          this.speaker.show(APOLOGY);
+        });
+      }
     } finally {
       if (this.turn === turn) {
         this.turn = null;
