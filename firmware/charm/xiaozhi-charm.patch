@@ -348,6 +348,160 @@ index 88b2d83..114085d 100644
      }
  };
  
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
+new file mode 100644
+index 0000000..e965249
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
+@@ -0,0 +1,148 @@
++#pragma once
++
++#include "muse_sheet.h"
++#include "application.h"
++#include "audio_codec.h"
++#include "backlight.h"
++#include "board.h"
++#include "settings.h"
++#include "wifi_board.h"
++
++#include <esp_app_desc.h>
++#include <esp_heap_caps.h>
++#include <material_symbols.h>
++#include <wifi_manager.h>
++#include <string>
++
++namespace muse {
++
++constexpr uint32_t kTile = 0x1E1E28, kPressed = 0x34344A;
++
++// A rounded button with an icon and a name; `cb` runs on a tap, not a swipe.
++inline lv_obj_t* Button(lv_obj_t* p, const char* icon, const char* name, int w, int h, lv_event_cb_t cb, void* data) {
++    lv_obj_t* b = lv_obj_create(p);
++    lv_obj_remove_style_all(b);
++    lv_obj_set_size(b, w, h);
++    lv_obj_set_style_radius(b, h / 4 < 32 ? h / 4 : 32, 0);
++    lv_obj_set_style_bg_color(b, lv_color_hex(kTile), 0);
++    lv_obj_set_style_bg_color(b, lv_color_hex(kPressed), LV_STATE_PRESSED);
++    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_t* i = lv_label_create(b);
++    lv_label_set_text(i, icon);
++    lv_obj_set_style_text_font(i, &font_material_symbols_30_4, 0);
++    lv_obj_set_style_text_color(i, lv_color_hex(kAccent), 0);
++    lv_obj_t* l = lv_label_create(b);
++    lv_label_set_text(l, name);
++    if (h >= 100) {
++        lv_obj_align(i, LV_ALIGN_CENTER, 0, -14);
++        lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -16);
++    } else {
++        lv_obj_align(i, LV_ALIGN_LEFT_MID, 20, 0);
++        lv_obj_align(l, LV_ALIGN_LEFT_MID, 64, 0);
++    }
++    lv_obj_add_event_cb(b, [](lv_event_t* e) {
++        if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe that began here
++        auto cb = (lv_event_cb_t)lv_obj_get_user_data(lv_event_get_current_target_obj(e));
++        cb(e);
++    }, LV_EVENT_CLICKED, data);
++    lv_obj_set_user_data(b, (void*)cb);
++    return b;
++}
++
++// A named slider showing its value; `cb` gets every event, to act on changes
++// and on the release.
++inline lv_obj_t* Slider(lv_obj_t* p, int y, const char* name, int min, int max, int value, lv_event_cb_t cb) {
++    int x = LV_HOR_RES / 10;
++    lv_obj_t* l = lv_label_create(p);
++    lv_label_set_text(l, name);
++    lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, y);
++    lv_obj_t* v = lv_label_create(p);
++    lv_label_set_text_fmt(v, "%d%%", value);
++    lv_obj_set_style_text_color(v, lv_color_hex(kDim), 0);
++    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -x, y);
++    lv_obj_t* s = lv_slider_create(p);
++    lv_obj_set_size(s, LV_HOR_RES - 2 * x - 16, 12);
++    lv_obj_align(s, LV_ALIGN_TOP_MID, 0, y + 46);
++    lv_slider_set_range(s, min, max);
++    lv_slider_set_value(s, value, LV_ANIM_OFF);
++    lv_obj_set_style_bg_color(s, lv_color_hex(kTile), LV_PART_MAIN);
++    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
++    lv_obj_set_style_bg_color(s, lv_color_hex(kAccent), LV_PART_INDICATOR);
++    lv_obj_set_style_bg_color(s, lv_color_white(), LV_PART_KNOB);
++    lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
++    lv_obj_set_ext_click_area(s, 20);
++    lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE);   // dragging it is not a swipe back
++    lv_obj_set_user_data(s, v);
++    lv_obj_add_event_cb(s, [](lv_event_t* e) {
++        auto* s = lv_event_get_target_obj(e);
++        lv_label_set_text_fmt((lv_obj_t*)lv_obj_get_user_data(s), "%d%%", (int)lv_slider_get_value(s));
++    }, LV_EVENT_VALUE_CHANGED, nullptr);
++    lv_obj_add_event_cb(s, cb, LV_EVENT_ALL, nullptr);
++    return s;
++}
++
++// Settings: the speaker's volume, the screen's brightness, and a restart.
++inline void SettingsPage(lv_obj_t* p) {
++    auto& board = Board::GetInstance();
++    Slider(p, 84, "Volume", 0, 100, board.GetAudioCodec()->output_volume(), [](lv_event_t* e) {
++        if (lv_event_get_code(e) != LV_EVENT_RELEASED) return;   // it keeps the volume: once, at the end
++        Board::GetInstance().GetAudioCodec()->SetOutputVolume(lv_slider_get_value(lv_event_get_target_obj(e)));
++    });
++    Slider(p, 180, "Brightness", 10, 100, board.GetBacklight()->brightness(), [](lv_event_t* e) {
++        int v = lv_slider_get_value(lv_event_get_target_obj(e));
++        if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) Board::GetInstance().GetBacklight()->SetBrightness(v);
++        if (lv_event_get_code(e) == LV_EVENT_RELEASED) Settings("display", true).SetInt("brightness", v);
++    });
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
++    }, nullptr);
++    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -56);
++}
++
++// Wi-Fi: the network it is on, and joining another through its own hotspot.
++inline void WifiPage(lv_obj_t* p) {
++    auto& wifi = WifiManager::GetInstance();
++    std::string now = "Not connected";
++    if (wifi.IsConnected()) {
++        int rssi = wifi.GetRssi();
++        now = wifi.GetSsid() + "\n" + (rssi >= -65 ? "Strong" : rssi >= -75 ? "Fair" : "Weak") + " signal, " + wifi.GetIpAddress();
++    }
++    lv_obj_t* icon = lv_label_create(p);
++    lv_label_set_text(icon, wifi.IsConnected() ? MATERIAL_SYMBOLS_WIFI : MATERIAL_SYMBOLS_WIFI_OFF);
++    lv_obj_set_style_text_font(icon, &font_material_symbols_30_4, 0);
++    lv_obj_set_style_text_color(icon, lv_color_hex(kAccent), 0);
++    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 80);
++    Text(p, now.c_str(), 124);
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_LINK, "Join a network", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++        Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
++    }, nullptr);
++    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 220);
++    Text(p, "It opens a hotspot: join it from your phone, and pick a network there.", 300, kDim);
++}
++
++// One line of About: a name on the left, its value on the right.
++inline void Row(lv_obj_t* p, int y, const char* name, const std::string& value) {
++    lv_obj_t* l = lv_label_create(p);
++    lv_label_set_text(l, name);
++    lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
++    lv_obj_align(l, LV_ALIGN_TOP_LEFT, LV_HOR_RES / 10, y);
++    lv_obj_t* v = lv_label_create(p);
++    lv_label_set_text(v, value.c_str());
++    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -LV_HOR_RES / 10, y);
++}
++
++// About: the firmware, the battery, the network and the memory left.
++inline void AboutPage(lv_obj_t* p) {
++    int level = 0;
++    bool charging = false, discharging = false;
++    Board::GetInstance().GetBatteryLevel(level, charging, discharging);
++    auto& wifi = WifiManager::GetInstance();
++    Row(p, 84, "Version", esp_app_get_description()->version);
++    Row(p, 128, "Battery", std::to_string(level) + (charging ? "%, charging" : "%"));
++    Row(p, 172, "Address", wifi.IsConnected() ? wifi.GetIpAddress() : "offline");
++    Row(p, 216, "Memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free");
++    Row(p, 260, "Device", wifi.GetMacAddress());
++}
++
++}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
 new file mode 100644
 index 0000000..0c140a6
