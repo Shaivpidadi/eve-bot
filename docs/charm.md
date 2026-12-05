@@ -61,6 +61,9 @@ on its next press.
    - Vercel: `https://<your deployment>/bot/v1/charm/ota`
 4. The charm restarts, asks the hub, and shows a six-digit code.
 
+For the AMOLED 1.8 v2 there is an optional build with your own character and
+the status bar clear of the rounded corners: [firmware/charm](../firmware/charm/README.md).
+
 (Building your own firmware instead: `idf.py menuconfig` → Xiaozhi Assistant
 → Default OTA URL, `CONFIG_OTA_URL`. The setup page's value wins.)
 

@@ -1,0 +1,42 @@
+# Charm firmware: your own character on the AMOLED 1.8
+
+Optional. Stock xiaozhi firmware works as a charm ([docs/charm.md](../../docs/charm.md));
+this build changes how the Waveshare ESP32-S3-Touch-AMOLED-1.8 (v2: CO5300
+panel, AXP2101) looks, and shows a character you bring in place of emoji.
+
+- **Corners:** the panel's corners are rounded, and stock firmware puts the
+  Wi-Fi and battery icons in them. The status bar comes down 22 px and in 12%.
+- **Your character:** no character ships with this repository. Put yours in
+  `character/` (ignored by git), or pass any folder to `build.sh`.
+
+## The character folder
+
+One PNG per emotion, named for it, with a **transparent background** so the
+screen shows through around the character. `neutral.png` is required; any
+emotion without a file falls back to it. About 160 px across suits the
+368×448 screen.
+
+The names the hub and firmware use:
+
+```
+neutral happy laughing funny sad angry crying loving embarrassed surprised
+shocked thinking winking cool relaxed delicious kissy confident sleepy silly
+confused
+```
+
+## Build and flash
+
+```sh
+./build.sh [folder]   # xiaozhi v2.6.0 + xiaozhi-charm.patch, in espressif/idf:release-v6.1
+./flash.sh [port]     # app at 0x20000, assets with your character at 0x800000
+```
+
+`flash.sh` leaves NVS alone, so Wi-Fi, the OTA URL, pairing and theme stay.
+Back up the flash once before the first time
+(`esptool read-flash 0 0x1000000 backup.bin`).
+
+## Known upstream issue
+
+On this board, xiaozhi 2.6.0 polls the AXP2101 power button over I2C and
+aborts on a timeout (`i2c_device.cc:43`). In testing it rebooted the board
+in about one wake in six, while connecting. It recovers by itself.

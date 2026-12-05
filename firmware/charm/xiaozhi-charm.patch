@@ -1,0 +1,33 @@
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
+index 88b2d83..e672b32 100644
+--- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
+@@ -125,6 +125,13 @@ public:
+         DisplayLockGuard lock(this);
+         lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
+         lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
++        // The panel's corners are rounded: bring the Wi-Fi and battery icons down and in.
++        if (top_bar_ != nullptr) {
++            lv_obj_set_style_pad_top(top_bar_, 22, 0);
++            lv_obj_set_style_pad_left(top_bar_, LV_HOR_RES * 0.12, 0);
++            lv_obj_set_style_pad_right(top_bar_, LV_HOR_RES * 0.12, 0);
++        }
++        lv_obj_set_style_pad_top(status_bar_, 22, 0);
+     }
+ };
+ 
+diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
+index d7abd36..3cb2f37 100755
+--- a/scripts/build_default_assets.py
++++ b/scripts/build_default_assets.py
+@@ -862,6 +862,10 @@ def get_emoji_collection_path(default_emoji_collection, noto_fonts_path, project
+     if not default_emoji_collection:
+         return None
+     
++    # A folder of <emotion>.png/.gif files (a custom character).
++    if os.path.isdir(default_emoji_collection):
++        return default_emoji_collection
++
+     # Special handling for otto-gif collection
+     if default_emoji_collection == 'otto-gif':
+         if project_root:
