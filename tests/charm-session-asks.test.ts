@@ -14,7 +14,7 @@ afterEach(() => {
 const QUESTION: CharmAsk = { requestId: "q1", type: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }] };
 const APPROVAL: CharmAsk = { requestId: "a1", type: "approval", prompt: "Send it?", title: "Send email to Dana", options: [{ id: "approve", label: "Approve" }] };
 
-function rig(ask: CharmAsk, heard: string[]) {
+function rig(ask: CharmAsk, heard: string[], open: string[] = []) {
   const texts: Record<string, unknown>[] = [];
   const spoken: string[] = [];
   const answers: unknown[] = [];
@@ -35,7 +35,7 @@ function rig(ask: CharmAsk, heard: string[]) {
   };
   const voice = { transcribe: async () => heard.shift() ?? "", speak: async (text: string) => (spoken.push(text), [new Uint8Array([1])]) };
   const socket = { sendText: (text: string) => texts.push(JSON.parse(text)), sendBinary: () => undefined, close: () => undefined };
-  const session = new CharmSession(socket, voice, hub, realTimers, "s");
+  const session = new CharmSession(socket, voice, hub, realTimers, "s", undefined, undefined, async () => open);
   session.onText('{"type":"hello"}');
   const press = async () => {
     session.onText('{"type":"listen","state":"start","mode":"manual"}');
@@ -47,6 +47,15 @@ function rig(ask: CharmAsk, heard: string[]) {
 }
 
 describe("asks in a charm session", () => {
+  it("does not queue a new request behind an approval still waiting in the room: it says so", async () => {
+    const r = rig(QUESTION, ["what's the weather"], ["Approve Write TODO.md in notes-repo on the Mac?"]);
+    await r.press();
+    expect(r.turns).toEqual([]);
+    expect(r.spoken).toEqual(["Something is waiting for your OK in the console first. Ask me again once it's done."]);
+    expect(r.texts).toContainEqual(expect.objectContaining({ type: "alert", status: "Waiting for you", message: "Approve Write TODO.md in notes-repo on the Mac?" }));
+  });
+
+
   it("reads a question's options, asks again when unclear, and answers by voice", async () => {
     const r = rig(QUESTION, ["what's on my calendar", "hmm", "the work one"]);
     await r.press();

@@ -7,6 +7,8 @@ import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
 export const APOLOGY = "Sorry, something went wrong. Try again?";
+/** Said instead of starting a request while the room waits on an approval. */
+export const WAITING_LINE = "Something is waiting for your OK in the console first. Ask me again once it's done.";
 
 export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
 
@@ -41,6 +43,8 @@ export class CharmSession {
     private readonly report: (error: unknown) => void = () => undefined,
     /** Called when a turn is over and the charm has heard it (the gateway moves its place in the room). */
     private readonly afterTurn: () => void = () => undefined,
+    /** What still waits for a person's approval in the room: a new request would only queue behind it. */
+    private readonly waiting: () => Promise<readonly string[]> = async () => [],
   ) {
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
     this.arm(LIMITS.helloMs, "no hello");
@@ -118,6 +122,15 @@ export class CharmSession {
       this.send(emotion("thinking"));
       const asked = this.pending;
       let events = (signal: AbortSignal) => this.hub.turn(words, signal);
+      if (asked === null) {
+        // The room is paused on an approval: a new request would wait behind it, the charm thinking for minutes.
+        const open = await this.waiting().catch(() => [] as readonly string[]);
+        if (open.length > 0 && !turn.signal.aborted) {
+          const what = open.at(-1)!;
+          this.send({ type: "alert", status: "Waiting for you", message: what.length > 160 ? `${what.slice(0, 157)}…` : what, emotion: "thinking" });
+          return await say(WAITING_LINE, WAITING_LINE);
+        }
+      }
       if (asked !== null) {
         const answer = matchAnswer(words, asked);
         if (answer === null) return await say(planAsk(asked).line, planAsk(asked).line);
