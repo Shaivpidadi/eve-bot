@@ -348,6 +348,163 @@ index 88b2d83..114085d 100644
      }
  };
  
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
+new file mode 100644
+index 0000000..0c140a6
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
+@@ -0,0 +1,76 @@
++#pragma once
++
++#include "muse_sheet.h"
++
++#include <cstring>
++#include <deque>
++#include <string>
++
++namespace muse {
++
++// The conversation so far, newest at the bottom: your words on the right,
++// the replies on the left in Muse's caption colour.
++class Chat {
++public:
++    // Keeps what was heard and said; a reply's sentences join into one.
++    void Record(const char* role, const char* content) {
++        if (content == nullptr || content[0] == '\0') return;
++        bool user = strcmp(role, "user") == 0;
++        if (!user && strcmp(role, "assistant") != 0) return;
++        if (!user && !turn_ && !history_.empty() && !history_.back().user) {
++            history_.back().text += " ";
++            history_.back().text += content;
++        } else if (history_.empty() || history_.back().user != user || history_.back().text != content) {
++            history_.push_back({user, content});
++            while (history_.size() > 20) history_.pop_front();
++        }
++        turn_ = false;
++    }
++
++    // A new turn: the next reply gets its own line.
++    void Turn() { turn_ = true; }
++
++    // A sheet with the history, scrolled to the newest. Swiping down reads
++    // back; at the newest, swiping up is free to close it.
++    lv_obj_t* Open(lv_obj_t* parent) {
++        lv_obj_t* p = Sheet(parent, "Chat");
++        lv_obj_t* list = lv_obj_create(p);
++        lv_obj_remove_style_all(list);
++        lv_obj_set_size(list, LV_HOR_RES * 84 / 100, LV_VER_RES - 128);
++        lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 72);
++        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
++        lv_obj_set_style_pad_row(list, 18, 0);
++        lv_obj_set_scroll_dir(list, LV_DIR_VER);
++        lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
++        lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLL_ELASTIC);
++        if (history_.empty()) Line(list, "Nothing said yet.", kDim, LV_TEXT_ALIGN_CENTER);
++        for (auto& m : history_) Line(list, m.text.c_str(), m.user ? kDim : kReply, m.user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
++        lv_obj_update_layout(list);
++        lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF);
++
++        lv_obj_t* pill = lv_obj_create(p);
++        lv_obj_remove_style_all(pill);
++        lv_obj_set_size(pill, 44, 5);
++        lv_obj_set_style_radius(pill, 3, 0);
++        lv_obj_set_style_bg_color(pill, lv_color_hex(kDim), 0);
++        lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
++        lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -26);
++        return p;
++    }
++
++private:
++    struct Message { bool user; std::string text; };
++    std::deque<Message> history_;
++    bool turn_ = true;
++
++    static void Line(lv_obj_t* list, const char* text, uint32_t color, lv_text_align_t align) {
++        lv_obj_t* l = lv_label_create(list);
++        lv_obj_set_width(l, LV_PCT(100));
++        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
++        lv_label_set_text(l, text);
++        lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++        lv_obj_set_style_text_align(l, align, 0);
++    }
++};
++
++}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
+new file mode 100644
+index 0000000..fe44175
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
+@@ -0,0 +1,69 @@
++#pragma once
++
++#include <lvgl.h>
++
++LV_FONT_DECLARE(font_noto_sans_basic_20_4);
++LV_FONT_DECLARE(font_material_symbols_30_4);
++
++// Full-screen sheets over the face, as Muse's chat history and shortcuts:
++// slid in from an edge and away again. The panel's corners are rounded, so
++// what is on a sheet keeps clear of them.
++namespace muse {
++
++constexpr uint32_t kSheet = 0x0B0B10, kAccent = 0xB79CFF, kDim = 0x8C8A99, kText = 0xEDEBF5, kReply = 0xD8D2FF;
++
++inline void TranslateX(void* o, int32_t v) { lv_obj_set_style_translate_x((lv_obj_t*)o, v, 0); }
++inline void TranslateY(void* o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)o, v, 0); }
++
++// Slides `o` in from (dx, dy), then sends it LV_EVENT_READY; or away to it,
++// then deletes it.
++inline void Slide(lv_obj_t* o, int32_t dx, int32_t dy, bool away) {
++    lv_anim_delete(o, nullptr);
++    lv_anim_t a;
++    lv_anim_init(&a);
++    lv_anim_set_var(&a, o);
++    lv_anim_set_exec_cb(&a, dx != 0 ? TranslateX : TranslateY);
++    int32_t d = dx != 0 ? dx : dy;
++    lv_anim_set_values(&a, away ? 0 : d, away ? d : 0);
++    lv_anim_set_duration(&a, 260);
++    lv_anim_set_path_cb(&a, away ? lv_anim_path_ease_in : lv_anim_path_ease_out);
++    lv_anim_set_early_apply(&a, true);
++    lv_anim_set_completed_cb(&a, [](lv_anim_t* a) { lv_obj_send_event((lv_obj_t*)a->var, LV_EVENT_READY, nullptr); });
++    if (away) {
++        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
++        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) { lv_obj_delete_async((lv_obj_t*)a->var); });
++    }
++    lv_anim_start(&a);
++}
++
++// An opaque sheet the size of the screen, its title at the top.
++inline lv_obj_t* Sheet(lv_obj_t* parent, const char* title) {
++    lv_obj_t* p = lv_obj_create(parent);
++    lv_obj_remove_style_all(p);
++    lv_obj_set_size(p, LV_HOR_RES, LV_VER_RES);
++    lv_obj_set_style_bg_color(p, lv_color_hex(kSheet), 0);
++    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
++    lv_obj_set_style_text_font(p, &font_noto_sans_basic_20_4, 0);
++    lv_obj_set_style_text_color(p, lv_color_hex(kText), 0);
++    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
++    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_t* t = lv_label_create(p);
++    lv_label_set_text(t, title);
++    lv_obj_set_style_text_color(t, lv_color_hex(kDim), 0);
++    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 30);
++    return p;
++}
++
++// Text wrapped to `width`, at `y` from the top.
++inline lv_obj_t* Text(lv_obj_t* p, const char* text, int y, uint32_t color = kText, int width = LV_HOR_RES * 8 / 10) {
++    lv_obj_t* l = lv_label_create(p);
++    lv_obj_set_width(l, width);
++    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
++    lv_label_set_text(l, text);
++    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
++    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
++    return l;
++}
++
++}  // namespace muse
 diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
 index 7be9bad..49c993d 100644
 --- a/main/display/lcd_display.cc
