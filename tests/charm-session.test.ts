@@ -92,6 +92,23 @@ describe("CharmSession", () => {
     expect(r.session.state).toBe("idle");
   });
 
+  it("waits 8 s for speech after a tap, and 5 s for a follow-up after a reply", async () => {
+    const quiet = (r: ReturnType<typeof rig>, packets: number) => {
+      r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+      for (let i = 0; i < packets; i += 1) r.session.onBinary(new Uint8Array([0xbb, 1, 2]));
+    };
+    const tap = rig();
+    tap.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    quiet(tap, 132);
+    expect(tap.closed).toEqual([]);
+    quiet(tap, 134);
+    expect(tap.closed).toEqual(["no speech"]);
+    const after = rig();
+    await talk(after);
+    quiet(after, 84);
+    expect(after.closed).toEqual(["no speech"]);
+  });
+
   it("runs no turn for silence, and closes after 45 s idle", async () => {
     const r = rig({ words: "  " });
     await talk(r);

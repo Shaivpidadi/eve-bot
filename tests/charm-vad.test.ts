@@ -73,6 +73,16 @@ describe("Endpointer, for a board that sends CELT", () => {
     expect(board.map((packet) => end.push(packet)).indexOf("no-speech")).toBe(133);
   });
 
+  it("does not add up clicks seconds apart into speech", () => {
+    // The room at -56 dB, as the board hears it after a reply, with a knock now and then.
+    const clicks = new Set([10, 40, 70, 100]);
+    let at = 0;
+    const end = new Endpointer(60, 840, 8_000, () => (clicks.has(at) ? -30 : -56));
+    const results = Array.from({ length: 140 }, () => (at += 1, end.push(new Uint8Array([0xbb, 1, 2]))));
+    expect(results.includes("speech-ended")).toBe(false);
+    expect(results.indexOf("no-speech")).toBe(133);
+  });
+
   it("does not take a steady noisy room for speech", () => {
     const end = new Endpointer(60, 840, 8_000, () => -40);
     const results = Array.from({ length: 140 }, () => end.push(new Uint8Array([0xbb, 1, 2])));

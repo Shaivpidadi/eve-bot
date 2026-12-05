@@ -25,6 +25,8 @@ export class CharmSession {
   private pending: CharmAsk | null = null;
   /** Set in the firmware's auto and realtime modes, where the server decides when the person is done. */
   private endpointer: Endpointer | null = null;
+  /** A turn just ended, so the next listen is the follow-up window. */
+  private replied = false;
   /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
   private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
@@ -61,7 +63,10 @@ export class CharmSession {
       this.abort();
       this.state = "listening";
       this.packets = [];
-      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer(60, 840, 8_000, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
+      // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
+      const wait = this.replied ? 5_000 : 8_000;
+      this.replied = false;
+      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer(60, 840, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
       this.disarm();
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
@@ -140,6 +145,7 @@ export class CharmSession {
       if (this.turn === turn) {
         this.turn = null;
         this.speaker.stop();
+        this.replied = true;
         this.toIdle();
         this.afterTurn();
       }

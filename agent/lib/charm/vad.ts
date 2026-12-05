@@ -116,6 +116,8 @@ export class Endpointer {
     }
     // A few voiced packets count as speech; a click or a breath does not.
     if (this.voiced >= 3 && this.quietMs >= this.silenceMs) return "speech-ended";
+    // A click or a knock, then quiet: forget it, so ones seconds apart never add up to speech.
+    if (this.quietMs >= this.silenceMs) this.voiced = 0;
     if (this.voiced < 3 && this.heardMs >= this.noSpeechMs) return "no-speech";
     return null;
   }

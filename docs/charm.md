@@ -73,7 +73,8 @@ Within a few seconds the charm is ready. If it is not, restart it.
 
 Hold the button and let go when you are done; or tap it (or say the wake
 word) and just talk: the hub hears when you stop (about 0.8 s of quiet), and
-after 8 s of silence the charm goes back to sleep.
+after 8 s of silence the charm goes back to sleep. After an answer it listens
+5 s for a follow-up, then sleeps.
 
 - **What you hear:** HQ answers in a sentence or two, and the screen shows
   your words and the answer, starting with which model answered ("Claude ·").
