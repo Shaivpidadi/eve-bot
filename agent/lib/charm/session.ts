@@ -31,6 +31,10 @@ export class CharmSession {
   private replied = false;
   /** Approve or Deny was tapped: the listen the board starts after it is not a request. */
   private tapped = false;
+  /** The device's listening mode, to listen again after a sound that held no words. */
+  private mode: string | null = null;
+  /** The turn heard no words (a beep, a knock): the device is still listening, so the session listens on. */
+  private again = false;
   /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
   private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
@@ -72,13 +76,9 @@ export class CharmSession {
     } else if (message.type === "listen" && message.state === "start") {
       if (this.tapped) return;
       this.abort();
-      this.state = "listening";
-      this.packets = [];
       // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
-      const wait = this.replied ? 5_000 : 8_000;
+      this.listen(message.mode, this.replied ? 5_000 : 8_000);
       this.replied = false;
-      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer(60, 840, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
-      this.disarm();
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
     }
@@ -118,6 +118,14 @@ export class CharmSession {
     return this.pending?.cursor ?? null;
   }
 
+  private listen(mode: string | null, wait: number): void {
+    this.state = "listening";
+    this.packets = [];
+    this.mode = mode;
+    this.endpointer = mode === "auto" || mode === "realtime" ? new Endpointer(60, 840, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
+    this.disarm();
+  }
+
   /** Offers an approval found waiting when the charm connects: the next words or tap answer it. */
   offer(ask: CharmAsk): void {
     this.pending = ask;
@@ -136,7 +144,12 @@ export class CharmSession {
     };
     try {
       const words = tap ?? (packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim());
-      if (turn.signal.aborted || words === "") return;
+      if (turn.signal.aborted) return;
+      if (words === "") {
+        // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
+        this.again = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime");
+        return;
+      }
       if (tap === undefined) this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
       // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
@@ -172,7 +185,11 @@ export class CharmSession {
         });
       }
     } finally {
-      if (this.turn === turn) {
+      if (this.turn === turn && this.again) {
+        this.again = false;
+        this.turn = null;
+        this.listen(this.mode, 8_000);
+      } else if (this.turn === turn) {
         this.turn = null;
         this.tapped = false;
         this.speaker.stop();

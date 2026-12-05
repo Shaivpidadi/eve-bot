@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
@@ -107,6 +110,20 @@ describe("CharmSession", () => {
     await talk(after);
     quiet(after, 84);
     expect(after.closed).toEqual(["no speech"]);
+  });
+
+  it("listens on after a sound that held no words (the board's own alert beep), rather than leave it unheard", async () => {
+    const r = rig({ words: "" });
+    r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    const recorded = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    for (const packet of recorded) if (r.session.state === "listening") r.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.heard).toHaveLength(1);
+    expect(r.session.state).toBe("listening");
+    r.session.onBinary(recorded[0]!);
+    expect(r.texts.some((t) => t.type === "stt")).toBe(false);
+    expect(r.closed).toEqual([]);
   });
 
   it("runs no turn for silence, and closes after 45 s idle", async () => {
