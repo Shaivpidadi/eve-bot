@@ -80,9 +80,12 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
   const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(hub.position()));
   // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
   const news = async () => {
-    const { said, end } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
+    const { said, end, waiting = [] } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
     const last = said.at(-1);
-    if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: last.length > 160 ? `${last.slice(0, 157)}…` : last, emotion: "happy" });
+    const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 157)}…` : text);
+    // An approval that opened while it was away outranks news: the work is stuck until someone answers it in the console.
+    if (waiting.length > 0) session.notify({ type: "alert", status: "Waiting for you", message: clip(waiting.length === 1 ? waiting[0]! : `${waiting.length} approvals, in the console: ${waiting.at(-1)}`), emotion: "thinking" });
+    else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
     heard(end);
   };
   ws.on("message", (data, isBinary) => {

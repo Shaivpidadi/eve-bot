@@ -24,7 +24,8 @@ export default defineTool({
     "Run a command on the owner's own Mac, which is not the team's computer: only commands its allowlist names, in the folders it allows. Commands that only look (like git status) run at once; anything that changes something waits for a person's approval. Outside the allowlist it is refused: say so, do not look for a way around it.",
   inputSchema,
   approval: macApproval(plan),
-  label: { start: ({ argv, cwd }) => `On the Mac: ${argv.join(" ")} (in ${cwd})` },
+  // Short enough to read aloud on the charm: the folder's name, not its path.
+  label: { start: ({ argv, cwd }) => `On the Mac, in ${cwd.split("/").filter(Boolean).pop() ?? cwd}: ${argv.join(" ")}` },
   async execute(input, ctx) {
     const answer = await onMac(ctx, input.jobId, input, plan);
     return { ...answer, untrusted: UNTRUSTED_MAC };

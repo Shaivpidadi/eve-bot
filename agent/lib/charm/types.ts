@@ -37,8 +37,8 @@ export interface CharmHub {
   turn(words: string, signal: AbortSignal): AsyncIterable<HubEvent>;
   /** Answers what the last turn asked, and follows the turn as it carries on. */
   answer(requestId: string, response: { readonly optionId?: string; readonly text?: string }, signal: AbortSignal): AsyncIterable<HubEvent>;
-  /** What was said in the room after `from`, and where the room ends now (the outbox, C5.1). */
-  news(from: number, signal: AbortSignal): Promise<{ readonly said: readonly string[]; readonly end: number }>;
+  /** What was said in the room after `from`, where the room ends now (the outbox, C5.1), and what still waits for a person's approval. */
+  news(from: number, signal: AbortSignal): Promise<{ readonly said: readonly string[]; readonly end: number; readonly waiting?: readonly string[] }>;
   /** How far this conversation has read the room. */
   position(): number;
 }

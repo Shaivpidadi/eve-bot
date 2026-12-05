@@ -126,19 +126,24 @@ export function httpHub(options: HubClientOptions): CharmHub {
     async news(from, signal) {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };
       cursor = Math.max(cursor, length);
-      if (length <= from) return { said: [], end: length };
+      if (length <= from) return { said: [], end: length, waiting: [] };
       const said: string[] = [];
+      // Approvals opened while the charm was away, and not settled since: a Bot's change on the Mac, an email.
+      const waiting = new Map<string, string>();
       // Read what is already recorded; stop at the end, or after a few seconds whatever happens.
       const enough = AbortSignal.any([signal, AbortSignal.timeout(5_000)]);
       try {
         for await (const event of lines(await open(from, enough))) {
           if (event.type === "content.completed" && event.data?.kind === "text" && typeof event.data.value === "string") said.push(event.data.value.trim());
+          const ask = event.type === "interaction.opened" ? askOf(event.data ?? {}) : null;
+          if (ask !== null) waiting.set(ask.requestId, ask.title ?? ask.prompt);
+          if (event.type === "interaction.settled" && typeof event.data?.interactionId === "string") waiting.delete(event.data.interactionId);
           if (typeof event.cursor === "number" && event.cursor >= length) break;
         }
       } catch {
         // Partial news is still news.
       }
-      return { said: said.filter((text) => text !== ""), end: length };
+      return { said: said.filter((text) => text !== ""), end: length, waiting: [...waiting.values()] };
     },
     position: () => cursor,
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {

@@ -17,7 +17,7 @@ export default defineTool({
   description: "Write a text file on the owner's Mac, replacing it if it exists. Only inside folders its allowlist allows, and only after a person approves.",
   inputSchema,
   approval: macApproval(plan),
-  label: { start: ({ path }) => `Writing ${path} on the Mac` },
+  label: { start: ({ path }) => `Write ${path.split("/").slice(-2).join(" in ").replace(/^(.*) in (.*)$/, "$2 in $1")} on the Mac` },
   async execute(input, ctx) {
     return onMac(ctx, input.jobId, input, plan);
   },

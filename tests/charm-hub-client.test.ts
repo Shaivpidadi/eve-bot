@@ -41,6 +41,19 @@ async function collect(events: AsyncIterable<HubEvent>): Promise<HubEvent[]> {
 }
 
 describe("httpHub", () => {
+  it("brings news back with the approvals still waiting, not the ones answered", async () => {
+    const opened = (id: string, title: string) => line("interaction.opened", { interactionId: id, request: { kind: "approval", prompt: title, title } });
+    const { client } = hub([
+      line("content.completed", { kind: "text", value: "Atlas is on it." }),
+      opened("i1", "Approve Writing TODO.md on the Mac?"),
+      line("interaction.settled", { interactionId: "i1" }),
+      opened("i2", "Approve On the Mac: git commit?"),
+      JSON.stringify({ type: "x", cursor: 8, data: {} }),
+    ]);
+    expect(await client.news(2, new AbortController().signal)).toEqual({ said: ["Atlas is on it."], end: 8, waiting: ["Approve On the Mac: git commit?"] });
+  });
+
+
   it("reads the length, sends the words, and follows the stream from there", async () => {
     const { client, calls } = hub(RECORDED, { chunk: 37 });
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "banana" }, { kind: "done" }]);
