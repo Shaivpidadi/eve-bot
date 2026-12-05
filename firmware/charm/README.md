@@ -27,6 +27,23 @@ full size and at the answering size, and frames become plain copies (about
 10 ms). Motion is whole pixels, so the idle breath is a 16 px rise and fall
 over 2.8 s, and LVGL scales only during the 300 ms move.
 
+**Swipes and the button.** As on Muse, sheets slide over the face:
+
+| Do | Get |
+|---|---|
+| Swipe down on the face | Chat: the last 20 lines, yours on the right, the replies on the left; swipe down to read back, up to close |
+| Swipe up on the face | Apps: Chat, Settings, Wi-Fi, About; swipe down to close |
+| Swipe right in an app, or tap its arrow | Back to Apps |
+| Press the button below the screen (PWR) | Back: out of an app, then the sheet; with nothing open, it cancels the conversation |
+
+Settings has the volume, the brightness (both kept across restarts) and a
+restart. Wi-Fi shows the network, its signal and the address; **Join a
+network** opens the charm's own hotspot: join it from a phone and pick a
+network on the page it shows. About has the version, battery, address, free
+memory and MAC. When the charm listens, thinks or answers, the face comes back.
+Stock firmware sent that button's press to Waveshare's launcher partition,
+which this build does not have.
+
 ## The character folder
 
 One PNG per emotion, named for it, with a **transparent background** so the

@@ -584,6 +584,140 @@ index 0000000..0c140a6
 +};
 +
 +}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
+new file mode 100644
+index 0000000..9480954
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
+@@ -0,0 +1,128 @@
++#pragma once
++
++#include "muse_apps.h"
++#include "muse_chat.h"
++
++#include <vector>
++
++namespace muse {
++
++// As Muse: swipe down on the face for the chat history, swipe up for the
++// apps. The opposite swipe closes a sheet; in an app, swipe right or tap the
++// arrow to go back. Talking (or any state but idle) brings the face back.
++class Panels {
++public:
++    Chat chat;
++
++    void Setup() { lv_obj_add_event_cb(lv_screen_active(), OnGesture, LV_EVENT_GESTURE, this); }
++
++    // The button below: back from an app, or close the sheet. False with
++    // nothing open.
++    bool Back() {
++        if (page_ != nullptr) {
++            Slide(page_, LV_HOR_RES, 0, true);
++            page_ = nullptr;
++        } else if (sheet_ != nullptr) {
++            Close();
++        } else {
++            return false;
++        }
++        return true;
++    }
++
++    void Close() {
++        if (sheet_ == nullptr) return;
++        Slide(sheet_, 0, apps_ ? LV_VER_RES : -LV_VER_RES, true);
++        sheet_ = page_ = nullptr;
++        Cover(false);
++    }
++
++private:
++    std::vector<lv_obj_t*> hidden_;
++    lv_obj_t* sheet_ = nullptr;
++    lv_obj_t* page_ = nullptr;
++    bool apps_ = false;
++
++    static void OnGesture(lv_event_t* e) {
++        auto* self = (Panels*)lv_event_get_user_data(e);
++        lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
++        if (self->sheet_ == nullptr) {
++            if (dir == LV_DIR_BOTTOM) self->Show(self->chat.Open(lv_layer_top()), false);
++            if (dir == LV_DIR_TOP) self->Show(self->Grid(), true);
++        } else if (self->page_ != nullptr && dir == LV_DIR_RIGHT) {
++            self->Back();
++        } else if (dir == (self->apps_ ? LV_DIR_BOTTOM : LV_DIR_TOP)) {
++            self->Close();
++        }
++    }
++
++    void Show(lv_obj_t* p, bool apps) {
++        sheet_ = p;
++        apps_ = apps;
++        lv_obj_add_event_cb(p, OnGesture, LV_EVENT_GESTURE, this);
++        lv_obj_add_event_cb(p, [](lv_event_t* e) { ((Panels*)lv_event_get_user_data(e))->Cover(true); }, LV_EVENT_READY, this);
++        Slide(p, 0, apps ? LV_VER_RES : -LV_VER_RES, false);
++    }
++
++    // Under a whole sheet, the face is hidden: nothing there to draw, or to
++    // breathe and redraw. Its own hidden parts stay hidden after.
++    void Cover(bool on) {
++        if (on && sheet_ != nullptr && hidden_.empty()) {
++            lv_obj_t* screen = lv_screen_active();
++            for (uint32_t i = 0; i < lv_obj_get_child_count(screen); i++) {
++                lv_obj_t* o = lv_obj_get_child(screen, i);
++                if (!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) hidden_.push_back(o);
++            }
++            for (auto* o : hidden_) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
++        } else if (!on) {
++            for (auto* o : hidden_) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
++            hidden_.clear();
++        }
++    }
++
++    lv_obj_t* Grid() {
++        lv_obj_t* p = Sheet(lv_layer_top(), "Apps");
++        lv_obj_t* grid = lv_obj_create(p);
++        lv_obj_remove_style_all(grid);
++        lv_obj_set_size(grid, 2 * 128 + 20, 2 * 128 + 20);
++        lv_obj_align(grid, LV_ALIGN_CENTER, 0, 10);
++        lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
++        lv_obj_set_style_pad_row(grid, 20, 0);
++        lv_obj_set_style_pad_column(grid, 20, 0);
++        lv_obj_remove_flag(grid, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
++        Button(grid, MATERIAL_SYMBOLS_CHAT_BUBBLE, "Chat", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_SETTINGS, "Settings", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_WIFI, "Wi-Fi", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_INFO, "About", 128, 128, OnApp, this);
++        return p;
++    }
++
++    static void OnApp(lv_event_t* e) {
++        auto* self = (Panels*)lv_event_get_user_data(e);
++        if (self->sheet_ != nullptr && self->page_ == nullptr) self->Open(lv_obj_get_index(lv_event_get_current_target_obj(e)));
++    }
++
++    void Open(int app) {
++        static const char* names[] = {"Chat", "Settings", "Wi-Fi", "About"};
++        lv_obj_t* p = app == 0 ? chat.Open(sheet_) : Sheet(sheet_, names[app]);
++        if (app == 1) SettingsPage(p);
++        if (app == 2) WifiPage(p);
++        if (app == 3) AboutPage(p);
++        lv_obj_t* back = lv_label_create(p);
++        lv_label_set_text(back, MATERIAL_SYMBOLS_ARROW_BACK);
++        lv_obj_set_style_text_font(back, &font_material_symbols_30_4, 0);
++        lv_obj_set_style_text_color(back, lv_color_hex(kDim), 0);
++        lv_obj_align(back, LV_ALIGN_TOP_LEFT, LV_HOR_RES / 8, 22);
++        lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_ext_click_area(back, 16);
++        lv_obj_add_event_cb(back, [](lv_event_t* e) {
++            auto* self = (Panels*)lv_event_get_user_data(e);
++            self->Back();
++        }, LV_EVENT_CLICKED, this);
++        page_ = p;
++        Slide(p, LV_HOR_RES, 0, false);
++    }
++};
++
++}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
 index 0000000..fe44175
