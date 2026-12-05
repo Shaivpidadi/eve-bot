@@ -38,6 +38,7 @@ passed over, 2-4 ms, so it keeps up with the screen.
 | Swipe up on the face | Apps: Chat, Settings, Wi-Fi, About; swipe down to close |
 | Swipe right in an app, or tap its arrow | Back to Apps |
 | Press the button below the screen (PWR) | Back: out of an app, then the sheet; with nothing open, it cancels the conversation |
+| Tap Approve or Deny | Answers an approval waiting on the hub (status "Approve?"), as saying "approve" or "deny" would; it reconnects if it must |
 
 Settings has the volume, the brightness (both kept across restarts) and a
 restart. Wi-Fi shows the network, its signal and the address; **Join a

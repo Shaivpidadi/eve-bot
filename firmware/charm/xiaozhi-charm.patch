@@ -1,11 +1,24 @@
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..7c56fba 100644
+index 300a36c..bf84f0b 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -811,6 +811,16 @@ void Application::DismissAlert() {
+@@ -811,6 +811,29 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
++void Application::SendTappedWord(const std::string& word) {
++    Schedule([this, word]() {
++        auto state = GetDeviceState();
++        if (protocol_ && protocol_->IsAudioChannelOpened() &&
++            (state == kDeviceStateIdle || state == kDeviceStateListening || state == kDeviceStateSpeaking)) {
++            if (state == kDeviceStateSpeaking) AbortSpeaking(kAbortReasonNone);
++            protocol_->SendWakeWordDetected(word);
++            return;
++        }
++        WakeWordInvoke(word);
++    });
++}
++
 +void Application::CancelChat() {
 +    Schedule([this]() {
 +        auto state = GetDeviceState();
@@ -20,15 +33,17 @@ index 300a36c..7c56fba 100644
  
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..3faab3f 100644
+index 866c2a7..bce2790 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -97,6 +97,8 @@ public:
+@@ -97,6 +97,10 @@ public:
       * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
       */
      void ToggleChatState();
 +    // Stops what it is saying or hearing, and ends the conversation.
 +    void CancelChat();
++    // A word tapped on the screen (Approve, Deny), sent as a wake word is: it opens the conversation if needed.
++    void SendTappedWord(const std::string& word);
  
      /**
       * Start listening (event-based, thread-safe)
@@ -110,7 +125,7 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..c14eb59 100644
+index 88b2d83..9c38fcb 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -21,10 +21,20 @@
@@ -187,7 +202,7 @@ index 88b2d83..c14eb59 100644
      }
  };
  
-@@ -125,6 +158,347 @@ public:
+@@ -125,6 +158,394 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -213,6 +228,9 @@ index 88b2d83..c14eb59 100644
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
 +        if (!idle) panels_.Close();
++        // An approval waits: Approve and Deny stay up through what is said, until a tap, an answer, or another alert.
++        bool approve = strcmp(status, "Approve?") == 0;
++        if (approve || (!idle && !listening && !speaking && strcmp(status, Lang::Strings::CONNECTING) != 0)) ShowApprove(approve);
 +        if (idle || listening) panels_.chat.Turn();
 +        speaking_ = speaking;
 +        if (listening) {
@@ -221,7 +239,7 @@ index 88b2d83..c14eb59 100644
 +        } else if (speaking) {
 +            Phase(false, 0x6FF0BF, true);
 +        } else {
-+            Phase(false, 0, false);
++            Phase(false, 0, approving_);   // an approval keeps the character up, clear of its words and buttons
 +        }
 +    }
 +
@@ -259,7 +277,8 @@ index 88b2d83..c14eb59 100644
 +    }
 +
 +    // The QA console's commands (muse_console.h): show <sheet>, status
-+    // <idle|listening|speaking>, chat <user|assistant> <text>, emotion <name>.
++    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
++    // tap <approve|deny>.
 +    std::string Qa(const std::string& line) {
 +        auto space = line.find(' ');
 +        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
@@ -279,6 +298,11 @@ index 88b2d83..c14eb59 100644
 +        }
 +        DisplayLockGuard lock(this);
 +        if (verb == "show" && panels_.Qa(rest)) return "ok";
++        if (verb == "tap" && (rest == "approve" || rest == "deny")) {   // as a finger on the button would
++            ShowApprove(false);
++            Application::GetInstance().SendTappedWord(rest);
++            return "ok";
++        }
 +        return "unknown: " + line;
 +    }
 +
@@ -286,6 +310,7 @@ index 88b2d83..c14eb59 100644
 +        SpiLcdDisplay::SetChatMessage(role, content);
 +        DisplayLockGuard lock(this);
 +        bool user = strcmp(role, "user") == 0;
++        if (user && content != nullptr && content[0] != '\0') ShowApprove(false);   // answered by voice
 +        // Only what is said in a conversation is kept: not the hint at boot.
 +        if (user || speaking_) panels_.chat.Record(role, content);
 +        if (chat_message_label_ != nullptr) lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(user ? 0x8C8A99 : 0xD8D2FF), 0);
@@ -299,6 +324,42 @@ index 88b2d83..c14eb59 100644
 +private:
 +    lv_obj_t* ring_ = nullptr;
 +    lv_obj_t* dot_ = nullptr;
++    lv_obj_t* approve_bar_ = nullptr;
++    bool approving_ = false;
++
++    // Approve and Deny for an approval waiting on the hub (the "Approve?" alert). A tap
++    // answers it as the words "approve" or "deny" would, and reconnects if it must.
++    void SetupApproveBar() {
++        approve_bar_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(approve_bar_);
++        lv_obj_set_size(approve_bar_, LV_HOR_RES * 84 / 100, 64);
++        lv_obj_align(approve_bar_, LV_ALIGN_BOTTOM_MID, 0, -30);
++        lv_obj_set_flex_flow(approve_bar_, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(approve_bar_, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_remove_flag(approve_bar_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(approve_bar_, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_set_style_text_font(approve_bar_, &font_noto_sans_basic_20_4, 0);
++        lv_obj_set_style_text_color(approve_bar_, lv_color_hex(muse::kText), 0);
++        int w = LV_HOR_RES * 41 / 100;
++        muse::Button(approve_bar_, MATERIAL_SYMBOLS_CLOSE, "Deny", w, 64, OnApproveTap, this);
++        lv_obj_t* yes = muse::Button(approve_bar_, MATERIAL_SYMBOLS_CHECK, "Approve", w, 64, OnApproveTap, this);
++        lv_obj_set_style_bg_color(yes, lv_color_hex(0x3A2F66), 0);
++        lv_obj_add_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++    static void OnApproveTap(lv_event_t* e) {
++        auto* self = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++        bool approve = lv_obj_get_index(lv_event_get_current_target_obj(e)) == 1;
++        self->ShowApprove(false);
++        Application::GetInstance().SendTappedWord(approve ? "approve" : "deny");
++    }
++
++    void ShowApprove(bool on) {
++        if (approve_bar_ == nullptr) return;
++        approving_ = on;
++        lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
++        if (bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(bottom_bar_, on ? 110 : 36, 0);   // the question sits above the buttons
++    }
 +    bool speaking_ = false;
 +    bool up_ = false;
 +    muse::Panels panels_;
@@ -352,6 +413,7 @@ index 88b2d83..c14eb59 100644
 +            lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
 +        }
 +        StartBreath(false);
++        SetupApproveBar();
 +        panels_.Setup();
 +    }
 +
@@ -535,7 +597,7 @@ index 88b2d83..c14eb59 100644
      }
  };
  
-@@ -157,52 +531,29 @@ private:
+@@ -157,52 +578,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -600,7 +662,7 @@ index 88b2d83..c14eb59 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +709,12 @@ private:
+@@ -358,7 +756,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -614,7 +676,7 @@ index 88b2d83..c14eb59 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +742,11 @@ public:
+@@ -386,6 +789,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -626,7 +688,7 @@ index 88b2d83..c14eb59 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +774,7 @@ public:
+@@ -413,7 +821,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
