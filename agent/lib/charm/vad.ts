@@ -4,7 +4,9 @@
  * audio and the server decides when the turn is over. Opus's speech mode
  * (SILK) starts each 20 ms frame with a voice-activity flag the device's own
  * encoder set (RFC 6716, 4.2.3); reading it takes the first steps of the
- * range decoder (4.1), not a decoder for the audio.
+ * range decoder (4.1), not a decoder for the audio. A board that encodes in
+ * CELT (the Waveshare AMOLED 1.8 on xiaozhi 2.6) sends no flag, so those
+ * packets are decoded and measured instead (opusMeter).
  */
 
 /** RFC 6716, 4.1: the range decoder, just far enough to read the first symbols. */
@@ -57,23 +59,55 @@ export function voiceFlags(packet: Uint8Array): (0 | 1)[] | null {
   return Array.from({ length: frames }, () => decoder.bit(1));
 }
 
+/** A packet's loudness in dBFS. */
+export type Meter = (packet: Uint8Array) => number;
+
+/** Decodes the device's Opus to measure it; null where opusscript cannot load. */
+export async function opusMeter(): Promise<{ readonly level: Meter; close(): void } | null> {
+  try {
+    const { default: OpusScript } = await import("opusscript");
+    const decoder = new OpusScript(16_000, 1, OpusScript.Application.VOIP);
+    const level: Meter = (packet) => {
+      try {
+        const pcm = decoder.decode(Buffer.from(packet));
+        const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1);
+        let energy = 0;
+        for (const sample of samples) energy += sample * sample;
+        return samples.length === 0 ? -Infinity : 10 * Math.log10(energy / samples.length / 32_768 ** 2 + 1e-12);
+      } catch {
+        return -Infinity;
+      }
+    };
+    return { level, close: () => decoder.delete() };
+  } catch {
+    return null;
+  }
+}
+
+/** How far above the room's own noise a packet counts as speech. */
+const SPEECH_DB = 12;
+
 /** Ends listening after speech then `silenceMs` of quiet, or after `noSpeechMs` with no speech at all. */
 export class Endpointer {
   private voiced = 0;
   private quietMs = 0;
   private heardMs = 0;
+  /** The room's noise in dBFS, from the first packet: drops at once to anything quieter, and creeps up so speech barely moves it. */
+  private floor: number | null = null;
 
   constructor(
     private readonly packetMs = 60,
     private readonly silenceMs = 840,
     private readonly noSpeechMs = 8_000,
+    /** For packets without SILK's flag; without it they count as quiet. */
+    private readonly meter: Meter | null = null,
   ) {}
 
   /** Feeds one packet; "speech-ended", "no-speech", or null while it may go on. */
   push(packet: Uint8Array): "speech-ended" | "no-speech" | null {
     this.heardMs += this.packetMs;
     const flags = voiceFlags(packet);
-    const active = flags !== null && flags.some((flag) => flag === 1);
+    const active = flags !== null ? flags.some((flag) => flag === 1) : this.loud(packet);
     if (active) {
       this.voiced += 1;
       this.quietMs = 0;
@@ -84,5 +118,14 @@ export class Endpointer {
     if (this.voiced >= 3 && this.quietMs >= this.silenceMs) return "speech-ended";
     if (this.voiced < 3 && this.heardMs >= this.noSpeechMs) return "no-speech";
     return null;
+  }
+
+  private loud(packet: Uint8Array): boolean {
+    if (this.meter === null) return false;
+    const db = this.meter(packet);
+    if (!Number.isFinite(db)) return false;
+    const floor = this.floor ?? db;
+    this.floor = db < floor ? db : floor + (db - floor) * 0.01;
+    return db >= floor + SPEECH_DB;
   }
 }

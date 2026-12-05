@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { Endpointer, voiceFlags } from "../agent/lib/charm/vad";
+import { Endpointer, opusMeter, voiceFlags } from "../agent/lib/charm/vad";
 
 /**
  * End of speech from SILK's voice flags (plan C0.5). The fixture is 1.5 s of
@@ -44,5 +44,38 @@ describe("Endpointer", () => {
     // 8 s of 60 ms packets: the 134th.
     expect(results.indexOf("no-speech")).toBe(133);
     expect(results.includes("speech-ended")).toBe(false);
+  });
+});
+
+/**
+ * The Waveshare AMOLED 1.8 on xiaozhi 2.6 encodes in CELT, which has no voice
+ * flag. The fixture is what the board sent after "Hi, ESP": about 3.5 s of the
+ * room, "What is the capital of Japan?" from a nearby speaker, then the room.
+ */
+describe("Endpointer, for a board that sends CELT", () => {
+  const board = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "board-celt-16k-60ms.ogg")))).packets;
+
+  it("measures the packets and ends listening after the question", async () => {
+    expect(board.every((packet) => voiceFlags(packet) === null)).toBe(true);
+    const meter = await opusMeter();
+    const end = new Endpointer(60, 840, 8_000, meter!.level);
+    const results = board.map((packet) => end.push(packet));
+    meter!.close();
+    // The question runs from about packet 60 to 87; 840 ms of quiet is 14 packets.
+    const at = results.indexOf("speech-ended");
+    expect(at).toBeGreaterThan(95);
+    expect(at).toBeLessThan(110);
+    expect(results.includes("no-speech")).toBe(false);
+  });
+
+  it("without a meter, hears nothing (what the board got before)", () => {
+    const end = new Endpointer();
+    expect(board.map((packet) => end.push(packet)).indexOf("no-speech")).toBe(133);
+  });
+
+  it("does not take a steady noisy room for speech", () => {
+    const end = new Endpointer(60, 840, 8_000, () => -40);
+    const results = Array.from({ length: 140 }, () => end.push(new Uint8Array([0xbb, 1, 2])));
+    expect(results.indexOf("no-speech")).toBe(133);
   });
 });

@@ -2,7 +2,7 @@ import { emotion, encodeServerMessage, parseDeviceMessage, serverHello, type Ser
 import { oggFromPackets } from "./ogg";
 import { matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
-import { Endpointer } from "./vad";
+import { Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
@@ -25,6 +25,8 @@ export class CharmSession {
   private pending: CharmAsk | null = null;
   /** Set in the firmware's auto and realtime modes, where the server decides when the person is done. */
   private endpointer: Endpointer | null = null;
+  /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
+  private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
 
   constructor(
@@ -48,6 +50,7 @@ export class CharmSession {
     if (message.type === "hello") {
       this.send(serverHello());
       this.toIdle();
+      if (this.meter === null) void this.loadMeter();
     } else if (this.state === "hello") {
       return;
     } else if (message.type === "abort") {
@@ -56,7 +59,7 @@ export class CharmSession {
       this.abort();
       this.state = "listening";
       this.packets = [];
-      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer() : null;
+      this.endpointer = message.mode === "auto" || message.mode === "realtime" ? new Endpointer(60, 840, 8_000, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
       this.disarm();
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
@@ -77,10 +80,19 @@ export class CharmSession {
 
   /** The socket went away: stop everything. A turn already sent goes on in eve. */
   onClose(): void {
+    this.meter?.close();
+    this.meter = null;
     this.turn?.abort();
     this.turn = null;
     this.disarm();
     this.state = "closed";
+  }
+
+  private async loadMeter(): Promise<void> {
+    const meter = await opusMeter();
+    if (meter === null) return;
+    if (this.state === "closed" || this.meter !== null) meter.close();
+    else this.meter = meter;
   }
 
   private async answer(packets: readonly Uint8Array[]): Promise<void> {
