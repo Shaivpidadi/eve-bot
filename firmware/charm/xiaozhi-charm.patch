@@ -110,7 +110,7 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..048ad1d 100644
+index 88b2d83..c14eb59 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -21,10 +21,20 @@
@@ -187,7 +187,7 @@ index 88b2d83..048ad1d 100644
      }
  };
  
-@@ -125,6 +158,339 @@ public:
+@@ -125,6 +158,347 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -264,7 +264,7 @@ index 88b2d83..048ad1d 100644
 +        auto space = line.find(' ');
 +        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
 +        if (verb == "status") {
-+            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : Lang::Strings::STANDBY;
++            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
 +            SetStatus(status);
 +            return "ok";
 +        }
@@ -335,6 +335,14 @@ index 88b2d83..048ad1d 100644
 +            // Muse's captions are small (16 px): 20 px here, not the 30 px text font.
 +            lv_obj_set_style_text_font(chat_message_label_, &font_noto_sans_basic_20_4, 0);
 +            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
++        }
++        // The state row, as Muse's: small, and between the corner icons ("Waiting for you"
++        // ran into the Wi-Fi icon at 30 px and 75% wide).
++        for (lv_obj_t* label : {status_label_, notification_label_}) {
++            if (label == nullptr) continue;
++            lv_obj_set_style_text_font(label, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_size(label, LV_HOR_RES / 2, lv_font_get_line_height(&font_noto_sans_basic_20_4));   // one line, or dots
++            lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
 +        }
 +        // The character bobs past its box: nothing on the face scrolls, and
 +        // no scrollbar flashes as it moves.
@@ -527,7 +535,7 @@ index 88b2d83..048ad1d 100644
      }
  };
  
-@@ -157,52 +523,29 @@ private:
+@@ -157,52 +531,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -592,7 +600,7 @@ index 88b2d83..048ad1d 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +701,12 @@ private:
+@@ -358,7 +709,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -606,7 +614,7 @@ index 88b2d83..048ad1d 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +734,11 @@ public:
+@@ -386,6 +742,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -618,7 +626,7 @@ index 88b2d83..048ad1d 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +766,7 @@ public:
+@@ -413,7 +774,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
