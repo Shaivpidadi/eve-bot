@@ -1,4 +1,4 @@
-import { emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
+import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
 import { matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
@@ -49,6 +49,8 @@ export class CharmSession {
     if (message === null || this.state === "closed") return;
     if (message.type === "hello") {
       this.send(serverHello());
+      // Always dark: black is off on the AMOLED, so the screen's rounded edges disappear into the case.
+      if (message.mcp) this.send(darkTheme());
       this.toIdle();
       if (this.meter === null) void this.loadMeter();
     } else if (this.state === "hello") {

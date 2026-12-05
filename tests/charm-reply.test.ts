@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { followReply, HAND_OFF_LINE } from "../agent/lib/charm/reply";
+import { engineLabel, followReply, HAND_OFF_LINE } from "../agent/lib/charm/reply";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** Following a turn and saying it (plan C1.4, C3.2). */
@@ -81,5 +81,15 @@ describe("followReply", () => {
       },
     };
     await expect(run(failing).end).rejects.toThrow("hub down");
+  });
+});
+
+describe("engineLabel", () => {
+  it("shows a model id as a short name", () => {
+    expect(engineLabel("nvidia/nemotron-3.5-super-vl:free")).toBe("Nemotron");
+    expect(engineLabel("claude-haiku-4-5")).toBe("Claude");
+    expect(engineLabel("openai/gpt-4o-mini")).toBe("GPT");
+    expect(engineLabel("Claude")).toBe("Claude");
+    expect(engineLabel("4o")).toBe("4o");
   });
 });

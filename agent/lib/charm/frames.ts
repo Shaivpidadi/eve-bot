@@ -89,6 +89,11 @@ export const EMOTIONS = { neutral: "😶", happy: "🙂", thinking: "🤔", sad:
 export type Emotion = keyof typeof EMOTIONS;
 
 export const serverHello = (): ServerMessage => ({ type: "hello", transport: "websocket", audio_params: SERVER_AUDIO });
+/** Asks a board with MCP for its dark theme (`self.screen.set_theme`), which it keeps across restarts. */
+export const darkTheme = (): ServerMessage => ({
+  type: "mcp",
+  payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } },
+});
 export const emotion = (name: Emotion): ServerMessage => ({ type: "llm", emotion: name, text: EMOTIONS[name] });
 
 export function encodeServerMessage(message: ServerMessage, sessionId: string): string {

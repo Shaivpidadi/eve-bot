@@ -61,6 +61,15 @@ describe("CharmSession", () => {
     expect(silent.closed).toEqual(["no hello"]);
   });
 
+  it("turns a board with MCP to its dark theme at hello", () => {
+    const r = rig();
+    r.session.onText(JSON.stringify({ type: "hello", version: 1, features: { mcp: true } }));
+    expect(r.texts[1]).toMatchObject({ type: "mcp", payload: { method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } } });
+    const plain = rig();
+    plain.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    expect(plain.texts.some((t) => t.type === "mcp")).toBe(false);
+  });
+
   it("hears a press, shows the words, thinks, speaks the reply and goes idle", async () => {
     const r = rig();
     await talk(r);

@@ -12,6 +12,14 @@ export interface Reply {
   readonly ask: CharmAsk | null;
 }
 
+/** The engine as the screen shows it: "nemotron-3.5-super-vl:free" is "Nemotron", "Claude" stays. */
+export function engineLabel(name: string): string {
+  const model = name.split("/").pop()!.split(":")[0]!;
+  const word = /^[A-Za-z]+/.exec(model)?.[0];
+  if (word === undefined) return name;
+  return word.length <= 3 ? word.toUpperCase() : word[0]!.toUpperCase() + word.slice(1);
+}
+
 /**
  * Follows one turn and says it a sentence at a time as it streams (plan C1.4,
  * C3.2). The first subtitle names the engine. Following stops at the
@@ -43,7 +51,7 @@ export async function followReply(input: {
   try {
     for await (const event of input.events(follow.signal)) {
       if (follow.signal.aborted) break;
-      if (event.kind === "engine") engine = event.name;
+      if (event.kind === "engine") engine = engineLabel(event.name);
       else if (event.kind === "ask") ask = event.ask;
       else if (event.kind === "text") await sayAll(stream.push(event.delta));
       else break;
