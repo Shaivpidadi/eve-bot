@@ -1,6 +1,6 @@
 import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
-import { matchAnswer, planAsk } from "./asks";
+import { isBareAnswer, matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
 import { Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
@@ -154,7 +154,9 @@ export class CharmSession {
       this.send(emotion("thinking"));
       // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
       const asked = this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null;
-      if (asked === null && tap !== undefined) return await say(NOTHING_WAITING, NOTHING_WAITING);
+      // A bare "yes, approved" with nothing waiting (it was settled, or the hub did not say in time) is never sent as a new message:
+      // it would queue behind the room's turn and reach HQ long after, as if it were a request.
+      if (asked === null && (tap !== undefined || isBareAnswer(words))) return await say(NOTHING_WAITING, NOTHING_WAITING);
       let events = (signal: AbortSignal) => this.hub.turn(words, signal);
       if (asked !== null) {
         this.pending = asked;

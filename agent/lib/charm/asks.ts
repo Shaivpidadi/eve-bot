@@ -73,3 +73,11 @@ export function matchAnswer(words: string, ask: CharmAsk): { readonly optionId: 
   const byOrder = ask.options.filter((_, index) => ORDINALS[index]?.test(said));
   return byOrder.length === 1 ? { optionId: byOrder[0]!.id } : null;
 }
+
+const BARE = /^(?:(?:yes|yeah|yep|ok|okay|sure|approve[ds]?|go ahead|do it|allow|deny|denied|no|nope|reject(?:ed)?|please|it|is|i)\s*)+$/;
+
+/** Words that only answer an approval ("yes, approved", "no"): never a request of their own, whatever waits or does not. */
+export function isBareAnswer(words: string): boolean {
+  const said = words.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
+  return said !== "" && BARE.test(said);
+}

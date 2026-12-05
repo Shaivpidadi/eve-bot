@@ -83,6 +83,16 @@ describe("asks in a charm session", () => {
     expect(none.turns).toEqual([]);
   });
 
+  it("never sends a bare yes or no as a request when nothing waits, so it cannot reach HQ late", async () => {
+    const r = rig(QUESTION, ["Yes, approved.", "No.", "yes, turn the lights on"]);
+    await r.press();
+    await r.press();
+    expect(r.spoken).toEqual(["Nothing is waiting for your OK now.", "Nothing is waiting for your OK now."]);
+    expect(r.turns).toEqual([]);
+    await r.press();
+    expect(r.turns).toEqual(["yes, turn the lights on"]);
+  });
+
   it("reads a question's options, asks again when unclear, and answers by voice", async () => {
     const r = rig(QUESTION, ["what's on my calendar", "hmm", "the work one"]);
     await r.press();
