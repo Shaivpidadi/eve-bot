@@ -20,6 +20,13 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Answering | The character eases up and shrinks (300 ms); the reply under it (#D8D2FF); a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | The character eases back; the text clears |
 
+**Smoothness.** LVGL draws up to 60 fps (the panel's rate; its 40 MHz QSPI
+bus allows no more). A transparent PNG is too slow to blend every frame on
+this chip, so each one is flattened once onto the screen's background, at
+full size and at the answering size, and frames become plain copies (about
+10 ms). Motion is whole pixels, so the idle breath is a 16 px rise and fall
+over 2.8 s, and LVGL scales only during the 300 ms move.
+
 ## The character folder
 
 One PNG per emotion, named for it, with a **transparent background** so the

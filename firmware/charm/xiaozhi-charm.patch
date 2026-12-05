@@ -15,20 +15,29 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..e03e06e 100644
+index 88b2d83..114085d 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-@@ -21,6 +21,9 @@
+@@ -21,10 +21,18 @@
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
 +#include "assets/lang_config.h"
 +
 +#include <cstring>
++#include <map>
++#include <algorithm>
++#include <esp_heap_caps.h>
++#include "display/lvgl_display/lvgl_theme.h"
  
  #include <esp_lcd_touch_cst816s.h>
  #include <esp_lvgl_port.h>
-@@ -58,23 +61,37 @@ public:
+ #include <lvgl.h>
++#include "src/draw/lv_image_decoder_private.h"
+ 
+ #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
+ 
+@@ -58,21 +66,41 @@ public:
  
      void EnablePowerButtonShortPressIrq() {
          ClearIrqStatus();
@@ -65,16 +74,18 @@ index 88b2d83..e03e06e 100644
 -        WriteReg(0x48, 0xff);
 -        WriteReg(0x49, 0xff);
 -        WriteReg(0x4a, 0xff);
--    }
--};
 +        // The chip sometimes refuses these writes just after a reset; stale
 +        // IRQ bits are harmless, a reboot loop is not (WriteReg aborts).
 +        for (uint8_t reg : {0x48, 0x49, 0x4a}) {
 +            uint8_t clear[2] = {reg, 0xff};
++            for (int attempt = 0; attempt < 3 && i2c_master_transmit(i2c_device_, clear, 2, 100) != ESP_OK; attempt++) {
++                vTaskDelay(pdMS_TO_TICKS(10));
++            }
++        }
+     }
+ };
  
- #define LCD_OPCODE_WRITE_CMD (0x02ULL)
- #define LCD_OPCODE_READ_CMD (0x03ULL)
-@@ -125,6 +142,121 @@ public:
+@@ -125,6 +153,262 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -154,17 +165,156 @@ index 88b2d83..e03e06e 100644
 +            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 8 / 10);
 +            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
 +        }
++        StartBreath(false);
 +    }
 +
 +    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
-+    static void Ease(void* obj, int32_t t) {
-+        // t: 0 at full size in the middle, 256 up and small for a reply.
-+        lv_obj_align((lv_obj_t*)obj, LV_ALIGN_CENTER, 0, -LV_VER_RES * 18 / 100 * t / 256);
-+        lv_obj_set_style_transform_pivot_x((lv_obj_t*)obj, lv_pct(50), 0);
-+        lv_obj_set_style_transform_pivot_y((lv_obj_t*)obj, lv_pct(50), 0);
-+        lv_obj_set_style_transform_scale((lv_obj_t*)obj, 256 - 96 * t / 256, 0);
++
++    // The character's size: 256 is full; 160 while it answers. Scaling is
++    // costly on this chip, so it runs only for the 300 ms move: at either
++    // end the image is a copy made at that size, shown unscaled.
++    int32_t base_ = 256;
++    static constexpr int32_t kSmall = 160;
++    void ApplyScale() {
++        if (emoji_image_ == nullptr) return;
++        auto found = FlatFor(lv_image_get_src(emoji_image_));
++        if (found == nullptr) {
++            lv_image_set_scale(emoji_image_, base_);
++            return;
++        }
++        const lv_image_dsc_t* want = base_ == kSmall ? found->small : found->full;
++        if (lv_image_get_src(emoji_image_) != want) lv_image_set_src(emoji_image_, want);
++        lv_image_set_scale(emoji_image_, base_ == kSmall ? 256 : base_);
 +    }
 +
++    // Making room for a reply, t from 0 (full size, centred) to 256 (up and small).
++    static void Ease(void* self, int32_t t) {
++        auto* d = static_cast<CustomLcdDisplay*>(self);
++        lv_obj_set_y(d->emoji_box_, -LV_VER_RES * 18 / 100 * t / 256);
++        d->base_ = 256 - (256 - kSmall) * t / 256;
++        d->ApplyScale();
++    }
++
++    // Alive while it waits: a slow rise and fall; quicker while it speaks.
++    static void Bob(void* obj, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)obj, v, 0); }
++
++    void StartBreath(bool speaking) {
++        if (emoji_image_ == nullptr) return;
++        lv_anim_delete(emoji_image_, Bob);
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, emoji_image_);
++        lv_anim_set_exec_cb(&a, Bob);
++        lv_anim_set_values(&a, speaking ? -4 : -8, speaking ? 4 : 8);
++        lv_anim_set_duration(&a, speaking ? 260 : 1400);
++        lv_anim_set_reverse_duration(&a, speaking ? 260 : 1400);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_start(&a);
++    }
++
++    // The character as opaque RGB565 over the screen's background, made once
++    // per image at both sizes: a transparent PNG is blended pixel by pixel on
++    // every frame, too slow for 60 fps on this chip; flattened, it is a copy.
++    struct Flat { lv_image_dsc_t* full; lv_image_dsc_t* small; };
++    std::map<const void*, Flat> flat_;
++
++    Flat* FlatFor(const void* shown) {
++        for (auto& [src, flat] : flat_) {
++            if (shown == src || shown == flat.full || shown == flat.small) return &flat;
++        }
++        return nullptr;
++    }
++
++    // ARGB8888 `in` scaled by `scale`/256 (box filter) over `bg`, as RGB565 in PSRAM.
++    static lv_image_dsc_t* Flattened(const lv_draw_buf_t* in, int scale, lv_color_t bg) {
++        int iw = in->header.w, ih = in->header.h;
++        int w = iw * scale / 256, h = ih * scale / 256;
++        auto* px = static_cast<uint16_t*>(heap_caps_malloc(w * h * 2, MALLOC_CAP_SPIRAM));
++        if (px == nullptr) return nullptr;
++        for (int y = 0; y < h; y++) {
++            int y0 = y * ih / h, y1 = std::max(y0 + 1, (y + 1) * ih / h);
++            for (int x = 0; x < w; x++) {
++                int x0 = x * iw / w, x1 = std::max(x0 + 1, (x + 1) * iw / w);
++                uint32_t r = 0, g = 0, b = 0, n = 0;
++                for (int sy = y0; sy < y1; sy++) {
++                    auto* p = reinterpret_cast<const uint8_t*>(in->data + sy * in->header.stride) + x0 * 4;
++                    for (int sx = x0; sx < x1; sx++, p += 4, n++) {   // B, G, R, A
++                        uint32_t a = p[3], na = 255 - a;
++                        r += (p[2] * a + bg.red * na) / 255;
++                        g += (p[1] * a + bg.green * na) / 255;
++                        b += (p[0] * a + bg.blue * na) / 255;
++                    }
++                }
++                r /= n; g /= n; b /= n;
++                px[y * w + x] = (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
++            }
++        }
++        auto* out = new lv_image_dsc_t{};
++        out->header.magic = LV_IMAGE_HEADER_MAGIC;
++        out->header.cf = LV_COLOR_FORMAT_RGB565;
++        out->header.w = w;
++        out->header.h = h;
++        out->header.stride = w * 2;
++        out->data_size = w * h * 2;
++        out->data = reinterpret_cast<const uint8_t*>(px);
++        return out;
++    }
++
++    static void Free(lv_image_dsc_t* image) {
++        if (image == nullptr) return;
++        heap_caps_free(const_cast<uint8_t*>(image->data));
++        delete image;
++    }
++
++    void Flatten() {
++        if (emoji_image_ == nullptr || lv_image_src_get_type(lv_image_get_src(emoji_image_)) != LV_IMAGE_SRC_VARIABLE) return;
++        const void* shown = lv_image_get_src(emoji_image_);
++        if (FlatFor(shown) == nullptr) {
++            auto* src = static_cast<const lv_image_dsc_t*>(shown);
++            if (src->data_size < 8 || memcmp(src->data, "\x89PNG", 4) != 0) return;   // a GIF animates itself
++            lv_image_decoder_dsc_t decoded;
++            if (lv_image_decoder_open(&decoded, src, nullptr) != LV_RESULT_OK) return;
++            Flat flat{nullptr, nullptr};
++            if (decoded.decoded != nullptr && decoded.decoded->header.cf == LV_COLOR_FORMAT_ARGB8888) {
++                lv_color_t bg = static_cast<LvglTheme*>(current_theme_)->background_color();
++                flat.full = Flattened(decoded.decoded, 256, bg);
++                flat.small = Flattened(decoded.decoded, kSmall, bg);
++            }
++            lv_image_decoder_close(&decoded);
++            if (flat.full == nullptr || flat.small == nullptr) {
++                Free(flat.full);
++                Free(flat.small);
++                return;
++            }
++            flat_.emplace(shown, flat);
++        }
++        ApplyScale();
++    }
++
++public:
++    virtual bool SetEmotion(const char* emotion) override {
++        bool shown = SpiLcdDisplay::SetEmotion(emotion);
++        DisplayLockGuard lock(this);
++        Flatten();
++        return shown;
++    }
++
++    virtual void SetTheme(Theme* theme) override {
++        SpiLcdDisplay::SetTheme(theme);
++        DisplayLockGuard lock(this);
++        // Flattened over the old background: put the PNG back, then make them again.
++        const void* shown = emoji_image_ != nullptr ? lv_image_get_src(emoji_image_) : nullptr;
++        for (auto& [src, flat] : flat_) {
++            if (shown == flat.full || shown == flat.small) lv_image_set_src(emoji_image_, src);
++            Free(flat.full);
++            Free(flat.small);
++        }
++        flat_.clear();
++        Flatten();
++    }
++
++private:
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
 +    void Phase(bool ring, uint32_t dot, bool up) {
 +        lv_obj_set_flag(ring_, LV_OBJ_FLAG_HIDDEN, !ring);
@@ -184,14 +334,16 @@ index 88b2d83..e03e06e 100644
 +        }
 +        if (up != up_ && emoji_box_ != nullptr) {
 +            up_ = up;
++            lv_anim_delete(this, Ease);
 +            lv_anim_t a;
 +            lv_anim_init(&a);
-+            lv_anim_set_var(&a, emoji_box_);
++            lv_anim_set_var(&a, this);
 +            lv_anim_set_exec_cb(&a, Ease);
 +            lv_anim_set_values(&a, up ? 0 : 256, up ? 256 : 0);
 +            lv_anim_set_duration(&a, 300);
 +            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 +            lv_anim_start(&a);
++            StartBreath(up);
 +        }
      }
  };
