@@ -15,12 +15,17 @@ export interface Allowlist {
   readonly commands: readonly (readonly string[])[];
   /** Absolute folders a Bot may write under. */
   readonly writeFolders: readonly string[];
+  /** Commands (argv prefixes, also allowed) that only look, and so run without asking anyone: `["git", "status"]`. */
+  readonly reads?: readonly (readonly string[])[];
+  /** Absolute folders a command may run in besides `writeFolders`, for reads only. */
+  readonly readFolders?: readonly string[];
 }
 
 export type MacRequest =
   | { readonly kind: "app"; readonly name: string }
   | { readonly kind: "url"; readonly url: string }
-  | { readonly kind: "command"; readonly argv: readonly string[] }
+  /** `cwd` is the folder it runs in, symlinks resolved by the companion. */
+  | { readonly kind: "command"; readonly argv: readonly string[]; readonly cwd?: string }
   /** `realPath` is the path with symlinks resolved, which the companion supplies (fs.realpath) before asking. */
   | { readonly kind: "write"; readonly path: string; readonly realPath?: string };
 
@@ -38,6 +43,26 @@ function within(path: string, folders: readonly string[]): boolean {
     const root = fold(posix.normalize(folder)).replace(/\/+$/, "");
     return root !== "" && (clean === root || clean.startsWith(`${root}/`));
   });
+}
+
+/** Options that make an allowed command run code or write files: refused in any command. */
+const RISKY = ["-c", "--config", "--config-env", "--exec", "--exec-path", "--upload-pack", "--receive-pack", "--output", "-o", "--ext-diff", "--git-dir", "--work-tree"];
+
+/** Whether a command only looks (listed in `reads`), so it runs without approval. */
+export function isRead(list: Allowlist, argv: readonly string[]): boolean {
+  return (list.reads ?? []).some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
+}
+
+/** An allowlist read from JSON, or null when it is not one (a companion's hello, its file). */
+export function parseAllowlist(raw: unknown): Allowlist | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
+  const argvs = (v: unknown) => (v === undefined ? [] : Array.isArray(v) && v.every((x) => strings(x) !== null) ? (v as string[][]) : null);
+  const apps = strings(value.apps ?? []), hosts = strings(value.hosts ?? []), writeFolders = strings(value.writeFolders ?? []), readFolders = strings(value.readFolders ?? []);
+  const commands = argvs(value.commands), reads = argvs(value.reads);
+  if (apps === null || hosts === null || writeFolders === null || readFolders === null || commands === null || reads === null) return null;
+  return { apps, hosts, commands, writeFolders, reads, readFolders };
 }
 
 export function allowed(list: Allowlist, request: MacRequest): Verdict {
@@ -62,8 +87,16 @@ export function allowed(list: Allowlist, request: MacRequest): Verdict {
     case "command": {
       const argv = request.argv;
       if (argv.length === 0 || argv.some((part) => part.includes("\0"))) return no("That is not a command.");
-      const ok = list.commands.some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
-      return ok ? OK : no(`"${argv.slice(0, 3).join(" ")}" is not on this Mac's allowlist of commands.`);
+      const listed = (prefixes: readonly (readonly string[])[]) => prefixes.some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
+      const read = listed(list.reads ?? []);
+      if (!read && !listed(list.commands)) return no(`"${argv.slice(0, 3).join(" ")}" is not on this Mac's allowlist of commands.`);
+      // An allowed command can still run code or write anywhere through an option (git's -c, --output, --upload-pack).
+      const risky = argv.slice(1).find((part) => RISKY.some((option) => part === option || part.startsWith(`${option}=`)));
+      if (risky !== undefined) return no(`The option ${risky.split("=")[0]} is never allowed on this Mac: it can run code or write files.`);
+      if (request.cwd !== undefined && !within(request.cwd, [...list.writeFolders, ...(read ? (list.readFolders ?? []) : [])])) {
+        return no(`Running that in ${request.cwd} is outside the folders this Mac allows.`);
+      }
+      return OK;
     }
     case "write":
       if (!within(request.path, list.writeFolders)) return no(`Writing ${request.path} is outside the folders this Mac allows.`);
