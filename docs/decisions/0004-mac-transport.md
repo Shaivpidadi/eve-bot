@@ -1,6 +1,8 @@
 # 0004 — Mac hands: a call queue the companion polls, not an MCP connector
 
-- Status: proposed (Dec 2026, plan M1.0). Becomes accepted once spikes M0.1–M0.3 report.
+- Status: accepted for a hub on the same machine or network (Dec 5, 2026),
+  after M0.1 and M0.2 reported and an end-to-end run on a real Mac; M0.3's
+  cost on Vercel Hobby is still to be measured before it is used there.
 - Scope: how eve-bot reaches a paired Mac (plan track M). The shared team
   computer is unchanged.
 
@@ -45,6 +47,24 @@ both homes.
   Virtualization.framework) signed in as the Bot user, or a dedicated Mac.
 - **M0.1 tools**: which agent-desktop MCP tools are reads and which are
   changes, and whether its MCP mode covers what the companion needs.
+
+## What the spikes found (Dec 5, 2026)
+
+- **M0.1**: agent-desktop 1.4.0's `mcp` mode serves every CLI command as a
+  tool (`desktop_snapshot`, `desktop_click`, …) with **no annotations**: none
+  is marked read-only. So the companion decides, not the server: `look`
+  (a snapshot) is a read; launching, quitting, clicking, typing and
+  pressing keys are changes. The companion runs the CLI per call, in its
+  own `--session`, so a ref can only come from a look it took; an MCP
+  connection can replace that without changing the Bots' tools.
+- **M0.2**: not run. The companion runs as the owner's own user, which is
+  what "do it on my Mac" needs (their repositories, their apps). The
+  boundary is the allowlist file owned by root, plus an approval for every
+  change. A separate user, or a VM, stays the stronger option for a Mac
+  that is not the owner's own.
+- **M0.3**, locally: a call is picked up within one poll (2 to 5 s idle,
+  0.3 s while busy); in the end-to-end run an approved `git commit` ran
+  2 s after the approval. One small index document per Mac, never a list.
 
 ## Consequences
 

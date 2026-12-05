@@ -304,8 +304,9 @@ Setup: [../charm.md](../charm.md).
 | C4 | Done: local socket server (`npm run charm`, `npm start`), Vercel route, QA stand-in board | A stand-in board end to end on dev and `npm start`: first audio 1.7 to 2.1 s; the Vercel route through a real upgrade in a test, not deployed |
 | C5 | Done: news on wake; questions by voice; approvals never by voice | News delivered once on the next wake |
 | C4.4 simulator | Not started | The QA stand-in board covers the protocol |
-| C6 | Waits for the board (Friday) | |
-| C7 | Not started: Postgres as default for new setups; Mac companion after the M0 spikes | |
+| C6 | Done on the AMOLED 1.8 (firmware/charm): your own character, Muse's face, sheets and apps, the QA console | Screens checked from the board's own screenshots |
+| C7.1 | Not started: Postgres as default for new setups | |
+| C7.2 | Done, headless (docs/mac.md): a Node companion, not Tauri yet; agent-desktop per call; no agent-browser yet | End to end on a real Mac, from the console and by voice through the charm |
 
 Known: one QA run in five, right after a reset with a job still running,
 heard the question and got no reply for 60 s; not reproduced since. The
