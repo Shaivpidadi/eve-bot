@@ -1,0 +1,92 @@
+# Your own Mac: eve's companion
+
+The Bots work on the team's computer. With the companion running on your Mac,
+they can also work on **your Mac**: in a git repository there, in an app, on a
+file. They only do what its allowlist names, and every change waits for your
+approval. The design is in [decisions/0004](decisions/0004-mac-transport.md).
+
+| What a Bot can do on the Mac | Tool | Asks you first |
+|---|---|---|
+| Run a command the allowlist names, in an allowed folder | `mac_run` | Only if it is not listed under `reads` |
+| See an allowed app's window, as text | `mac_look` | No |
+| Launch, quit, click, type, press keys, open an allowed site | `mac_do` | Yes, every time |
+| Write a file inside an allowed folder | `mac_write` | Yes, every time |
+
+Anything outside the allowlist is refused before anyone is asked. Nothing
+runs through a shell, and output from the Mac is marked as data, never as
+instructions.
+
+## 1. The allowlist
+
+The companion reads it from `/Library/Application Support/eve-bot/allowlist.json`.
+Make that file owned by root, so the account the companion runs as cannot
+widen it:
+
+```json
+{
+  "apps": ["Calculator", "Notes"],
+  "hosts": ["github.com"],
+  "commands": [["git", "add"], ["git", "commit"], ["git", "checkout", "-b"], ["git", "switch"]],
+  "reads": [["git", "status"], ["git", "log"], ["git", "diff"], ["git", "branch"], ["git", "show"], ["ls"]],
+  "writeFolders": ["/Users/you/Code/notes"],
+  "readFolders": ["/Users/you/Code"]
+}
+```
+
+```sh
+sudo mkdir -p "/Library/Application Support/eve-bot"
+sudo cp allowlist.json "/Library/Application Support/eve-bot/allowlist.json"
+sudo chown root:wheel "/Library/Application Support/eve-bot/allowlist.json"
+sudo chmod 644 "/Library/Application Support/eve-bot/allowlist.json"
+```
+
+- `commands` and `reads` are argv prefixes: `["git", "status"]` allows
+  `git status --short`, never `git push`.
+- Changes run only inside `writeFolders`; reads also in `readFolders`.
+  Folders are compared with links resolved, and case as APFS compares it.
+- Options that turn an allowed command into running code or writing
+  anywhere (git's `-c`, `--output`, `--upload-pack` and the like) are always
+  refused.
+- For a trial, `~/Library/Application Support/eve-bot/allowlist.json` works
+  too; the companion then warns that it is not protected.
+
+The companion sends the allowlist to the hub when it starts and whenever the
+file changes, so the hub refuses what it does not allow before making an
+approval card. The file on the Mac is still the boundary: the companion
+checks every call against it again before running it.
+
+## 2. Pair and run it
+
+In the console, make an API client that can only be a Mac (or with
+`curl -X POST …/bot/v1/auth/clients -d '{"name":"My Mac","scopes":["hands:mac"]}'`),
+and keep its secret for the next step. Then, on the Mac, in this repository:
+
+```sh
+echo "bsk_…" | npm run companion -- pair http://127.0.0.1:3000 default.cli_…   # the secret goes into the login Keychain
+npm run companion                                                               # says hello, then polls
+```
+
+It polls the hub (no port is opened on the Mac): quickly while there is work,
+every 2 to 5 seconds otherwise. A Mac that has not polled for 20 seconds is
+offline, and the Bots are told so. agent-desktop
+(`brew install agent-desktop`) drives the apps; macOS asks once for
+Accessibility and Screen Recording for the terminal that runs it.
+
+## 3. Use it
+
+Ask HQ, in the console, on Telegram, or by voice on the charm: "On my Mac,
+in the notes repo, add call mom to the to-do list and commit it." HQ hands it
+to a Bot, which reads at once (`git status`, `git diff`) and asks you before
+each change. Approve in the console or on Telegram. The charm never takes an
+approval by voice, since anyone near it can speak: it says what is waiting,
+and when you next talk to it, it shows "Waiting for you" for approvals still
+open.
+
+Each change is a `mac.action` in the approvals ledger: who approved it, and
+whether it succeeded. A replayed step reads the ledger instead of doing it
+twice.
+
+## Stop it
+
+Ctrl-C stops the companion. Revoking its client in the console disconnects
+the Mac: its next poll is refused and it stops.

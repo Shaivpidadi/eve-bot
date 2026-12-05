@@ -148,6 +148,19 @@ The Bots' shell runs as a separate unprivileged user behind a network fence,
 so it cannot reach the browser, the team's sign-ins, or the gateway key. See
 [The Bots' shell](configuration.md#the-bots-shell).
 
+## Your Mac
+
+A paired Mac ([mac.md](mac.md)) does only what its allowlist file names:
+commands as argv prefixes (never a shell, never options that run code or
+write files), in named folders, with links resolved; apps and sites by
+name. The file is owned by root, so the companion's account cannot widen it,
+and the companion checks every call against it; the hub's copy only spares
+people approval cards for what would be refused. Reads run at once; every
+change waits for a person's approval and is a `mac.action` in the ledger.
+The charm never approves by voice. The companion's client holds only
+`hands:mac`, its secret is in the Mac's Keychain, and revoking it
+disconnects the Mac at its next poll.
+
 ## API tokens
 
 An API token (`docs/http.md`) reaches one workspace, only the routes its
