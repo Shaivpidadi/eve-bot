@@ -35,6 +35,13 @@ const cap = (text: string, max: number) => (text.length > max ? `${text.slice(0,
 /** agent-desktop, in its own session so a ref can only come from a look this companion took. */
 const desktop = (machine: Machine, args: readonly string[]) => machine.exec("agent-desktop", ["--session", "eve-companion", ...args], { timeoutMs: 45_000 });
 
+/**
+ * agent-browser, in its own session and Chrome profile on this Mac (sign-ins made there stay), so the
+ * Bots' browsing never touches the person's own tabs.
+ */
+const PROFILE = `${process.env.HOME ?? ""}/Library/Application Support/eve-bot/chrome`;
+const browser = (machine: Machine, args: readonly string[]) => machine.exec("agent-browser", ["--session", "eve-companion", "--profile", PROFILE, ...args], { timeoutMs: 60_000 });
+
 export class Refused extends Error {}
 
 function check(list: Allowlist, request: Parameters<typeof allowed>[1]) {
@@ -75,6 +82,26 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       if (out === null) throw new Refused(`"${action}" is not something the companion does.`);
       if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
       return { done: action, detail: cap(out.stdout, 4_000) };
+    }
+    case "browse": {
+      const action = text("action");
+      if (action === "open") check(list, { kind: "url", url: text("url") });
+      const step: Record<string, string[]> = {
+        open: ["open", text("url")],
+        look: ["snapshot", "-i"],
+        read: ["get", "text", "body"],
+        click: ["click", text("ref")],
+        fill: ["fill", text("ref"), text("text")],
+        press: ["press", text("text")],
+      };
+      if (step[action] === undefined) throw new Refused(`"${action}" is not something the companion's browser does.`);
+      const out = await browser(machine, step[action]!);
+      if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
+      // Wherever it ended up, nothing comes back from a site the Mac does not allow.
+      const at = (await browser(machine, ["get", "url"])).stdout.trim();
+      check(list, { kind: "url", url: at });
+      const page = action === "open" ? (await browser(machine, ["snapshot", "-i"])).stdout : out.stdout;
+      return { url: at, page: cap(page, 30_000) };
     }
     case "write": {
       const path = text("path");

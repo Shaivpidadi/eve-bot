@@ -10,8 +10,8 @@ export function describeMac(mac: MacComputer): string {
   const list = (items: readonly (readonly string[])[]) => items.map((argv) => argv.join(" ")).join("; ") || "none";
   const folders = [...mac.allowlist.writeFolders, ...(mac.allowlist.readFolders ?? [])];
   return [
-    `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_run, mac_look, mac_do and mac_write. Only what its allowlist names; a change waits for a person's approval.`,
-    `  commands that only look: ${list(mac.allowlist.reads ?? [])}; that change: ${list(mac.allowlist.commands)}; folders: ${folders.join(", ") || "none"}; apps: ${mac.allowlist.apps.join(", ") || "none"}`,
+    `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Only what its allowlist names; a change waits for a person's approval.`,
+    `  commands that only look: ${list(mac.allowlist.reads ?? [])}; that change: ${list(mac.allowlist.commands)}; folders: ${folders.join(", ") || "none"}; apps: ${mac.allowlist.apps.join(", ") || "none"}; sites: ${mac.allowlist.hosts.join(", ") || "none"}`,
   ].join("\n");
 }
 

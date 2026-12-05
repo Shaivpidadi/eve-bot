@@ -11,6 +11,8 @@ approval. The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | See an allowed app's window, as text | `mac_look` | No |
 | Launch, quit, click, type, press keys, open an allowed site | `mac_do` | Yes, every time |
 | Write a file inside an allowed folder | `mac_write` | Yes, every time |
+| Open a page on an allowed site, see it, read it (agent-browser, in its own Chrome profile on the Mac) | `mac_browse` | No |
+| Click, fill or press keys on that page | `mac_browse` | Yes, every time |
 
 Anything outside the allowlist is refused before anyone is asked. Nothing
 runs through a shell, and output from the Mac is marked as data, never as
@@ -82,7 +84,10 @@ can live elsewhere, such as `~/Code`.
 It polls the hub (no port is opened on the Mac): quickly while there is work,
 every 2 to 5 seconds otherwise. A Mac that has not polled for 20 seconds is
 offline, and the Bots are told so. agent-desktop
-(`brew install agent-desktop`) drives the apps; macOS asks once for
+(`brew install agent-desktop`) drives the apps and agent-browser
+(`brew install agent-browser`) the web, in a Chrome profile of its own in
+`~/Library/Application Support/eve-bot/chrome` (sign in there once and it
+stays); a page on a site the allowlist does not name is never returned; macOS asks once for
 Accessibility and Screen Recording for the terminal that runs it.
 
 ## 3. Use it

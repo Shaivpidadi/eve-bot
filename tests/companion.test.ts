@@ -50,6 +50,22 @@ describe("the companion", () => {
     expect(ran.map((call) => [call.file, ...call.args].join(" "))).toEqual(["agent-desktop --session eve-companion snapshot --app Notes -i --compact", "agent-desktop --session eve-companion type @s1:e4 Milk"]);
   });
 
+  it("browses allowed sites in its own Chrome profile, and returns nothing from a page it was led off to", async () => {
+    let at = "https://example.com/";
+    const ran: string[] = [];
+    const machine: Machine = {
+      exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: args.includes("url") ? at : "page", stderr: "" }),
+      realpath: async (path) => path,
+      writeFile: async () => undefined,
+    };
+    expect(await runCall(list, "browse", { action: "open", url: "https://example.com/" }, machine)).toEqual({ url: "https://example.com/", page: "page" });
+    expect(ran[0]).toMatch(/^agent-browser --session eve-companion --profile .*eve-bot\/chrome open https:\/\/example.com\/$/);
+    await expect(runCall(list, "browse", { action: "open", url: "https://evil.com/" }, machine)).rejects.toBeInstanceOf(Refused);
+    at = "https://evil.com/login";
+    await expect(runCall(list, "browse", { action: "click", ref: "@e3" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "browse", { action: "eval", text: "x" }, machine)).rejects.toBeInstanceOf(Refused);
+  });
+
   it("writes a file inside an allowed folder", async () => {
     const { machine, wrote } = fake();
     expect(await runCall(list, "write", { path: "/Users/me/Code/notes.md", content: "hi" }, machine)).toEqual({ written: "/Users/me/Code/notes.md", bytes: 2 });
