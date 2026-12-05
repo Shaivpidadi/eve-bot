@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+
+import { Refused, runCall, type Machine } from "../companion/executors";
+
+/** The companion's executors (plan M2.2, M2.5): its own allowlist decides, with links resolved and no shell. */
+const list = {
+  apps: ["Notes"],
+  hosts: ["example.com"],
+  commands: [["git", "commit"]],
+  reads: [["git", "status"]],
+  writeFolders: ["/Users/me/Code"],
+  readFolders: [],
+};
+
+function fake(links: Record<string, string> = {}) {
+  const ran: { file: string; args: readonly string[]; cwd?: string }[] = [];
+  const wrote: string[] = [];
+  const machine: Machine = {
+    exec: async (file, args, options) => (ran.push({ file, args, cwd: options.cwd }), { code: 0, stdout: "ok", stderr: "" }),
+    realpath: async (path) => links[path] ?? path,
+    writeFile: async (path) => void wrote.push(path),
+  };
+  return { machine, ran, wrote };
+}
+
+describe("the companion", () => {
+  it("runs an allowed command in an allowed folder, argv as given and no shell", async () => {
+    const { machine, ran } = fake();
+    expect(await runCall(list, "run", { argv: ["git", "status", "--short"], cwd: "/Users/me/Code/app" }, machine)).toMatchObject({ exitCode: 0, stdout: "ok" });
+    expect(ran).toEqual([{ file: "git", args: ["status", "--short"], cwd: "/Users/me/Code/app" }]);
+  });
+
+  it("refuses what its own file does not allow, whatever the hub let through, and runs nothing", async () => {
+    const { machine, ran, wrote } = fake({ "/Users/me/Code/link": "/Users/me/.ssh" });
+    await expect(runCall(list, "run", { argv: ["git", "push"], cwd: "/Users/me/Code" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "run", { argv: ["git", "commit", "-m", "x"], cwd: "/Users/me/Code/link" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "run", { argv: ["sh", "-c", "git status"], cwd: "/Users/me/Code" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "write", { path: "/Users/me/Code/link/authorized_keys", content: "x" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "do", { app: "Terminal", action: "launch" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "do", { app: "Notes", action: "open_url", url: "https://evil.com" }, machine)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "erase", {}, machine)).rejects.toBeInstanceOf(Refused);
+    expect(ran).toEqual([]);
+    expect(wrote).toEqual([]);
+  });
+
+  it("drives an allowed app through agent-desktop, in its own session of refs", async () => {
+    const { machine, ran } = fake();
+    await runCall(list, "look", { app: "Notes" }, machine);
+    await runCall(list, "do", { app: "Notes", action: "type", ref: "@s1:e4", text: "Milk" }, machine);
+    expect(ran.map((call) => [call.file, ...call.args].join(" "))).toEqual(["agent-desktop --session eve-companion snapshot --app Notes -i --compact", "agent-desktop --session eve-companion type @s1:e4 Milk"]);
+  });
+
+  it("writes a file inside an allowed folder", async () => {
+    const { machine, wrote } = fake();
+    expect(await runCall(list, "write", { path: "/Users/me/Code/notes.md", content: "hi" }, machine)).toEqual({ written: "/Users/me/Code/notes.md", bytes: 2 });
+    expect(wrote).toEqual(["/Users/me/Code/notes.md"]);
+  });
+});
