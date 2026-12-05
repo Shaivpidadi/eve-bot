@@ -8,6 +8,17 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
   Wi-Fi and battery icons in them. The status bar comes down 22 px and in 12%.
 - **Your character:** no character ships with this repository. Put yours in
   `character/` (ignored by git), or pass any folder to `build.sh`.
+- **A face like Muse's:** the screen follows Meta's Muse Charm
+  ([muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk),
+  `muse_ui.c`, `muse_mic_ring.h`, `muse_turn_dot.h`):
+
+| Moment | Screen |
+|---|---|
+| Idle | The character, full size, centred; "Ready" at the top |
+| Listening | A red ring (#E53935) along the screen's edge; no text |
+| Your words heard | Ring off; your words at the bottom; a purple dot (#E07BFF) breathing every 1.6 s at the top |
+| Answering | The character eases up and shrinks (300 ms); the reply under it (#D8D2FF); a green dot (#6FF0BF) breathing every 0.96 s |
+| Done | The character eases back; the text clears |
 
 ## The character folder
 

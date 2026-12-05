@@ -1,8 +1,32 @@
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
+index 735d527..1ff7d48 100644
+--- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
+@@ -6,7 +6,8 @@
+         {
+             "name": "esp32-s3-touch-amoled-1.8-v2",
+             "sdkconfig_append": [
+-                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
++                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
++                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y"
+             ]
+         }
+     ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..e672b32 100644
+index 88b2d83..45f9b54 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-@@ -125,6 +125,13 @@ public:
+@@ -21,6 +21,9 @@
+ #include <driver/spi_master.h>
+ #include "esp_io_expander_tca9554.h"
+ #include "settings.h"
++#include "assets/lang_config.h"
++
++#include <cstring>
+ 
+ #include <esp_lcd_touch_cst816s.h>
+ #include <esp_lvgl_port.h>
+@@ -125,6 +128,121 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -13,6 +37,114 @@ index 88b2d83..e672b32 100644
 +            lv_obj_set_style_pad_right(top_bar_, LV_HOR_RES * 0.12, 0);
 +        }
 +        lv_obj_set_style_pad_top(status_bar_, 22, 0);
++        SetupMuseFace();
++    }
++
++    // The face follows Muse's (Meta's muse-gadget-sdk): a red ring at the
++    // screen's edge while the mic is open, no "Listening" text; a breathing
++    // dot at the top while thinking (purple) and answering (green); while it
++    // answers, the character eases up and shrinks and the reply shows under it.
++    virtual void SetStatus(const char* status) override {
++        bool idle = strcmp(status, Lang::Strings::STANDBY) == 0;
++        bool listening = strcmp(status, Lang::Strings::LISTENING) == 0;
++        bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
++        SpiLcdDisplay::SetStatus(idle ? "Ready" : (listening || speaking) ? "" : status);
++        DisplayLockGuard lock(this);
++        if (ring_ == nullptr) return;
++        if (listening) {
++            Phase(true, 0, false);
++            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
++        } else if (speaking) {
++            Phase(false, 0x6FF0BF, true);
++        } else {
++            Phase(false, 0, false);
++        }
++    }
++
++    virtual void SetChatMessage(const char* role, const char* content) override {
++        SpiLcdDisplay::SetChatMessage(role, content);
++        DisplayLockGuard lock(this);
++        // The words heard: the mic is done, and the answer is being thought of.
++        if (ring_ != nullptr && strcmp(role, "user") == 0 && content != nullptr && content[0] != '\0') {
++            Phase(false, 0xE07BFF, false);
++        }
++    }
++
++private:
++    lv_obj_t* ring_ = nullptr;
++    lv_obj_t* dot_ = nullptr;
++    bool up_ = false;
++
++    void SetupMuseFace() {
++        DisplayLockGuard lock(this);
++        int edge = LV_HOR_RES * 22 / 1000;   // 2.2% of the short side, as Muse's ring
++        ring_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(ring_);
++        lv_obj_set_size(ring_, LV_HOR_RES, LV_VER_RES);
++        lv_obj_set_style_radius(ring_, 44, 0);   // the panel's rounded corners
++        lv_obj_set_style_border_width(ring_, edge, 0);
++        lv_obj_set_style_border_color(ring_, lv_color_hex(0xE53935), 0);
++        lv_obj_set_style_border_opa(ring_, LV_OPA_COVER, 0);
++        lv_obj_remove_flag(ring_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_add_flag(ring_, LV_OBJ_FLAG_HIDDEN);
++
++        dot_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(dot_);
++        lv_obj_set_size(dot_, 14, 14);
++        lv_obj_set_style_radius(dot_, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(dot_, LV_OPA_COVER, 0);
++        lv_obj_align(dot_, LV_ALIGN_TOP_MID, 0, 30);
++        lv_obj_add_flag(dot_, LV_OBJ_FLAG_HIDDEN);
++
++        // The reply reads on black, in Muse's caption colour, clear of the corners.
++        if (bottom_bar_ != nullptr) {
++            lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_TRANSP, 0);
++            lv_obj_set_style_pad_bottom(bottom_bar_, 36, 0);
++            lv_obj_set_style_pad_hor(bottom_bar_, LV_HOR_RES / 10, 0);
++        }
++        if (chat_message_label_ != nullptr) {
++            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 8 / 10);
++            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
++        }
++    }
++
++    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
++    static void Ease(void* obj, int32_t t) {
++        // t: 0 at full size in the middle, 256 up and small for a reply.
++        lv_obj_align((lv_obj_t*)obj, LV_ALIGN_CENTER, 0, -LV_VER_RES * 18 / 100 * t / 256);
++        lv_obj_set_style_transform_pivot_x((lv_obj_t*)obj, lv_pct(50), 0);
++        lv_obj_set_style_transform_pivot_y((lv_obj_t*)obj, lv_pct(50), 0);
++        lv_obj_set_style_transform_scale((lv_obj_t*)obj, 256 - 96 * t / 256, 0);
++    }
++
++    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
++    void Phase(bool ring, uint32_t dot, bool up) {
++        lv_obj_set_flag(ring_, LV_OBJ_FLAG_HIDDEN, !ring);
++        lv_anim_delete(dot_, Breathe);
++        lv_obj_set_flag(dot_, LV_OBJ_FLAG_HIDDEN, dot == 0);
++        if (dot != 0) {
++            lv_obj_set_style_bg_color(dot_, lv_color_hex(dot), 0);
++            lv_anim_t a;
++            lv_anim_init(&a);
++            lv_anim_set_var(&a, dot_);
++            lv_anim_set_exec_cb(&a, Breathe);
++            lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
++            lv_anim_set_duration(&a, dot == 0xE07BFF ? 800 : 480);   // a breath every 1.6 s, or 0.96 s
++            lv_anim_set_reverse_duration(&a, dot == 0xE07BFF ? 800 : 480);
++            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++            lv_anim_start(&a);
++        }
++        if (up != up_ && emoji_box_ != nullptr) {
++            up_ = up;
++            lv_anim_t a;
++            lv_anim_init(&a);
++            lv_anim_set_var(&a, emoji_box_);
++            lv_anim_set_exec_cb(&a, Ease);
++            lv_anim_set_values(&a, up ? 0 : 256, up ? 256 : 0);
++            lv_anim_set_duration(&a, 300);
++            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++            lv_anim_start(&a);
++        }
      }
  };
  
