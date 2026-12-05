@@ -1,14 +1,16 @@
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-index 735d527..1ff7d48 100644
+index 735d527..7b93836 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-@@ -6,7 +6,8 @@
+@@ -6,7 +6,10 @@
          {
              "name": "esp32-s3-touch-amoled-1.8-v2",
              "sdkconfig_append": [
 -                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
 +                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
-+                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y"
++                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
++                "CONFIG_LV_DEF_REFR_PERIOD=16",
++                "CONFIG_COMPILER_OPTIMIZATION_PERF=y"
              ]
          }
      ]
@@ -194,6 +196,29 @@ index 88b2d83..e03e06e 100644
      }
  };
  
+diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
+index 7be9bad..49c993d 100644
+--- a/main/display/lcd_display.cc
++++ b/main/display/lcd_display.cc
+@@ -163,7 +163,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+ 
+     ESP_LOGI(TAG, "Initialize LVGL port");
+     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+-    port_cfg.task_priority = 1;
++    port_cfg.task_priority = CONFIG_LV_DEF_REFR_PERIOD <= 16 ? 3 : 1;   // a 60 fps face keeps up
+ #if CONFIG_SOC_CPU_CORES_NUM > 1
+     port_cfg.task_affinity = 1;
+ #endif
+@@ -177,7 +177,8 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+         .io_handle = panel_io_,
+         .panel_handle = panel_,
+         .control_handle = nullptr,
+-        .buffer_size = static_cast<uint32_t>(width_ * 20),
++        // Taller strips at 60 fps: fewer passes over the character per frame.
++        .buffer_size = static_cast<uint32_t>(width_ * (CONFIG_LV_DEF_REFR_PERIOD <= 16 ? 32 : 20)),
+         .double_buffer = false,
+         .trans_size = 0,
+         .hres = static_cast<uint32_t>(width_),
 diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
 index d7abd36..3cb2f37 100755
 --- a/scripts/build_default_assets.py
