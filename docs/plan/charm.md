@@ -306,7 +306,7 @@ Setup: [../charm.md](../charm.md).
 | C4.4 simulator | Not started | The QA stand-in board covers the protocol |
 | C6 | Done on the AMOLED 1.8 (firmware/charm): your own character, Muse's face, sheets and apps, the QA console | Screens checked from the board's own screenshots |
 | C7.1 | Not started: Postgres as default for new setups | |
-| C7.2 | Done, headless (docs/mac.md): a Node companion, not Tauri yet; agent-desktop per call; no agent-browser yet | End to end on a real Mac, from the console and by voice through the charm |
+| C7.2 | Done (docs/mac.md): a headless Node companion run by a LaunchAgent (no menu-bar app); agent-desktop for apps, agent-browser for the web in its own Chrome profile; approvals on the charm by voice or a tap | End to end on a real Mac: git, Calculator, a web page, approvals by voice and by tap |
 
 Known: one QA run in five, right after a reset with a job still running,
 heard the question and got no reply for 60 s; not reproduced since. The
