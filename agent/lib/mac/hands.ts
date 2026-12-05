@@ -23,6 +23,12 @@ export interface MacComputer {
   readonly allowlistHash: string;
   readonly helloAt: string;
   readonly seenAt: string;
+  /**
+   * Set when the companion refuses everything because its allowlist file is
+   * missing or not safely owned by root (docs/mac.md): why, in its words. The
+   * hub then refuses every mac_* call with it, before anyone is asked.
+   */
+  readonly blocked?: string | null;
 }
 
 /** A Mac that polled this recently is online. */
@@ -34,7 +40,7 @@ const pendingKey = (workspaceId: string, id: string) => `mac/pending/${workspace
 export const isOnline = (mac: MacComputer, now = Date.now()) => now - Date.parse(mac.seenAt) < ONLINE_MS;
 
 /** Records a companion's hello; null when its allowlist is not one. */
-export async function hello(workspaceId: string, id: string, body: { name?: unknown; version?: unknown; allowlist?: unknown }, now = Date.now()): Promise<MacComputer | null> {
+export async function hello(workspaceId: string, id: string, body: { name?: unknown; version?: unknown; allowlist?: unknown; blocked?: unknown }, now = Date.now()): Promise<MacComputer | null> {
   const allowlist = parseAllowlist(body.allowlist);
   if (allowlist === null) return null;
   const at = new Date(now).toISOString();
@@ -47,6 +53,7 @@ export async function hello(workspaceId: string, id: string, body: { name?: unkn
     allowlistHash: createHash("sha256").update(JSON.stringify(allowlist)).digest("hex"),
     helloAt: at,
     seenAt: at,
+    blocked: typeof body.blocked === "string" && body.blocked.trim() !== "" ? body.blocked.trim().slice(0, 600) : null,
   };
   await writeDoc(computerKey(workspaceId, id), mac);
   return mac;

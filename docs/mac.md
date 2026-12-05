@@ -20,9 +20,11 @@ instructions.
 
 ## 1. The allowlist
 
-The companion reads it from `/Library/Application Support/eve-bot/allowlist.json`.
-Make that file owned by root, so the account the companion runs as cannot
-widen it:
+The companion reads it from one place only,
+`/Library/Application Support/eve-bot/allowlist.json`, and that file must
+belong to root, so neither the account the companion runs as nor a Bot acting
+through it can widen its own permissions. There is no other copy and no
+fallback. Write it, review it, then install it:
 
 ```json
 {
@@ -36,11 +38,24 @@ widen it:
 ```
 
 ```sh
-sudo mkdir -p "/Library/Application Support/eve-bot"
-sudo cp allowlist.json "/Library/Application Support/eve-bot/allowlist.json"
-sudo chown root:wheel "/Library/Application Support/eve-bot/allowlist.json"
-sudo chmod 644 "/Library/Application Support/eve-bot/allowlist.json"
+sudo scripts/install-allowlist.sh path/to/allowlist.json
 ```
+
+The script copies the file in as `root:wheel`, mode 644, with no access
+lists (the folder `root:wheel` 755), shows you exactly what it copied and asks
+before putting it in place. The companion picks it up on its next poll. To
+change the allowlist later, edit your copy and run the script again.
+
+**It fails closed.** When the companion starts, and again before every call it
+runs, it checks that the file is a plain file (not a link), owned by root,
+writable by nobody else (no group or other write bit, no access-control list),
+and that every folder above it is the same. If anything is wrong, or the file
+is missing or not an allowlist, it still connects but refuses every `mac_*`
+action, and tells the hub why. The Bots and HQ then say why when asked for
+Mac work, on the charm as anywhere else, for example "There is no allowlist
+at /Library/Application Support/eve-bot/allowlist.json. Until the Mac's owner
+installs a reviewed allowlist with `sudo scripts/install-allowlist.sh <file>`,
+the companion refuses everything." The log says it too.
 
 - `commands` and `reads` are argv prefixes: `["git", "status"]` allows
   `git status --short`, never `git push`.
@@ -49,8 +64,16 @@ sudo chmod 644 "/Library/Application Support/eve-bot/allowlist.json"
 - Options that turn an allowed command into running code or writing
   anywhere (git's `-c`, `--output`, `--upload-pack` and the like) are always
   refused.
-- For a trial, `~/Library/Application Support/eve-bot/allowlist.json` works
-  too; the companion then warns that it is not protected.
+- **eve's own files are out of reach.** No `mac_*` tool may touch
+  `/Library/Application Support/eve-bot` (the allowlist),
+  `~/Library/Application Support/eve-bot` (the companion's program and
+  config) or its LaunchAgent, whatever the allowlist says: not by writing
+  there (`mac_write`), not by typing or opening the path (`mac_do`), not by
+  browsing to it (`mac_browse`), and not in a command (`mac_run`). Paths are
+  checked with links resolved (a folder, or the file itself, linking there)
+  and with `../`, `/System/Volumes/Data`, URL encoding, case and Unicode form
+  folded away. The hub refuses such a call before anyone is asked, and the
+  companion refuses it again.
 
 The companion sends the allowlist to the hub when it starts and whenever the
 file changes, so the hub refuses what it does not allow before making an

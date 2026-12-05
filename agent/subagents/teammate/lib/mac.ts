@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { ApprovalStatus } from "eve/tools/approval";
 
 import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../lib/actions";
-import { allowed, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
-import { callMac, onlineMac, type MacAnswer } from "../../../lib/mac/hands";
+import { allowed, guardOwnFiles, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
+import { callMac, onlineMac, type MacAnswer, type MacComputer } from "../../../lib/mac/hands";
 import { guardSideEffect, type RunContext } from "../../../lib/run-guard";
 import { operator } from "../../../lib/session";
 
@@ -35,13 +35,20 @@ export interface MacPlan {
 
 const noMac = "No Mac is paired and online. Tell the person to start eve's companion on their Mac (docs/mac.md), then try again.";
 
+/** Why the Mac's companion refuses everything right now, in words to pass on to the owner; null when it does not. */
+export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion on "${mac.name}" is refusing every Mac action: ${mac.blocked} Tell the owner this, word for word; do not retry.` : null);
+
 /** eve's approval policy for a mac_* tool: refused outside the allowlist, asked for a change, free for a read. */
 export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan) {
   return {
     request: async ({ session, toolInput }: { session: RunContext["session"]; toolInput?: unknown }): Promise<ApprovalStatus> => {
       const mac = await onlineMac(operator({ session } as never).workspaceId);
       if (mac === null) return { type: "denied", reason: noMac };
+      const blocked = blockedReason(mac);
+      if (blocked !== null) return { type: "denied", reason: blocked };
       const step = plan(toolInput as I, mac.allowlist);
+      const own = guardOwnFiles(step.args);
+      if (!own.ok) return { type: "denied", reason: own.reason };
       if (step.request !== null) {
         const verdict = allowed(mac.allowlist, step.request);
         if (!verdict.ok) return { type: "denied", reason: `${verdict.reason} Only the Mac's owner can change its allowlist.` };
@@ -61,6 +68,8 @@ export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: 
   const workspaceId = operator(ctx as never).workspaceId;
   const mac = await onlineMac(workspaceId);
   if (mac === null) return { ok: false, error: noMac };
+  const blocked = blockedReason(mac);
+  if (blocked !== null) return { ok: false, error: blocked };
   const step = plan(input, mac.allowlist);
   if (!step.change) return callMac({ workspaceId, mac, tool: step.tool, args: step.args, change: false, signal: ctx.abortSignal });
 

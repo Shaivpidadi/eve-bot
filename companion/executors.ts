@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 
-import { allowed, type Allowlist } from "../agent/lib/mac/allowlist";
+import { allowed, guardOwnFiles, type Allowlist } from "../agent/lib/mac/allowlist";
 
 /**
  * What the companion does on the Mac for each call (docs/mac.md, plan M2.2).
@@ -52,6 +52,9 @@ function check(list: Allowlist, request: Parameters<typeof allowed>[1]) {
 /** Runs one call; throws Refused for anything this Mac's allowlist does not allow. */
 export async function runCall(list: Allowlist, tool: string, args: Record<string, unknown>, machine: Machine = realMachine): Promise<unknown> {
   const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
+  // The companion's own files are out of reach for every tool, whatever the allowlist says.
+  const own = guardOwnFiles(args);
+  if (!own.ok) throw new Refused(own.reason);
   switch (tool) {
     case "run": {
       const argv = Array.isArray(args.argv) ? args.argv.map(String) : [];
@@ -106,8 +109,11 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
     case "write": {
       const path = text("path");
       if (!isAbsolute(path)) throw new Refused("A file needs an absolute path.");
+      // Its folder resolved, and the file itself when it exists already (it may be a link): both must stay inside.
       const folder = await machine.realpath(dirname(path));
       check(list, { kind: "write", path, realPath: `${folder}/${path.split("/").pop()}` });
+      const itself = await machine.realpath(path).catch(() => null);
+      if (itself !== null) check(list, { kind: "write", path, realPath: itself });
       await machine.writeFile(path, text("content"));
       return { written: path, bytes: Buffer.byteLength(text("content")) };
     }

@@ -65,7 +65,55 @@ export function parseAllowlist(raw: unknown): Allowlist | null {
   return { apps, hosts, commands, writeFolders, reads, readFolders };
 }
 
+/**
+ * The companion's own files: its allowlist (`/Library/Application Support/eve-bot`),
+ * its bundle and config (`~/Library/Application Support/eve-bot`) and its
+ * LaunchAgent. No Bot touches them, whatever the allowlist says, so a Bot can
+ * never widen its own permissions or change the program that enforces them.
+ *
+ * Compared loosely on purpose, so a link, `..`, a firmlink such as
+ * `/System/Volumes/Data`, URL encoding, case, Unicode form, or text typed into
+ * an app ("Go to Folder…") cannot name them some other way: the text is
+ * decoded, its `..` segments collapsed, then everything but letters and digits
+ * dropped. A path that merely mentions them is refused too; that costs nothing.
+ */
+const OWN_FILES = ["libraryapplicationsupportevebot", "launchagentscomevebot"];
+const OWN_REASON = "That reaches eve's own companion files (its allowlist, its program, its LaunchAgent). No Bot may touch them: only the Mac's owner changes them, as root.";
+
+export function touchesOwnFiles(value: string): boolean {
+  const forms = new Set<string>([value]);
+  let decoded = value;
+  for (let i = 0; i < 3; i++) {
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {
+      break;
+    }
+    forms.add(decoded);
+  }
+  for (const form of [...forms]) forms.add(posix.normalize(form.replace(/\\/g, "/")));
+  return [...forms].some((form) => {
+    const squeezed = form.normalize("NFKC").toLowerCase().replace(/[^a-z0-9]/g, "");
+    return OWN_FILES.some((own) => squeezed.includes(own));
+  });
+}
+
+/** Every string inside a call's arguments, however deeply nested. */
+function strings(value: unknown, out: string[] = []): string[] {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const item of value) strings(item, out);
+  else if (typeof value === "object" && value !== null) for (const item of Object.values(value)) strings(item, out);
+  return out;
+}
+
+/** Refuses any call whose arguments reach the companion's own files (see `touchesOwnFiles`). */
+export function guardOwnFiles(args: unknown): Verdict {
+  return strings(args).some(touchesOwnFiles) ? no(OWN_REASON) : OK;
+}
+
 export function allowed(list: Allowlist, request: MacRequest): Verdict {
+  const own = guardOwnFiles(request);
+  if (!own.ok) return own;
   switch (request.kind) {
     case "app":
       return list.apps.some((app) => fold(app) === fold(request.name.trim())) ? OK : no(`The app "${request.name}" is not on this Mac's allowlist.`);

@@ -15,6 +15,14 @@ export default defineDynamic(async (ctx) => {
   const content = await perTurn(ctx, async () => {
     const mac = await onlineMac(operator(ctx).workspaceId);
     if (mac === null) return null;
+    if (mac.blocked) {
+      return [
+        "## The owner's Mac",
+        "",
+        `The owner's own Mac is paired and online, but its companion is refusing every Mac action: ${mac.blocked}`,
+        "If the owner asks for anything on their Mac, say that plainly, in a sentence or two, including what to run to fix it. Do not make a job for it: no Bot can act on the Mac until the owner fixes the allowlist.",
+      ].join("\n");
+    }
     return [
       "## The owner's Mac",
       "",

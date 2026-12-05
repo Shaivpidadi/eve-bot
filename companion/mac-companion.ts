@@ -13,39 +13,20 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
-import { parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
+import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
 import { Refused, runCall } from "./executors";
 
-const VERSION = "0.1.0";
+const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
-/** Owned by root, so the account the companion runs as cannot widen it (plan M2.3). */
-const SYSTEM_ALLOWLIST = "/Library/Application Support/eve-bot/allowlist.json";
-const USER_ALLOWLIST = join(home, "allowlist.json");
 
 const log = (line: string) => console.log(`[companion] ${new Date().toISOString().slice(11, 19)} ${line}`);
 
-/** The allowlist file, and whether it is protected from the account running this. */
-export function loadAllowlist(): { list: Allowlist; path: string; protected: boolean } {
-  for (const path of [SYSTEM_ALLOWLIST, USER_ALLOWLIST]) {
-    let raw: string;
-    try {
-      raw = readFileSync(path, "utf8");
-    } catch {
-      continue;
-    }
-    const list = parseAllowlist(JSON.parse(raw));
-    if (list === null) throw new Error(`${path} is not an allowlist (docs/mac.md shows one).`);
-    const stat = statSync(path);
-    return { list, path, protected: stat.uid === 0 && (stat.mode & 0o022) === 0 };
-  }
-  throw new Error(`No allowlist: write ${SYSTEM_ALLOWLIST} (owned by root) or, for a trial, ${USER_ALLOWLIST}. docs/mac.md shows one.`);
-}
 
 function pair(hub: string, clientId: string): void {
   const secret = readFileSync(0, "utf8").trim();
@@ -60,7 +41,8 @@ async function run(): Promise<void> {
   const config = JSON.parse(readFileSync(configPath, "utf8")) as { hub: string; clientId: string; name: string };
   const secret = execFileSync("/usr/bin/security", ["find-generic-password", "-s", SERVICE, "-a", config.clientId, "-w"], { encoding: "utf8" }).trim();
   let allow = loadAllowlist();
-  if (!allow.protected) log(`warning: ${allow.path} is not owned by root, so this account could widen it. For real use, move it to ${SYSTEM_ALLOWLIST}.`);
+  const report = (state: AllowlistState) => log(state.ok ? `allowlist ${state.path}` : `refusing everything: ${state.reason}`);
+  report(allow);
 
   let token = { value: "", until: 0 };
   const bearer = async () => {
@@ -78,23 +60,31 @@ async function run(): Promise<void> {
     if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
     return response.json() as Promise<Record<string, unknown>>;
   };
-  const hello = () => hub("/bot/v1/hands/mac/hello", { method: "POST", body: JSON.stringify({ name: config.name, version: VERSION, allowlist: allow.list }) });
+  const hello = () => hub("/bot/v1/hands/mac/hello", { method: "POST", body: JSON.stringify({ name: config.name, version: VERSION, ...advert(allow) }) });
+  /** Checks the file again; when what it says has changed, tells the hub. Returns the state just checked. */
+  const recheck = async () => {
+    const fresh = loadAllowlist();
+    if (JSON.stringify(advert(fresh)) !== JSON.stringify(advert(allow))) ((allow = fresh), report(fresh), await hello(), log("allowlist changed; told the hub"));
+    return fresh;
+  };
 
   await hello();
-  log(`connected to ${config.hub} as "${config.name}", allowlist ${allow.path}`);
+  log(`connected to ${config.hub} as "${config.name}"`);
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => ((stopping = true), log("stopping")));
   let idle = 0;
   while (!stopping) {
     try {
-      const fresh = loadAllowlist();
-      if (JSON.stringify(fresh.list) !== JSON.stringify(allow.list)) ((allow = fresh), await hello(), log("allowlist changed; told the hub"));
+      await recheck();
       const { calls } = (await hub("/bot/v1/hands/mac/poll")) as { calls: { id: string; tool: string; args: Record<string, unknown> }[] };
       for (const call of calls) {
         log(`${call.tool} ${JSON.stringify(call.args).slice(0, 160)}`);
         let body: { ok: boolean; result?: unknown; error?: string };
         try {
-          body = { ok: true, result: await runCall(allow.list, call.tool, call.args) };
+          // Checked again right before each call, and the call runs against exactly what was just checked.
+          const now = await recheck();
+          if (!now.ok) throw new Refused(now.reason);
+          body = { ok: true, result: await runCall(now.list, call.tool, call.args) };
         } catch (error) {
           body = { ok: false, error: `${error instanceof Refused ? "Refused by the Mac's allowlist: " : ""}${error instanceof Error ? error.message : String(error)}` };
         }

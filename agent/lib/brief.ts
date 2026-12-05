@@ -8,6 +8,7 @@ import type { Bot, Job } from "./types";
 /** One line for a brief: the owner's own Mac, beside the team's computer, and what it allows. */
 export function describeMac(mac: MacComputer): string {
   const list = (items: readonly (readonly string[])[]) => items.map((argv) => argv.join(" ")).join("; ") || "none";
+  if (mac.blocked) return `mac: "${mac.name}", the owner's own Mac, is online but its companion refuses every Mac action: ${mac.blocked} If the job needs the Mac, tell the owner exactly that instead of trying.`;
   const folders = [...mac.allowlist.writeFolders, ...(mac.allowlist.readFolders ?? [])];
   return [
     `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Only what its allowlist names; a change waits for a person's approval.`,
