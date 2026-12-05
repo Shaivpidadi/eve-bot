@@ -46,8 +46,10 @@ confused
 Back up the flash once before the first time
 (`esptool read-flash 0 0x1000000 backup.bin`).
 
-## Known upstream issue
+## Fixed upstream crashes
 
-On this board, xiaozhi 2.6.0 polls the AXP2101 power button over I2C and
-aborts on a timeout (`i2c_device.cc:43`). In testing it rebooted the board
-in about one wake in six, while connecting. It recovers by itself.
+On this board, stock xiaozhi 2.6.0 aborts when the AXP2101 power chip does
+not answer an I2C read or write in time: while polling the power button (in
+testing, about one wake in six) and when clearing its interrupt bits at boot
+(after a USB reset it could reboot in a loop). The patch retries those and
+goes on instead.

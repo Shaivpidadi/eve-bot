@@ -13,7 +13,7 @@ index 735d527..1ff7d48 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..45f9b54 100644
+index 88b2d83..e03e06e 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -21,6 +21,9 @@
@@ -26,7 +26,53 @@ index 88b2d83..45f9b54 100644
  
  #include <esp_lcd_touch_cst816s.h>
  #include <esp_lvgl_port.h>
-@@ -125,6 +128,121 @@ public:
+@@ -58,23 +61,37 @@ public:
+ 
+     void EnablePowerButtonShortPressIrq() {
+         ClearIrqStatus();
+-        WriteReg(0x41, ReadReg(0x41) | 0x08); // Enable AXP2101 PWRON short press IRQ
++        // The bus can be busy just after a reset: try a few times, and go on without the IRQ rather than abort.
++        for (int attempt = 0; attempt < 5; attempt++) {
++            uint8_t reg = 0x41, value = 0;
++            if (i2c_master_transmit_receive(i2c_device_, &reg, 1, &value, 1, 100) == ESP_OK) {
++                uint8_t enable[2] = {0x41, (uint8_t)(value | 0x08)};   // PWRON short press IRQ
++                if (i2c_master_transmit(i2c_device_, enable, 2, 100) == ESP_OK) return;
++            }
++            vTaskDelay(pdMS_TO_TICKS(20));
++        }
++        ESP_LOGW("Pmic", "Power button IRQ not enabled: the bus did not answer");
+     }
+ 
+     bool ConsumePowerButtonShortPressIrq() {
+-        uint8_t status = ReadReg(0x49);
++        // Polled every 100 ms on a bus the touch panel shares: a read that
++        // times out is tried again next time, not a reboot (ReadReg aborts).
++        uint8_t reg = 0x49, status = 0;
++        if (i2c_master_transmit_receive(i2c_device_, &reg, 1, &status, 1, 100) != ESP_OK) {
++            return false;
++        }
+         if (status != 0) {
+-            WriteReg(0x49, status);
++            uint8_t clear[2] = {0x49, status};
++            i2c_master_transmit(i2c_device_, clear, 2, 100);
+         }
+         return (status & 0x08) != 0;
+     }
+ 
+     void ClearIrqStatus() {
+-        WriteReg(0x48, 0xff);
+-        WriteReg(0x49, 0xff);
+-        WriteReg(0x4a, 0xff);
+-    }
+-};
++        // The chip sometimes refuses these writes just after a reset; stale
++        // IRQ bits are harmless, a reboot loop is not (WriteReg aborts).
++        for (uint8_t reg : {0x48, 0x49, 0x4a}) {
++            uint8_t clear[2] = {reg, 0xff};
+ 
+ #define LCD_OPCODE_WRITE_CMD (0x02ULL)
+ #define LCD_OPCODE_READ_CMD (0x03ULL)
+@@ -125,6 +142,121 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
