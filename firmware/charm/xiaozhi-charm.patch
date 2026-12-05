@@ -1,3 +1,37 @@
+diff --git a/main/application.cc b/main/application.cc
+index 300a36c..7c56fba 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -811,6 +811,16 @@ void Application::DismissAlert() {
+ 
+ void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
+ 
++void Application::CancelChat() {
++    Schedule([this]() {
++        auto state = GetDeviceState();
++        if (state == kDeviceStateNotifying) StopNotification();
++        if (state == kDeviceStateSpeaking) AbortSpeaking(kAbortReasonNone);
++        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->CloseAudioChannel();
++        else if (state == kDeviceStateConnecting || state == kDeviceStateListening) SetDeviceState(kDeviceStateIdle);
++    });
++}
++
+ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
+ 
+ void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+diff --git a/main/application.h b/main/application.h
+index 866c2a7..3faab3f 100644
+--- a/main/application.h
++++ b/main/application.h
+@@ -97,6 +97,8 @@ public:
+      * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
+      */
+     void ToggleChatState();
++    // Stops what it is saying or hearing, and ends the conversation.
++    void CancelChat();
+ 
+     /**
+      * Start listening (event-based, thread-safe)
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 index 735d527..7b93836 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
@@ -15,10 +49,10 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..114085d 100644
+index 88b2d83..8cd78a7 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-@@ -21,10 +21,18 @@
+@@ -21,10 +21,19 @@
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
@@ -34,10 +68,11 @@ index 88b2d83..114085d 100644
  #include <esp_lvgl_port.h>
  #include <lvgl.h>
 +#include "src/draw/lv_image_decoder_private.h"
++#include "muse_panels.h"
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -58,21 +66,41 @@ public:
+@@ -58,21 +67,41 @@ public:
  
      void EnablePowerButtonShortPressIrq() {
          ClearIrqStatus();
@@ -85,7 +120,7 @@ index 88b2d83..114085d 100644
      }
  };
  
-@@ -125,6 +153,262 @@ public:
+@@ -125,6 +154,276 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -110,6 +145,8 @@ index 88b2d83..114085d 100644
 +        SpiLcdDisplay::SetStatus(idle ? "Ready" : (listening || speaking) ? "" : status);
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
++        if (!idle) panels_.Close();
++        if (idle || listening) panels_.chat.Turn();
 +        if (listening) {
 +            Phase(true, 0, false);
 +            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -120,9 +157,12 @@ index 88b2d83..114085d 100644
 +        }
 +    }
 +
++    bool Back() { return panels_.Back(); }
++
 +    virtual void SetChatMessage(const char* role, const char* content) override {
 +        SpiLcdDisplay::SetChatMessage(role, content);
 +        DisplayLockGuard lock(this);
++        panels_.chat.Record(role, content);
 +        // The words heard: the mic is done, and the answer is being thought of.
 +        if (ring_ != nullptr && strcmp(role, "user") == 0 && content != nullptr && content[0] != '\0') {
 +            Phase(false, 0xE07BFF, false);
@@ -133,6 +173,7 @@ index 88b2d83..114085d 100644
 +    lv_obj_t* ring_ = nullptr;
 +    lv_obj_t* dot_ = nullptr;
 +    bool up_ = false;
++    muse::Panels panels_;
 +
 +    void SetupMuseFace() {
 +        DisplayLockGuard lock(this);
@@ -165,7 +206,15 @@ index 88b2d83..114085d 100644
 +            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 8 / 10);
 +            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
 +        }
++        // The character bobs past its box: nothing on the face scrolls, and
++        // no scrollbar flashes as it moves.
++        for (lv_obj_t* o : {lv_screen_active(), container_, emoji_box_, content_, bottom_bar_}) {
++            if (o == nullptr) continue;
++            if (o != bottom_bar_) lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
++            lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
++        }
 +        StartBreath(false);
++        panels_.Setup();
 +    }
 +
 +    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
@@ -348,6 +397,63 @@ index 88b2d83..114085d 100644
      }
  };
  
+@@ -157,48 +456,22 @@ private:
+     esp_io_expander_handle_t io_expander = NULL;
+     PowerSaveTimer* power_save_timer_;
+     TaskHandle_t power_button_task_handle_ = nullptr;
+-    bool returning_to_brookesia_ = false;
+ 
++    // The button below the screen: back, as on a phone. Out of an app or a
++    // sheet first; then it cancels the conversation.
+     static void PowerButtonTask(void* arg) {
+         auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg);
+         while (true) {
+             if (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) {
+-                self->ReturnToBrookesia();
+-                break;
++                bool back;
++                {
++                    DisplayLockGuard lock(self->display_);
++                    back = self->display_->Back();
++                }
++                if (!back) Application::GetInstance().CancelChat();
+             }
+             vTaskDelay(pdMS_TO_TICKS(100));
+         }
+-        self->power_button_task_handle_ = nullptr;
+-        vTaskDelete(nullptr);
+-    }
+-
+-    void ReturnToBrookesia() {
+-        if (returning_to_brookesia_) {
+-            return;
+-        }
+-        returning_to_brookesia_ = true;
+-
+-        const esp_partition_t *factory = esp_partition_find_first(
+-            ESP_PARTITION_TYPE_APP,
+-            ESP_PARTITION_SUBTYPE_APP_FACTORY,
+-            nullptr
+-        );
+-        if (factory == nullptr) {
+-            ESP_LOGE(TAG, "Factory partition not found");
+-            returning_to_brookesia_ = false;
+-            return;
+-        }
+-
+-        esp_err_t err = esp_ota_set_boot_partition(factory);
+-        if (err != ESP_OK) {
+-            ESP_LOGE(TAG, "Set boot partition failed: %s", esp_err_to_name(err));
+-            returning_to_brookesia_ = false;
+-            return;
+-        }
+-
+-        ESP_LOGI(TAG, "PWR short press: return to Brookesia factory partition");
+-        vTaskDelay(pdMS_TO_TICKS(100));
+-        esp_restart();
+     }
+ 
+     void InitializePowerSaveTimer() {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
 index 0000000..e965249
