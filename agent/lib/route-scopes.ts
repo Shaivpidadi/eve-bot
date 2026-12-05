@@ -25,6 +25,9 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/hooks/connect": "public",
   "GET /bot/v1/oauth/callback": "public",
   "POST /bot/v1/auth/token": "public",
+  "POST /bot/v1/hands/mac/hello": "hands:mac",
+  "GET /bot/v1/hands/mac/poll": "hands:mac",
+  "POST /bot/v1/hands/mac/calls/:callId/result": "hands:mac",
   "POST /bot/v1/charm/ota": "public",
   "POST /bot/v1/charm/ota/activate": "public",
   "POST /bot/v1/charm/session": "public",
@@ -90,7 +93,7 @@ export const CONSOLE_ROUTES: readonly string[] = [
   "POST /bot/v1/bots/:botId/computer/control", "POST /bot/v1/bots/:botId/computer/control/heartbeat", "POST /bot/v1/bots/:botId/computer/viewing",
   "POST /bot/v1/bots/:botId/computer/release", "POST /bot/v1/bots/:botId/computer/handback", "GET /bot/v1/bots/:botId/computer/frame",
   "POST /bot/v1/bots/:botId/computer/input", "GET /bot/v1/computer/files", "GET /bot/v1/computer/files/content", "POST /bot/v1/computer/files",
-  "DELETE /bot/v1/computer/files", "GET /bot/v1/auth/clients", "POST /bot/v1/auth/clients", "DELETE /bot/v1/auth/clients/:clientId",
+  "DELETE /bot/v1/computer/files", "GET /bot/v1/auth/clients", "POST /bot/v1/auth/clients", "GET /bot/v1/hands/macs", "DELETE /bot/v1/auth/clients/:clientId",
   "POST /bot/v1/auth/keys/rotate",
 ];
 

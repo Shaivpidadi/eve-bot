@@ -1340,6 +1340,45 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return client === null ? json({ error: "no such client" }, 404) : json({ client });
     }),
 
+    /** A paired Mac's companion (docs/mac.md, decision 0004), signed in as an API client: hello, poll, and each result. */
+    POST("/bot/v1/hands/mac/hello", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { hello } = await import("../lib/mac/hands");
+      const mac = await hello(gate.access.workspaceId, clientId, (await readJson(request)) ?? {});
+      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac });
+    }),
+
+    GET("/bot/v1/hands/mac/poll", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { poll } = await import("../lib/mac/hands");
+      const calls = await poll(gate.access.workspaceId, clientId);
+      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })) });
+    }),
+
+    POST("/bot/v1/hands/mac/calls/:callId/result", async (request, { params }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { postResult } = await import("../lib/mac/hands");
+      const call = await postResult(gate.access.workspaceId, clientId, params.callId ?? "", (await readJson(request)) ?? {});
+      return call === null ? json({ error: "no such call" }, 404) : json({ state: call.state });
+    }),
+
+    /** The workspace's paired Macs, for the console: online or not, and what each allows. */
+    GET("/bot/v1/hands/macs", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { isOnline, pairedMacs } = await import("../lib/mac/hands");
+      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })) });
+    }),
+
     /** A new signing key; tokens signed with the old one keep working until they expire. */
     POST("/bot/v1/auth/keys/rotate", async (request) => {
       const gate = await authenticate(request);
