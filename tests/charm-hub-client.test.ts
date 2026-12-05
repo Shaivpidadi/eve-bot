@@ -50,7 +50,7 @@ describe("httpHub", () => {
       opened("i2", "Approve On the Mac: git commit?"),
       JSON.stringify({ type: "x", cursor: 8, data: {} }),
     ]);
-    expect(await client.news(2, new AbortController().signal)).toEqual({ said: ["Atlas is on it."], end: 8, waiting: ["Approve On the Mac: git commit?"] });
+    expect(await client.news(2, new AbortController().signal)).toEqual({ said: ["Atlas is on it."], end: 8, waiting: [{ requestId: "i2", type: "approval", prompt: "Approve On the Mac: git commit?", title: "Approve On the Mac: git commit?", options: [] }] });
   });
 
 

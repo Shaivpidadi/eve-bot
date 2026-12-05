@@ -86,8 +86,8 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     const { said, end, waiting = [] } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
     const last = said.at(-1);
     const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 157)}…` : text);
-    // An approval that opened while it was away outranks news: the work is stuck until someone answers it in the console.
-    if (waiting.length > 0) session.notify({ type: "alert", status: "Waiting for you", message: clip(waiting.length === 1 ? waiting[0]! : `${waiting.length} approvals, in the console: ${waiting.at(-1)}`), emotion: "thinking" });
+    // An approval that opened while it was away outranks news: it is offered, for a word or a tap to answer.
+    if (waiting.length > 0) session.offer(waiting.at(-1)!);
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
     heard(end);
   };

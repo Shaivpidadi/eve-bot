@@ -12,17 +12,27 @@ describe("planAsk", () => {
     expect(planAsk(question)).toEqual({ line: "Which calendar? Say Work, Home or Side project.", byVoice: true });
   });
 
-  it("never takes an approval or a budget by voice: it says so and shows an alert", () => {
+  it("takes an approval on the charm, by voice or a tap, and keeps a budget in the console", () => {
     const plan = planAsk(approval);
-    expect(plan.byVoice).toBe(false);
-    expect(plan.line).toBe("That needs your OK in the console or on Telegram: Send email to dana@example.com");
-    expect(plan.alert).toEqual({ type: "alert", status: "Waiting for you", message: "Send email to dana@example.com", emotion: "thinking" });
+    expect(plan.byVoice).toBe(true);
+    expect(plan.line).toBe("Send email to dana@example.com. Say approve or deny, or tap.");
+    expect(plan.alert).toEqual({ type: "alert", status: "Approve?", message: "Send email to dana@example.com", emotion: "thinking" });
+    expect(planAsk({ ...approval, title: "Approve Write TODO.md in notes-repo on the Mac?" }).line).toBe("Write TODO.md in notes-repo on the Mac. Say approve or deny, or tap.");
     expect(planAsk({ ...question, type: "budget" }).byVoice).toBe(false);
     expect(planAsk({ ...question, options: [] }).byVoice).toBe(false);
   });
 });
 
 describe("matchAnswer", () => {
+  it("hears yes or no to an approval, and nothing unclear", () => {
+    expect(matchAnswer("Yes, go ahead.", approval)).toEqual({ optionId: "approve" });
+    expect(matchAnswer("approve", approval)).toEqual({ optionId: "approve" });
+    expect(matchAnswer("No, don't.", approval)).toEqual({ optionId: "deny" });
+    expect(matchAnswer("deny", approval)).toEqual({ optionId: "deny" });
+    expect(matchAnswer("yes no", approval)).toBeNull();
+    expect(matchAnswer("what time is it", approval)).toBeNull();
+  });
+
   it("matches a label said anywhere, or the option's place", () => {
     expect(matchAnswer("Work.", question)).toEqual({ optionId: "w" });
     expect(matchAnswer("the side project one please", question)).toEqual({ optionId: "s" });

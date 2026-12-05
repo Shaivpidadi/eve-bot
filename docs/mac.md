@@ -77,10 +77,13 @@ Accessibility and Screen Recording for the terminal that runs it.
 Ask HQ, in the console, on Telegram, or by voice on the charm: "On my Mac,
 in the notes repo, add call mom to the to-do list and commit it." HQ hands it
 to a Bot, which reads at once (`git status`, `git diff`) and asks you before
-each change. Approve in the console or on Telegram. The charm never takes an
-approval by voice, since anyone near it can speak: it says what is waiting,
-and when you next talk to it, it shows "Waiting for you" for approvals still
-open.
+each change. **Approve on the charm**: it reads the change out, shows
+"Approve?" with Approve and Deny buttons, and takes "yes" or "no" (or a
+tap). An approval that comes up after the charm has gone quiet is offered
+the next time you talk to it or tap a button, before anything new, so a
+request never waits behind it. The console and Telegram can approve too.
+Anyone near the charm can answer, as anyone holding it can: that is the
+owner's choice.
 
 Each change is a `mac.action` in the approvals ledger: who approved it, and
 whether it succeeded. A replayed step reads the ledger instead of doing it

@@ -7,8 +7,8 @@ import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
 export const APOLOGY = "Sorry, something went wrong. Try again?";
-/** Said instead of starting a request while the room waits on an approval. */
-export const WAITING_LINE = "Something is waiting for your OK in the console first. Ask me again once it's done.";
+/** Said when Approve or Deny is tapped and nothing waits any more. */
+export const NOTHING_WAITING = "Nothing is waiting for your OK now.";
 
 export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
 
@@ -29,6 +29,8 @@ export class CharmSession {
   private endpointer: Endpointer | null = null;
   /** A turn just ended, so the next listen is the follow-up window. */
   private replied = false;
+  /** Approve or Deny was tapped: the listen the board starts after it is not a request. */
+  private tapped = false;
   /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
   private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
@@ -43,8 +45,8 @@ export class CharmSession {
     private readonly report: (error: unknown) => void = () => undefined,
     /** Called when a turn is over and the charm has heard it (the gateway moves its place in the room). */
     private readonly afterTurn: () => void = () => undefined,
-    /** What still waits for a person's approval in the room: a new request would only queue behind it. */
-    private readonly waiting: () => Promise<readonly string[]> = async () => [],
+    /** What still waits for a person's approval in the room: answered before a new request, which would only queue behind it. */
+    private readonly waiting: () => Promise<readonly CharmAsk[]> = async () => [],
   ) {
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
     this.arm(LIMITS.helloMs, "no hello");
@@ -63,7 +65,12 @@ export class CharmSession {
       return;
     } else if (message.type === "abort") {
       this.abort();
+    } else if (message.type === "listen" && message.state === "detect" && (message.text === "approve" || message.text === "deny")) {
+      // Approve or Deny tapped on the screen: the board says it as a wake word, then starts listening.
+      this.tapped = true;
+      void this.answer([], message.text);
     } else if (message.type === "listen" && message.state === "start") {
+      if (this.tapped) return;
       this.abort();
       this.state = "listening";
       this.packets = [];
@@ -106,7 +113,14 @@ export class CharmSession {
     else this.meter = meter;
   }
 
-  private async answer(packets: readonly Uint8Array[]): Promise<void> {
+  /** Offers an approval found waiting when the charm connects: the next words or tap answer it. */
+  offer(ask: CharmAsk): void {
+    this.pending = ask;
+    const alert = planAsk(ask).alert;
+    if (alert !== undefined) this.send(alert);
+  }
+
+  private async answer(packets: readonly Uint8Array[], tap?: string): Promise<void> {
     this.state = "thinking";
     this.endpointer = null;
     const turn = new AbortController();
@@ -116,24 +130,22 @@ export class CharmSession {
       return this.speaker.say(sentence, turn.signal, subtitle);
     };
     try {
-      const words = packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim();
+      const words = tap ?? (packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim());
       if (turn.signal.aborted || words === "") return;
-      this.send({ type: "stt", text: words });
+      if (tap === undefined) this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
-      const asked = this.pending;
+      // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
+      const asked = this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null;
+      if (asked === null && tap !== undefined) return await say(NOTHING_WAITING, NOTHING_WAITING);
       let events = (signal: AbortSignal) => this.hub.turn(words, signal);
-      if (asked === null) {
-        // The room is paused on an approval: a new request would wait behind it, the charm thinking for minutes.
-        const open = await this.waiting().catch(() => [] as readonly string[]);
-        if (open.length > 0 && !turn.signal.aborted) {
-          const what = open.at(-1)!;
-          this.send({ type: "alert", status: "Waiting for you", message: what.length > 160 ? `${what.slice(0, 157)}…` : what, emotion: "thinking" });
-          return await say(WAITING_LINE, WAITING_LINE);
-        }
-      }
       if (asked !== null) {
+        this.pending = asked;
         const answer = matchAnswer(words, asked);
-        if (answer === null) return await say(planAsk(asked).line, planAsk(asked).line);
+        if (answer === null) {
+          const plan = planAsk(asked);
+          if (plan.alert !== undefined) this.send(plan.alert);
+          return await say(plan.line, plan.line);
+        }
         this.pending = null;
         if (answer === "cancel") return await say("Okay, I left it.", "Okay, I left it.");
         events = (signal) => this.hub.answer(asked.requestId, answer, signal);
@@ -157,6 +169,7 @@ export class CharmSession {
     } finally {
       if (this.turn === turn) {
         this.turn = null;
+        this.tapped = false;
         this.speaker.stop();
         this.replied = true;
         this.toIdle();

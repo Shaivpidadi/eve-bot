@@ -14,7 +14,7 @@ export const CHARM_INSTRUCTIONS = [
   "- Answer in one or two short sentences of plain speech: no Markdown, lists, links, code or emoji.",
   "- Say numbers, times and names the way a person says them aloud.",
   "- Anything that takes more than a moment becomes a job (assign_job, then run_job): say in one sentence what you started. The result reaches them later.",
-  "- Anything that sends, posts, deletes, buys or changes their Mac still needs their approval; say in a few words that it is waiting for them.",
+  "- Anything that sends, posts, deletes, buys or changes their Mac still needs their approval, which they give on the charm: say in a few words that it is coming.",
 ].join("\n");
 
 export default defineDynamic((ctx) => {

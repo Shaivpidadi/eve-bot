@@ -302,7 +302,7 @@ Setup: [../charm.md](../charm.md).
 | C2 | Done: devices with sealed tokens, pairing codes, boot check, routes, Settings → Devices | Full pairing over HTTP and in a browser |
 | C3 | Done: Opus speech (`/voice/speak`), ElevenLabs adapter, spoken style for the `charm` room | 204 characters of plain speech against 1,089 elsewhere |
 | C4 | Done: local socket server (`npm run charm`, `npm start`), Vercel route, QA stand-in board | A stand-in board end to end on dev and `npm start`: first audio 1.7 to 2.1 s; the Vercel route through a real upgrade in a test, not deployed |
-| C5 | Done: news on wake; questions by voice; approvals never by voice | News delivered once on the next wake |
+| C5 | Done: news on wake; questions and approvals by voice, approvals also by a tap (the owner's choice, Dec 5) | News delivered once on the next wake; an approval still open is offered first |
 | C4.4 simulator | Not started | The QA stand-in board covers the protocol |
 | C6 | Done on the AMOLED 1.8 (firmware/charm): your own character, Muse's face, sheets and apps, the QA console | Screens checked from the board's own screenshots |
 | C7.1 | Not started: Postgres as default for new setups | |
@@ -314,8 +314,8 @@ heard the question and got no reply for 60 s; not reproduced since. The
 
 ## Open questions for the owner
 
-- Which kinds of action may be approved by voice? (default: messages to
-  known people)
+- ~~Which kinds of action may be approved by voice?~~ Decided Dec 5: every
+  approval with Approve and Deny, on the charm, by voice or a tap.
 - The engine for the charm room: HQ's choice, or fixed to Claude Code on the
   subscription?
 - Speech: hosted for the demo, with local as the fallback?

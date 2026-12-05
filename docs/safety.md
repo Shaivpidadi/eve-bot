@@ -157,7 +157,10 @@ name. The file is owned by root, so the companion's account cannot widen it,
 and the companion checks every call against it; the hub's copy only spares
 people approval cards for what would be refused. Reads run at once; every
 change waits for a person's approval and is a `mac.action` in the ledger.
-The charm never approves by voice. The companion's client holds only
+Approvals are taken on the charm, by voice or a tap on Approve or Deny,
+by the owner's choice: anyone near it can answer, so keep it with you. A
+budget, or a question without options, stays in the console. The
+companion's client holds only
 `hands:mac`, its secret is in the Mac's Keychain, and revoking it
 disconnects the Mac at its next poll.
 

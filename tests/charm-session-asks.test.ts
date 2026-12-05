@@ -12,9 +12,10 @@ afterEach(() => {
 });
 
 const QUESTION: CharmAsk = { requestId: "q1", type: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }] };
-const APPROVAL: CharmAsk = { requestId: "a1", type: "approval", prompt: "Send it?", title: "Send email to Dana", options: [{ id: "approve", label: "Approve" }] };
+const APPROVAL: CharmAsk = { requestId: "a1", type: "approval", prompt: "Send it?", title: "Send email to Dana", options: [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] };
+const MAC: CharmAsk = { requestId: "m1", type: "approval", prompt: "Approve Write TODO.md in notes-repo on the Mac?", title: "Approve Write TODO.md in notes-repo on the Mac?", options: APPROVAL.options };
 
-function rig(ask: CharmAsk, heard: string[], open: string[] = []) {
+function rig(ask: CharmAsk, heard: string[], open: CharmAsk[] = []) {
   const texts: Record<string, unknown>[] = [];
   const spoken: string[] = [];
   const answers: unknown[] = [];
@@ -43,18 +44,35 @@ function rig(ask: CharmAsk, heard: string[], open: string[] = []) {
     session.onText('{"type":"listen","state":"stop"}');
     await vi.advanceTimersByTimeAsync(1_000);
   };
-  return { press, spoken, answers, turns, texts };
+  const tap = async (word: string) => {
+    session.onText(`{"type":"listen","state":"detect","text":"${word}"}`);
+    session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+  };
+  return { press, tap, spoken, answers, turns, texts, session };
 }
 
 describe("asks in a charm session", () => {
-  it("does not queue a new request behind an approval still waiting in the room: it says so", async () => {
-    const r = rig(QUESTION, ["what's the weather"], ["Approve Write TODO.md in notes-repo on the Mac?"]);
+  it("answers an approval still waiting in the room before any new request, and never queues one behind it", async () => {
+    const r = rig(QUESTION, ["what's the weather", "yes, go ahead"], [MAC]);
     await r.press();
     expect(r.turns).toEqual([]);
-    expect(r.spoken).toEqual(["Something is waiting for your OK in the console first. Ask me again once it's done."]);
-    expect(r.texts).toContainEqual(expect.objectContaining({ type: "alert", status: "Waiting for you", message: "Approve Write TODO.md in notes-repo on the Mac?" }));
+    expect(r.spoken).toEqual(["Write TODO.md in notes-repo on the Mac. Say approve or deny, or tap."]);
+    expect(r.texts).toContainEqual(expect.objectContaining({ type: "alert", status: "Approve?", message: "Write TODO.md in notes-repo on the Mac" }));
+    await r.press();
+    expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
   });
 
+  it("takes a tap on Approve or Deny, and says so when nothing waits", async () => {
+    const r = rig(QUESTION, [], [MAC]);
+    await r.tap("deny");
+    expect(r.answers).toEqual([{ requestId: "m1", optionId: "deny" }]);
+    expect(r.texts.some((t) => t.type === "stt")).toBe(false);
+    const none = rig(QUESTION, []);
+    await none.tap("approve");
+    expect(none.spoken).toEqual(["Nothing is waiting for your OK now."]);
+    expect(none.turns).toEqual([]);
+  });
 
   it("reads a question's options, asks again when unclear, and answers by voice", async () => {
     const r = rig(QUESTION, ["what's on my calendar", "hmm", "the work one"]);
@@ -79,13 +97,13 @@ describe("asks in a charm session", () => {
     expect(r.answers).toEqual([]);
   });
 
-  it("never approves by voice: says where to approve, shows an alert, and treats 'approve' as a new turn", async () => {
+  it("takes an approval from its own turn by voice, after showing it", async () => {
     const r = rig(APPROVAL, ["email dana the notes", "approve"]);
     await r.press();
-    expect(r.spoken).toEqual(["That needs your OK in the console or on Telegram: Send email to Dana"]);
-    expect(r.texts.some((t) => t.type === "alert" && t.message === "Send email to Dana")).toBe(true);
+    expect(r.spoken).toEqual(["Send email to Dana. Say approve or deny, or tap."]);
+    expect(r.texts.some((t) => t.type === "alert" && t.status === "Approve?" && t.message === "Send email to Dana")).toBe(true);
     await r.press();
-    expect(r.answers).toEqual([]);
-    expect(r.turns).toEqual(["email dana the notes", "approve"]);
+    expect(r.answers).toEqual([{ requestId: "a1", optionId: "approve" }]);
+    expect(r.turns).toEqual(["email dana the notes"]);
   });
 });
