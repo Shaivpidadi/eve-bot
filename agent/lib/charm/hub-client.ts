@@ -28,7 +28,7 @@ export function engineName(modelId: string): string {
 type Line = { type?: string; cursor?: number; data?: Record<string, unknown> };
 
 /** An `interaction.opened` fact as the charm needs it, or null when it is not one. */
-function askOf(data: Record<string, unknown>): CharmAsk | null {
+function askOf(data: Record<string, unknown>, cursor?: number): CharmAsk | null {
   const request = (data.request ?? {}) as { kind?: unknown; prompt?: unknown; title?: unknown; options?: unknown };
   if (typeof data.interactionId !== "string" || typeof request.prompt !== "string") return null;
   const options = Array.isArray(request.options) ? (request.options as { id?: unknown; label?: unknown }[]) : [];
@@ -38,6 +38,7 @@ function askOf(data: Record<string, unknown>): CharmAsk | null {
     prompt: request.prompt,
     ...(typeof request.title === "string" ? { title: request.title } : {}),
     options: options.flatMap((option) => (typeof option.id === "string" && typeof option.label === "string" ? [{ id: option.id, label: option.label }] : [])),
+    ...(typeof cursor === "number" ? { cursor } : {}),
   };
 }
 
@@ -101,7 +102,7 @@ export function httpHub(options: HubClientOptions): CharmHub {
           if (typeof data.kind === "string") kinds.set(part, data.kind);
           if ((kinds.get(part) ?? "text") === "text" && typeof data.delta === "string") yield { kind: "text", delta: data.delta };
         } else if (event.type === "interaction.opened") {
-          const ask = askOf(data);
+          const ask = askOf(data, event.cursor);
           if (ask !== null) yield { kind: "ask", ask };
         } else if (event.type === "turn.settled" || event.type === "turn.paused" || event.type === "session.ended") {
           if (data.outcome === "failed") throw new Error("The turn failed.");
@@ -135,7 +136,7 @@ export function httpHub(options: HubClientOptions): CharmHub {
       try {
         for await (const event of lines(await open(from, enough))) {
           if (event.type === "content.completed" && event.data?.kind === "text" && typeof event.data.value === "string") said.push(event.data.value.trim());
-          const ask = event.type === "interaction.opened" ? askOf(event.data ?? {}) : null;
+          const ask = event.type === "interaction.opened" ? askOf(event.data ?? {}, event.cursor) : null;
           if (ask !== null) waiting.set(ask.requestId, ask);
           if (event.type === "interaction.settled" && typeof event.data?.interactionId === "string") waiting.delete(event.data.interactionId);
           if (typeof event.cursor === "number" && event.cursor >= length) break;

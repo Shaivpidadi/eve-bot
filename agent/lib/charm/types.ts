@@ -24,6 +24,8 @@ export interface CharmAsk {
   readonly prompt: string;
   readonly title?: string;
   readonly options: readonly { readonly id: string; readonly label: string }[];
+  /** Where it opened in the room's stream: the charm's place there never moves past an ask still open. */
+  readonly cursor?: number;
 }
 
 export type HubEvent =

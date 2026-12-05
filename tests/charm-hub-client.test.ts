@@ -122,7 +122,7 @@ describe("httpHub", () => {
     const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([
       { kind: "text", delta: "Which one?" },
-      { kind: "ask", ask: { requestId: "ask-1", type: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }] } },
+      { kind: "ask", ask: { requestId: "ask-1", type: "question", prompt: "Which calendar?", options: [{ id: "w", label: "Work" }, { id: "h", label: "Home" }], cursor: 11 } },
       { kind: "done" },
     ]);
     expect(await collect(client.answer("ask-1", { optionId: "w" }, new AbortController().signal))).toEqual([{ kind: "text", delta: "Work it is." }, { kind: "done" }]);

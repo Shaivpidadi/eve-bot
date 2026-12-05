@@ -80,7 +80,7 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
   // Approvals still open in the room since the charm last heard it, read again before each new request.
   const since = prepared.heard ?? Number.MAX_SAFE_INTEGER;
   const waiting = async () => (await hub.news(since, AbortSignal.timeout(6_000))).waiting ?? [];
-  const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(hub.position()), waiting);
+  const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(Math.min(hub.position(), session.openAskCursor() ?? Number.MAX_SAFE_INTEGER)), waiting);
   // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
   const news = async () => {
     const { said, end, waiting = [] } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));

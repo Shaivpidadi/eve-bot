@@ -113,6 +113,11 @@ export class CharmSession {
     else this.meter = meter;
   }
 
+  /** Where an ask still open opened in the room, so the charm's place there stays before it; null when none is. */
+  openAskCursor(): number | null {
+    return this.pending?.cursor ?? null;
+  }
+
   /** Offers an approval found waiting when the charm connects: the next words or tap answer it. */
   offer(ask: CharmAsk): void {
     this.pending = ask;

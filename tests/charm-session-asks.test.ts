@@ -63,6 +63,15 @@ describe("asks in a charm session", () => {
     expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
   });
 
+  it("keeps its place in the room before an approval still open, so a later visit finds it", async () => {
+    const r = rig(QUESTION, ["yes"]);
+    r.session.offer({ ...MAC, cursor: 57 });
+    expect(r.session.openAskCursor()).toBe(57);
+    await r.press();
+    expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
+    expect(r.session.openAskCursor()).toBeNull();
+  });
+
   it("takes a tap on Approve or Deny, and says so when nothing waits", async () => {
     const r = rig(QUESTION, [], [MAC]);
     await r.tap("deny");
