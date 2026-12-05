@@ -32,6 +32,67 @@ index 866c2a7..3faab3f 100644
  
      /**
       * Start listening (event-based, thread-safe)
+diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
+index 9d1ff25..e58dfea 100644
+--- a/main/boards/common/i2c_device.cc
++++ b/main/boards/common/i2c_device.cc
+@@ -1,11 +1,25 @@
+ #include "i2c_device.h"
+ 
+ #include <esp_log.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ #define TAG "I2cDevice"
+ 
++// A bus shared with a touch panel can be busy for a moment, just after a reset
++// above all: try three times before giving up (and aborting, as before).
++#define I2C_TRY(call)                                                   \
++    do {                                                                \
++        esp_err_t err_ = ESP_FAIL;                                      \
++        for (int try_ = 0; try_ < 3 && err_ != ESP_OK; try_++) {        \
++            if (try_ > 0) vTaskDelay(pdMS_TO_TICKS(5));                 \
++            err_ = (call);                                              \
++        }                                                               \
++        ESP_ERROR_CHECK(err_);                                          \
++    } while (0)
++
+ I2cDevice::I2cDevice(i2c_master_bus_handle_t i2c_bus, uint8_t addr)
+     : i2c_bus_(i2c_bus), device_address_(addr) {
+     i2c_device_config_t i2c_device_cfg = {
+@@ -24,7 +38,7 @@ I2cDevice::I2cDevice(i2c_master_bus_handle_t i2c_bus, uint8_t addr)
+ 
+ void I2cDevice::WriteReg(uint8_t reg, uint8_t value) {
+     uint8_t buffer[2] = {reg, value};
+-    ESP_ERROR_CHECK(i2c_master_transmit(i2c_device_, buffer, 2, 100));
++    I2C_TRY(i2c_master_transmit(i2c_device_, buffer, 2, 100));
+ }
+ 
+ void I2cDevice::WriteRegs(uint8_t reg, const uint8_t* buffer, size_t length) {
+@@ -34,18 +48,18 @@ void I2cDevice::WriteRegs(uint8_t reg, const uint8_t* buffer, size_t length) {
+     }
+     tx[0] = reg;
+     memcpy(tx + 1, buffer, length);
+-    ESP_ERROR_CHECK(i2c_master_transmit(i2c_device_, tx, length + 1, 100));
++    I2C_TRY(i2c_master_transmit(i2c_device_, tx, length + 1, 100));
+     free(tx);
+ }
+ 
+ uint8_t I2cDevice::ReadReg(uint8_t reg) {
+     uint8_t buffer[1];
+-    ESP_ERROR_CHECK(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, 1, 100));
++    I2C_TRY(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, 1, 100));
+     return buffer[0];
+ }
+ 
+ void I2cDevice::ReadRegs(uint8_t reg, uint8_t* buffer, size_t length) {
+-    ESP_ERROR_CHECK(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, length, 100));
++    I2C_TRY(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, length, 100));
+ }
+ 
+ esp_err_t I2cDevice::ResetBus(const char* reason) {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 index 735d527..7b93836 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
@@ -49,7 +110,7 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..8cd78a7 100644
+index 88b2d83..e47966a 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -21,10 +21,19 @@
@@ -397,7 +458,7 @@ index 88b2d83..8cd78a7 100644
      }
  };
  
-@@ -157,48 +456,22 @@ private:
+@@ -157,52 +456,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -454,6 +515,28 @@ index 88b2d83..8cd78a7 100644
      }
  
      void InitializePowerSaveTimer() {
+-        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
++        // On battery it dims after a minute idle, and stays on: stock firmware
++        // powered it off after five minutes, and then neither a touch nor the
++        // top button could bring it back. Hold PWR 4 s to power it off.
++        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
+         power_save_timer_->OnEnterSleepMode([this]() {
+             GetDisplay()->SetPowerSaveMode(true);
+             GetBacklight()->SetBrightness(20);
+@@ -358,7 +634,12 @@ private:
+             .disp = lv_display_get_default(),
+             .handle = tp,
+         };
+-        lvgl_port_add_touch(&touch_cfg);
++        lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
++        // A touch wakes a dimmed screen, as the buttons do.
++        lv_indev_add_event_cb(indev, [](lv_event_t* e) {
++            auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(lv_event_get_user_data(e));
++            self->power_save_timer_->WakeUp();
++        }, LV_EVENT_PRESSED, this);
+         ESP_LOGI(TAG, "Touch panel initialized successfully");
+     }
+ 
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
 index 0000000..e965249

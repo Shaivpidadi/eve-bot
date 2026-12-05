@@ -27,7 +27,10 @@ full size and at the answering size, and frames become plain copies (about
 10 ms). Motion is whole pixels, so the idle breath is a 16 px rise and fall
 over 2.8 s, and LVGL scales only during the 300 ms move.
 
-**Swipes and the button.** As on Muse, sheets slide over the face:
+**Swipes and the button.** As on Muse, sheets come over the face. They wipe
+in from an edge rather than slide: a sliding sheet redraws the whole screen
+each frame, 25-50 ms on this chip, while a wipe draws only the strip its edge
+passed over, 2-4 ms, so it keeps up with the screen.
 
 | Do | Get |
 |---|---|
@@ -70,10 +73,16 @@ confused
 Back up the flash once before the first time
 (`esptool read-flash 0 0x1000000 backup.bin`).
 
+**Power.** On battery the screen dims after a minute idle, and a touch or a
+button wakes it. Stock firmware also powered the charm off after five
+minutes, after which only PWR could start it again; this build stays on. Hold
+PWR 4 s to power it off.
+
 ## Fixed upstream crashes
 
 On this board, stock xiaozhi 2.6.0 aborts when the AXP2101 power chip does
 not answer an I2C read or write in time: while polling the power button (in
 testing, about one wake in six) and when clearing its interrupt bits at boot
 (after a USB reset it could reboot in a loop). The patch retries those and
-goes on instead.
+goes on instead, and every I2C read and write gets three tries before it
+gives up.
