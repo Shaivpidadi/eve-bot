@@ -16,8 +16,8 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 |---|---|
 | Idle | The character, full size, centred; "Ready" at the top |
 | Listening | A red ring (#E53935) along the screen's edge; no text |
-| Your words heard | Ring off; your words at the bottom; a purple dot (#E07BFF) breathing every 1.6 s at the top |
-| Answering | The character eases up and shrinks (300 ms); the reply under it (#D8D2FF); a green dot (#6FF0BF) breathing every 0.96 s |
+| Your words heard | Ring off; the character eases up and shrinks; your words under it, in grey; a purple dot (#E07BFF) breathing every 1.6 s at the top |
+| Answering | The character stays up (it eases there in 300 ms); the reply under it (#D8D2FF), in 20 px text as Muse's small captions; a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | The character eases back; the text clears |
 
 **Smoothness.** LVGL draws up to 60 fps (the panel's rate; its 40 MHz QSPI
@@ -77,6 +77,15 @@ Back up the flash once before the first time
 button wakes it. Stock firmware also powered the charm off after five
 minutes, after which only PWR could start it again; this build stays on. Hold
 PWR 4 s to power it off.
+
+**QA over USB.** With the board on its USB cable, `qa.py` drives a small
+console in the firmware: it opens any sheet or app, sets the face's state,
+and saves the screen as a PNG, so a change to the screen can be checked
+without a finger on it:
+
+```sh
+python3 qa.py /dev/cu.usbmodem101 "status speaking" "chat assistant Hello." "snap:reply"
+```
 
 ## Fixed upstream crashes
 

@@ -110,10 +110,10 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..e47966a 100644
+index 88b2d83..048ad1d 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-@@ -21,10 +21,19 @@
+@@ -21,10 +21,20 @@
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
@@ -129,12 +129,18 @@ index 88b2d83..e47966a 100644
  #include <esp_lvgl_port.h>
  #include <lvgl.h>
 +#include "src/draw/lv_image_decoder_private.h"
++#include "muse_console.h"
 +#include "muse_panels.h"
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -58,21 +67,41 @@ public:
+@@ -56,23 +66,46 @@ public:
+         WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
+     }
  
++    // A battery is connected (status register 0x00, bit 3).
++    bool HasBattery() { return (ReadReg(0x00) & 0x08) != 0; }
++
      void EnablePowerButtonShortPressIrq() {
          ClearIrqStatus();
 -        WriteReg(0x41, ReadReg(0x41) | 0x08); // Enable AXP2101 PWRON short press IRQ
@@ -181,7 +187,7 @@ index 88b2d83..e47966a 100644
      }
  };
  
-@@ -125,6 +154,276 @@ public:
+@@ -125,6 +158,339 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -208,6 +214,7 @@ index 88b2d83..e47966a 100644
 +        if (ring_ == nullptr) return;
 +        if (!idle) panels_.Close();
 +        if (idle || listening) panels_.chat.Turn();
++        speaking_ = speaking;
 +        if (listening) {
 +            Phase(true, 0, false);
 +            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -220,19 +227,79 @@ index 88b2d83..e47966a 100644
 +
 +    bool Back() { return panels_.Back(); }
 +
++    // The screen as the panel shows it, the top layer (sheets, the ring, the
++    // dot) blended over the face: raw RGB565, rows top to bottom.
++    bool Snapshot(std::string& out, uint32_t& w, uint32_t& h) {
++        DisplayLockGuard lock(this);
++        lv_draw_buf_t* face = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB565);
++        if (face == nullptr) return false;
++        w = face->header.w;
++        h = face->header.h;
++        out.resize(w * h * 2);
++        for (uint32_t y = 0; y < h; y++) memcpy(&out[y * w * 2], face->data + y * face->header.stride, w * 2);
++        lv_draw_buf_destroy(face);
++        lv_draw_buf_t* top = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_ARGB8888);
++        if (top == nullptr) return true;
++        for (uint32_t y = 0; y < h && y < top->header.h; y++) {
++            for (uint32_t x = 0; x < w && x < top->header.w; x++) {
++                const uint8_t* t = top->data + y * top->header.stride + x * 4;   // B, G, R, A
++                if (t[3] == 0) continue;
++                uint16_t c;
++                memcpy(&c, &out[(y * w + x) * 2], 2);
++                uint32_t r = (c >> 11) * 255 / 31, g = ((c >> 5) & 63) * 255 / 63, b = (c & 31) * 255 / 31, a = t[3];
++                r = (t[2] * a + r * (255 - a)) / 255;
++                g = (t[1] * a + g * (255 - a)) / 255;
++                b = (t[0] * a + b * (255 - a)) / 255;
++                c = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
++                memcpy(&out[(y * w + x) * 2], &c, 2);
++            }
++        }
++        lv_draw_buf_destroy(top);
++        return true;
++    }
++
++    // The QA console's commands (muse_console.h): show <sheet>, status
++    // <idle|listening|speaking>, chat <user|assistant> <text>, emotion <name>.
++    std::string Qa(const std::string& line) {
++        auto space = line.find(' ');
++        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
++        if (verb == "status") {
++            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : Lang::Strings::STANDBY;
++            SetStatus(status);
++            return "ok";
++        }
++        if (verb == "chat") {
++            auto cut = rest.find(' ');
++            SetChatMessage(rest.substr(0, cut).c_str(), cut == std::string::npos ? "" : rest.substr(cut + 1).c_str());
++            return "ok";
++        }
++        if (verb == "emotion") {
++            SetEmotion(rest.c_str());
++            return "ok";
++        }
++        DisplayLockGuard lock(this);
++        if (verb == "show" && panels_.Qa(rest)) return "ok";
++        return "unknown: " + line;
++    }
++
 +    virtual void SetChatMessage(const char* role, const char* content) override {
 +        SpiLcdDisplay::SetChatMessage(role, content);
 +        DisplayLockGuard lock(this);
-+        panels_.chat.Record(role, content);
-+        // The words heard: the mic is done, and the answer is being thought of.
-+        if (ring_ != nullptr && strcmp(role, "user") == 0 && content != nullptr && content[0] != '\0') {
-+            Phase(false, 0xE07BFF, false);
++        bool user = strcmp(role, "user") == 0;
++        // Only what is said in a conversation is kept: not the hint at boot.
++        if (user || speaking_) panels_.chat.Record(role, content);
++        if (chat_message_label_ != nullptr) lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(user ? 0x8C8A99 : 0xD8D2FF), 0);
++        // The words heard: the mic is done, and the answer is being thought
++        // of. The character moves up, as for the answer, so they clear it.
++        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
++            Phase(false, 0xE07BFF, true);
 +        }
 +    }
 +
 +private:
 +    lv_obj_t* ring_ = nullptr;
 +    lv_obj_t* dot_ = nullptr;
++    bool speaking_ = false;
 +    bool up_ = false;
 +    muse::Panels panels_;
 +
@@ -265,6 +332,8 @@ index 88b2d83..e47966a 100644
 +        }
 +        if (chat_message_label_ != nullptr) {
 +            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 8 / 10);
++            // Muse's captions are small (16 px): 20 px here, not the 30 px text font.
++            lv_obj_set_style_text_font(chat_message_label_, &font_noto_sans_basic_20_4, 0);
 +            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
 +        }
 +        // The character bobs past its box: nothing on the face scrolls, and
@@ -458,7 +527,7 @@ index 88b2d83..e47966a 100644
      }
  };
  
-@@ -157,52 +456,29 @@ private:
+@@ -157,52 +523,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -523,7 +592,7 @@ index 88b2d83..e47966a 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +634,12 @@ private:
+@@ -358,7 +701,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -537,12 +606,33 @@ index 88b2d83..e47966a 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
+@@ -386,6 +734,11 @@ public:
+          InitializeTouch();
+         InitializeButtons();
+         InitializeTools();
++        static muse::Console console = {
++            [this](const std::string& line) { return display_->Qa(line); },
++            [this](std::string& raw, uint32_t& w, uint32_t& h) { return display_->Snapshot(raw, w, h); },
++        };
++        muse::StartConsole(&console);
+     }
+ 
+     virtual AudioCodec* GetAudioCodec() override {
+@@ -413,7 +766,7 @@ public:
+         }
+ 
+         level = pmic_->GetBatteryLevel();
+-        return true;
++        return pmic_->HasBattery();   // none: no battery icon, and About says so
+     }
+ 
+     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..e965249
+index 0000000..c3f2757
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,149 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -634,7 +724,8 @@ index 0000000..e965249
 +        if (lv_event_get_code(e) != LV_EVENT_RELEASED) return;   // it keeps the volume: once, at the end
 +        Board::GetInstance().GetAudioCodec()->SetOutputVolume(lv_slider_get_value(lv_event_get_target_obj(e)));
 +    });
-+    Slider(p, 180, "Brightness", 10, 100, board.GetBacklight()->brightness(), [](lv_event_t* e) {
++    // The brightness kept, not the dimmed one while it idles.
++    Slider(p, 180, "Brightness", 10, 100, Settings("display").GetInt("brightness", board.GetBacklight()->brightness()), [](lv_event_t* e) {
 +        int v = lv_slider_get_value(lv_event_get_target_obj(e));
 +        if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) Board::GetInstance().GetBacklight()->SetBrightness(v);
 +        if (lv_event_get_code(e) == LV_EVENT_RELEASED) Settings("display", true).SetInt("brightness", v);
@@ -681,10 +772,10 @@ index 0000000..e965249
 +inline void AboutPage(lv_obj_t* p) {
 +    int level = 0;
 +    bool charging = false, discharging = false;
-+    Board::GetInstance().GetBatteryLevel(level, charging, discharging);
++    bool battery = Board::GetInstance().GetBatteryLevel(level, charging, discharging);
 +    auto& wifi = WifiManager::GetInstance();
 +    Row(p, 84, "Version", esp_app_get_description()->version);
-+    Row(p, 128, "Battery", std::to_string(level) + (charging ? "%, charging" : "%"));
++    Row(p, 128, "Battery", !battery ? "none, on USB" : std::to_string(level) + (charging ? "%, charging" : "%"));
 +    Row(p, 172, "Address", wifi.IsConnected() ? wifi.GetIpAddress() : "offline");
 +    Row(p, 216, "Memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free");
 +    Row(p, 260, "Device", wifi.GetMacAddress());
