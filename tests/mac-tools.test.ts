@@ -32,4 +32,12 @@ describe("the mac tools' approval", () => {
     expect(await ask(["git", "push"])).toMatchObject({ type: "denied", reason: expect.stringContaining("not on this Mac's allowlist") });
     expect(await ask(["git", "commit", "-m", "x"], "/Users/me/.ssh")).toMatchObject({ type: "denied" });
   });
+
+  it("names the Mac in a Bot's brief, with what it allows", async () => {
+    const { hello } = await tools();
+    const mac = (await hello("default", "default.cli_a", { name: "Studio", allowlist }))!;
+    const { describeMac } = await import("../agent/lib/brief");
+    expect(describeMac(mac)).toContain('mac: "Studio", the owner\'s own Mac');
+    expect(describeMac(mac)).toContain("commands that only look: git status; that change: git commit");
+  });
 });
