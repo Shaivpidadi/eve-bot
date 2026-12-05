@@ -1,0 +1,26 @@
+import { defineDynamic, defineInstructions } from "eve/instructions";
+
+import { describeMac } from "../lib/brief";
+import { perTurn } from "../lib/dynamic";
+import { onlineMac } from "../lib/mac/hands";
+import { operator } from "../lib/session";
+
+/**
+ * The owner's paired Mac (docs/mac.md), when it is online. HQ has no Mac
+ * tools of its own: the Bots do (mac_run, mac_look, mac_do, mac_write). So
+ * HQ hands Mac work to a Bot as a job, rather than telling the owner it
+ * cannot reach their Mac. Resolved per turn: a Mac comes and goes.
+ */
+export default defineDynamic(async (ctx) => {
+  const content = await perTurn(ctx, async () => {
+    const mac = await onlineMac(operator(ctx).workspaceId);
+    if (mac === null) return null;
+    return [
+      "## The owner's Mac",
+      "",
+      `The owner's own Mac is paired and online. It is not the team's computer. You have no tools for it; your Bots do (mac_run, mac_look, mac_do, mac_write), through its companion. Work on that Mac (its files, its git repositories, its apps) is always a job: assign it to a Bot and run it, naming the folder or app in the brief. Never tell the owner you cannot reach their Mac while it is listed here. It does only what its allowlist names, and every change waits for the owner's approval.`,
+      describeMac(mac),
+    ].join("\n");
+  });
+  return content === null ? null : defineInstructions({ content });
+});
