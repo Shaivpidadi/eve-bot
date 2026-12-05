@@ -41,6 +41,14 @@ async function collect(events: AsyncIterable<HubEvent>): Promise<HubEvent[]> {
 }
 
 describe("httpHub", () => {
+  it("asks the hub what still waits in the room, approvals with Approve and Deny", async () => {
+    const fetcher = (async () => Response.json({ room: "charm", length: 9, pending: [{ requestId: "i1", kind: "approval", prompt: "Approve On the Mac: git commit?" }, { requestId: "q", kind: "question" }] })) as unknown as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    expect(await client.waiting!(new AbortController().signal)).toEqual([
+      { requestId: "i1", type: "approval", prompt: "Approve On the Mac: git commit?", options: [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] },
+    ]);
+  });
+
   it("brings news back with the approvals still waiting, not the ones answered", async () => {
     const opened = (id: string, title: string) => line("interaction.opened", { interactionId: id, request: { kind: "approval", prompt: title, title } });
     const { client } = hub([

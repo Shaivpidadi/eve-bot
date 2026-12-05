@@ -907,7 +907,9 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       let length = 0;
       for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
       if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
-      return json({ room, length });
+      // What still waits on a person here (approvals, questions), so a client that was away can offer it (the charm).
+      const pending = (state?.pending ?? []).map(({ requestId, kind, prompt }) => ({ requestId, kind, prompt }));
+      return json({ room, length, pending });
     }),
 
     /**

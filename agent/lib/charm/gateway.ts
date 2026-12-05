@@ -77,19 +77,19 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
       headers: { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" },
       body: JSON.stringify({ cursor }),
     }).catch(report);
-  // Approvals still open in the room since the charm last heard it, read again before each new request.
-  const since = prepared.heard ?? Number.MAX_SAFE_INTEGER;
-  const waiting = async () => (await hub.news(since, AbortSignal.timeout(6_000))).waiting ?? [];
+  // Approvals still open in the room, as the hub records them, read again before each new request.
+  const waiting = async () => (await hub.waiting?.(AbortSignal.timeout(6_000))) ?? [];
   const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(Math.min(hub.position(), session.openAskCursor() ?? Number.MAX_SAFE_INTEGER)), waiting);
   // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
   const news = async () => {
-    const { said, end, waiting = [] } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
+    const { said, end } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
+    const open = await waiting().catch(() => []);
     const last = said.at(-1);
     const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 157)}…` : text);
     // An approval that opened while it was away outranks news: it is offered, for a word or a tap to answer.
-    if (waiting.length > 0) session.offer(waiting.at(-1)!);
+    if (open.length > 0) session.offer(open.at(-1)!);
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
-    heard(end);
+    heard(Math.min(end, session.openAskCursor() ?? Number.MAX_SAFE_INTEGER));   // never past an ask still open
   };
   ws.on("message", (data, isBinary) => {
     const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);

@@ -147,6 +147,15 @@ export function httpHub(options: HubClientOptions): CharmHub {
       return { said: said.filter((text) => text !== ""), end: length, waiting: [...waiting.values()] };
     },
     position: () => cursor,
+    async waiting(signal) {
+      const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown }[] };
+      // eve's approvals offer Approve and Deny; the hub keeps only their id, kind and prompt.
+      return (body.pending ?? []).flatMap((p) =>
+        typeof p.requestId === "string" && typeof p.prompt === "string"
+          ? [{ requestId: p.requestId, type: String(p.kind ?? "question"), prompt: p.prompt, options: p.kind === "approval" ? [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] : [] }]
+          : [],
+      );
+    },
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
       const from = cursor;
       await call("/respond", { method: "POST", body: JSON.stringify({ responses: [{ requestId, ...response }] }), signal });
