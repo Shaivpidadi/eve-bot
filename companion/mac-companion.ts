@@ -51,7 +51,7 @@ function pair(hub: string, clientId: string): void {
   if (!secret.startsWith("bsk_")) throw new Error("Pipe the client's secret (bsk_…) in on stdin.");
   execFileSync("/usr/bin/security", ["add-generic-password", "-U", "-s", SERVICE, "-a", clientId, "-w", secret]);
   mkdirSync(home, { recursive: true });
-  writeFileSync(configPath, JSON.stringify({ hub: hub.replace(/\/+$/, ""), clientId, name: hostname().replace(/\.local$/, "") }, null, 2));
+  writeFileSync(configPath, JSON.stringify({ hub: hub.replace(/\/+$/, ""), clientId, name: hostname().split(".")[0] }, null, 2));
   log(`paired with ${hub} as ${clientId}; the secret is in the Keychain (${SERVICE}).`);
 }
 
