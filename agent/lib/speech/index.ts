@@ -7,6 +7,9 @@
  * whisper.cpp server or Speaches also speak. Hosted and local differ by
  * address and key, set in Settings (Voice).
  */
+/** Words people say to eve, for a transcription model that takes a prompt (OpenAI-compatible servers). */
+export const VOCABULARY = "Ask HQ to do it on my Mac, in the notes repo. Approve. Deny. Yes, go ahead.";
+
 export interface Speech {
   readonly name: string;
   transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string }): Promise<{ readonly text: string }>;
@@ -103,6 +106,9 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
       form.append("file", new Blob([audio.slice()], { type: mime }), `speech.${extension(mime)}`);
       form.append("model", config.sttModel);
       if (options.language) form.append("language", options.language);
+      // Whisper reads this as what came before: it spells eve's own words ("Mac", not "map";
+      // "approve", not "a proof") and holds it to the language people speak to it in.
+      form.append("prompt", VOCABULARY);
       const response = await send("/audio/transcriptions", { method: "POST", body: form });
       if (!response.ok) throw await failure(response, "transcribe it");
       const body = (await response.json().catch(() => null)) as { text?: unknown } | null;

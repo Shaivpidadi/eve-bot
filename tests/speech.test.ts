@@ -31,6 +31,7 @@ describe("the OpenAI-compatible adapter", () => {
     const form = calls[0]!.init.body as FormData;
     expect(form.get("model")).toBe("whisper-1");
     expect((form.get("file") as File).name).toBe("speech.webm");
+    expect(form.get("prompt")).toContain("on my Mac");
   });
 
   it("speaks: JSON in, audio bytes out", async () => {
