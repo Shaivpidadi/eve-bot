@@ -773,17 +773,108 @@ index 0000000..0c140a6
 +};
 +
 +}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
+new file mode 100644
+index 0000000..e19aa48
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++#include <driver/usb_serial_jtag.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <mbedtls/base64.h>
++
++#include <cstdio>
++#include <functional>
++#include <string>
++
++// A QA console on the USB cable, so a test on the computer the board is
++// plugged into can see the screen and put it in any state without touching
++// it. One command a line:
++//
++//   snap        the screen: "SNAP SIZE <w> <h>", RGB565 run-length pairs in base64 lines
++//               "SNAP <chunk>", then "SNAP END <bytes>"
++//   <other>     handed to `run`, whose answer comes back as "QA <answer>"
++namespace muse {
++
++struct Console {
++    std::function<std::string(const std::string&)> run;
++    std::function<bool(std::string&, uint32_t&, uint32_t&)> snap;
++};
++
++inline void Snap(Console* console) {
++    std::string raw;
++    uint32_t w = 0, h = 0;
++    if (!console->snap(raw, w, h)) {
++        printf("SNAP FAIL\n");
++        return;
++    }
++    printf("SNAP SIZE %u %u\n", (unsigned)w, (unsigned)h);
++    // Run-length: (count, colour) pairs of 16-bit words. A screen is mostly
++    // flat colour, so it shrinks tenfold, and the console is slow.
++    std::string rle;
++    const uint16_t* px = (const uint16_t*)raw.data();
++    size_t count = raw.size() / 2;
++    for (size_t i = 0; i < count;) {
++        size_t run = 1;
++        while (i + run < count && run < 65535 && px[i + run] == px[i]) run++;
++        uint16_t pair[2] = {(uint16_t)run, px[i]};
++        rle.append((const char*)pair, 4);
++        i += run;
++    }
++    raw.swap(rle);
++    unsigned char line[820];
++    for (size_t at = 0; at < raw.size(); at += 600) {
++        size_t n = 0;
++        size_t len = raw.size() - at < 600 ? raw.size() - at : 600;
++        mbedtls_base64_encode(line, sizeof(line) - 1, &n, (const unsigned char*)raw.data() + at, len);
++        line[n] = '\0';
++        printf("SNAP %s\n", line);
++    }
++    printf("SNAP END %u\n", (unsigned)raw.size());
++}
++
++inline void ConsoleTask(void* arg) {
++    auto* console = static_cast<Console*>(arg);
++    std::string line;
++    uint8_t buffer[64];
++    while (true) {
++        int n = usb_serial_jtag_read_bytes(buffer, sizeof(buffer), portMAX_DELAY);
++        for (int i = 0; i < n; i++) {
++            char c = (char)buffer[i];
++            if (c != '\n' && c != '\r') {
++                if (line.size() < 512) line += c;
++                continue;
++            }
++            if (line == "snap") Snap(console);
++            else if (!line.empty()) printf("QA %s\n", console->run(line).c_str());
++            line.clear();
++        }
++    }
++}
++
++// Starts the console; `console` lives as long as the board.
++inline void StartConsole(Console* console) {
++    usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 1024, .rx_buffer_size = 512};
++    if (usb_serial_jtag_driver_install(&config) != ESP_OK) return;
++    xTaskCreate(ConsoleTask, "qa_console", 6144, console, 2, nullptr);
++}
++
++}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..9480954
+index 0000000..2e8c27d
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,145 @@
 +#pragma once
 +
 +#include "muse_apps.h"
 +#include "muse_chat.h"
 +
++#include <string>
 +#include <vector>
 +
 +namespace muse {
@@ -809,6 +900,22 @@ index 0000000..9480954
 +            return false;
 +        }
 +        return true;
++    }
++
++    // For the QA console: what a swipe or a tap opens (face, chat, apps,
++    // settings, wifi, about); false for a name it does not know.
++    bool Qa(const std::string& what) {
++        static const char* apps[] = {"chat-app", "settings", "wifi", "about"};
++        Close();
++        if (what == "face") return true;
++        if (what == "chat") return Show(chat.Open(lv_layer_top()), false), true;
++        for (int i = 0; i < 4; i++) {
++            if (what != apps[i] && !(what == "apps" && i == 0)) continue;
++            Show(Grid(), true);
++            if (what != "apps") Open(i);
++            return true;
++        }
++        return false;
 +    }
 +
 +    void Close() {
