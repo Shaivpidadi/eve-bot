@@ -1,0 +1,117 @@
+import { createHash } from "node:crypto";
+
+import { readDoc, updateDoc, writeDoc, listDocs } from "../store";
+import { parseAllowlist, type Allowlist } from "./allowlist";
+import { applyCall, queueCall, readCall, type MacCall } from "./calls";
+
+/**
+ * A paired Mac from the hub's side (plan M1.2, M3.2.b; decision 0004). The
+ * companion signs in as an API client with the `hands:mac` scope, so the
+ * client id is the Mac's id and disabling the client disconnects it. It says
+ * hello with its allowlist, polls for calls, and posts each result.
+ *
+ * Calls wait in a small index per Mac, so a poll reads one document and
+ * never lists the store.
+ */
+export interface MacComputer {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly name: string;
+  readonly version: string;
+  readonly allowlist: Allowlist;
+  /** sha256 of the ruleset, so a change since the last hello shows. */
+  readonly allowlistHash: string;
+  readonly helloAt: string;
+  readonly seenAt: string;
+}
+
+/** A Mac that polled this recently is online. */
+export const ONLINE_MS = 20_000;
+
+const computerKey = (workspaceId: string, id: string) => `mac/computers/${workspaceId}/${id}.json`;
+const pendingKey = (workspaceId: string, id: string) => `mac/pending/${workspaceId}/${id}.json`;
+
+export const isOnline = (mac: MacComputer, now = Date.now()) => now - Date.parse(mac.seenAt) < ONLINE_MS;
+
+/** Records a companion's hello; null when its allowlist is not one. */
+export async function hello(workspaceId: string, id: string, body: { name?: unknown; version?: unknown; allowlist?: unknown }, now = Date.now()): Promise<MacComputer | null> {
+  const allowlist = parseAllowlist(body.allowlist);
+  if (allowlist === null) return null;
+  const at = new Date(now).toISOString();
+  const mac: MacComputer = {
+    id,
+    workspaceId,
+    name: typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim().slice(0, 80) : "Mac",
+    version: typeof body.version === "string" ? body.version.slice(0, 40) : "",
+    allowlist,
+    allowlistHash: createHash("sha256").update(JSON.stringify(allowlist)).digest("hex"),
+    helloAt: at,
+    seenAt: at,
+  };
+  await writeDoc(computerKey(workspaceId, id), mac);
+  return mac;
+}
+
+export async function readMac(workspaceId: string, id: string): Promise<MacComputer | null> {
+  return (await readDoc<MacComputer>(computerKey(workspaceId, id)))?.value ?? null;
+}
+
+/** The workspace's paired Macs, most recently seen first. */
+export async function pairedMacs(workspaceId: string): Promise<MacComputer[]> {
+  return (await listDocs<MacComputer>(`mac/computers/${workspaceId}/`)).sort((a, b) => b.seenAt.localeCompare(a.seenAt));
+}
+
+/** The Mac a Bot uses: the most recently seen one that is online. */
+export async function onlineMac(workspaceId: string, now = Date.now()): Promise<MacComputer | null> {
+  return (await pairedMacs(workspaceId)).find((mac) => isOnline(mac, now)) ?? null;
+}
+
+/**
+ * A poll: marks the Mac seen, and claims what waits for it (at most `max`).
+ * An expired call is marked so and never handed out.
+ */
+export async function poll(workspaceId: string, id: string, max = 4, now = Date.now()): Promise<MacCall[]> {
+  await updateDoc<MacComputer>(computerKey(workspaceId, id), (mac) => (mac === null ? null : { ...mac, seenAt: new Date(now).toISOString() }));
+  const ids = (await readDoc<{ ids: string[] }>(pendingKey(workspaceId, id)))?.value.ids ?? [];
+  const claimed: MacCall[] = [];
+  const gone: string[] = [];
+  for (const callId of ids) {
+    if (claimed.length >= max) break;
+    const call = await applyCall(workspaceId, callId, { type: "claim" }, now);
+    gone.push(callId);
+    // A late call comes back expired from the claim itself; one claimed or settled elsewhere is left alone.
+    if (call?.state === "claimed") claimed.push(call);
+  }
+  if (gone.length > 0) await updateDoc<{ ids: string[] }>(pendingKey(workspaceId, id), (current) => ({ ids: (current?.ids ?? []).filter((x) => !gone.includes(x)) }));
+  return claimed;
+}
+
+/** A companion's answer to a call it claimed; null when the call is not its own or no longer waits. */
+export async function postResult(workspaceId: string, id: string, callId: string, body: { ok?: unknown; result?: unknown; error?: unknown }, now = Date.now()): Promise<MacCall | null> {
+  const call = await readCall(workspaceId, callId);
+  if (call === null || call.computerId !== id) return null;
+  const event = body.ok === true ? { type: "finish" as const, result: body.result ?? null } : { type: "fail" as const, error: typeof body.error === "string" ? body.error.slice(0, 4_000) : "The Mac could not do it." };
+  return applyCall(workspaceId, callId, event, now);
+}
+
+export type MacAnswer = { readonly ok: true; readonly result: unknown } | { readonly ok: false; readonly error: string };
+
+/** Sends one call to a Mac and waits for its answer, reading back with backoff (plan M1.3). */
+export async function callMac(input: { workspaceId: string; mac: MacComputer; tool: string; args: unknown; change: boolean; actionId?: string | null; timeoutMs?: number; signal?: AbortSignal }): Promise<MacAnswer> {
+  const timeoutMs = input.timeoutMs ?? 90_000;
+  const call = await queueCall({ workspaceId: input.workspaceId, computerId: input.mac.id, tool: input.tool, args: input.args, change: input.change, actionId: input.actionId ?? null, timeoutMs });
+  await updateDoc<{ ids: string[] }>(pendingKey(input.workspaceId, input.mac.id), (current) => ({ ids: [...(current?.ids ?? []), call.id] }));
+  let wait = 250;
+  while (!input.signal?.aborted) {
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    wait = Math.min(wait * 1.5, 2_000);
+    const now = await readCall(input.workspaceId, call.id);
+    if (now?.state === "done") return { ok: true, result: now.result };
+    if (now?.state === "failed") return { ok: false, error: now.error ?? "The Mac could not do it." };
+    if (now === null || now.state === "expired" || Date.now() > Date.parse(call.deadline)) {
+      await applyCall(input.workspaceId, call.id, { type: "expire" });
+      return { ok: false, error: "The Mac did not answer in time: it may be asleep, or its companion stopped." };
+    }
+  }
+  return { ok: false, error: "Cancelled." };
+}
