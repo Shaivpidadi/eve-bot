@@ -4,6 +4,7 @@
  *
  *   npm run companion -- pair http://127.0.0.1:3000 <client id>   (the secret is read from stdin into the Keychain)
  *   npm run companion                                              (runs: hello, then polls)
+ *   npm run companion -- install                                   (starts it at login and keeps it running)
  *
  * It signs in as an API client with only the `hands:mac` scope, keeps the
  * secret in the login Keychain, and trades it for a token that lasts minutes.
@@ -12,7 +13,7 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
@@ -103,7 +104,8 @@ async function run(): Promise<void> {
       idle = calls.length > 0 ? 0 : idle + 1;
     } catch (error) {
       log(`poll failed: ${error instanceof Error ? error.message : String(error)}`);
-      if (error instanceof Error && error.message.includes("revoked")) process.exit(2);
+      // Revoked: stop for good (exit 0, so launchd does not start it again). Anything else is retried.
+      if (error instanceof Error && error.message.includes("revoked")) process.exit(0);
       idle = 10;
     }
     // Quick while there is work, then every 2 to 5 s, with jitter so many Macs never poll in step.
@@ -112,7 +114,62 @@ async function run(): Promise<void> {
   }
 }
 
+/** A LaunchAgent that starts it at login and keeps it running: the Mac stays reachable, as a cloud computer is. */
+const LABEL = "com.eve-bot.companion";
+const plist = join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
+
+async function install(): Promise<void> {
+  // One bundled file beside the config: macOS keeps a background job out of ~/Desktop and ~/Documents,
+  // where a checkout often lives, and it would wait there forever for a prompt it cannot show.
+  const { buildSync } = await import("esbuild");
+  const bundle = join(home, "companion.mjs");
+  mkdirSync(home, { recursive: true });
+  buildSync({ entryPoints: [join(process.cwd(), "companion", "mac-companion.ts")], bundle: true, platform: "node", format: "esm", target: "node20", outfile: bundle, logLevel: "error" });
+  const logFile = join(homedir(), "Library", "Logs", "eve-bot-companion.log");
+  const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const args = [process.execPath, bundle, "run"].map((arg) => `    <string>${xml(arg)}</string>`).join("\n");
+  mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${LABEL}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>WorkingDirectory</key><string>${xml(home)}</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ThrottleInterval</key><integer>15</integer>
+  <key>StandardOutPath</key><string>${xml(logFile)}</string>
+  <key>StandardErrorPath</key><string>${xml(logFile)}</string>
+</dict>
+</plist>
+`);
+  const domain = `gui/${process.getuid?.() ?? 501}`;
+  try {
+    execFileSync("/bin/launchctl", ["bootout", domain, plist], { stdio: "ignore" });
+  } catch {
+    // Not loaded yet.
+  }
+  execFileSync("/bin/launchctl", ["bootstrap", domain, plist]);
+  log(`installed: it starts at login and restarts if it stops; log in ${logFile}`);
+}
+
+function uninstall(): void {
+  try {
+    execFileSync("/bin/launchctl", ["bootout", `gui/${process.getuid?.() ?? 501}`, plist], { stdio: "ignore" });
+  } catch {
+    // Not loaded.
+  }
+  rmSync(plist, { force: true });
+  log("uninstalled: it no longer starts at login.");
+}
+
 const [command, ...rest] = process.argv.slice(2);
 if (command === "pair") pair(rest[0] ?? "", rest[1] ?? "");
+else if (command === "install") install().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
+else if (command === "uninstall") uninstall();
 else if (command === undefined || command === "run") run().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
-else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id>  (secret on stdin)"), process.exit(64));
+else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall"), process.exit(64));

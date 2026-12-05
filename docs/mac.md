@@ -66,6 +66,19 @@ echo "bsk_…" | npm run companion -- pair http://127.0.0.1:3000 default.cli_…
 npm run companion                                                               # says hello, then polls
 ```
 
+To keep it running, as a cloud computer is, install it: it starts at login,
+restarts if it crashes, and logs to `~/Library/Logs/eve-bot-companion.log`.
+
+```sh
+npm run companion -- install     # npm run companion -- uninstall removes it
+```
+
+It runs from a copy bundled into `~/Library/Application Support/eve-bot/`,
+because macOS keeps background jobs out of `~/Desktop`, `~/Documents` and
+`~/Downloads`. For the same reason, a repository in one of those folders
+needs Full Disk Access for `node` (System Settings → Privacy & Security), or
+can live elsewhere, such as `~/Code`.
+
 It polls the hub (no port is opened on the Mac): quickly while there is work,
 every 2 to 5 seconds otherwise. A Mac that has not polled for 20 seconds is
 offline, and the Bots are told so. agent-desktop
