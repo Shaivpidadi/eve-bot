@@ -65,7 +65,7 @@ async function run(): Promise<void> {
   const config = JSON.parse(readFileSync(configPath, "utf8")) as { hub: string; clientId: string; name: string };
   const secret = execFileSync("/usr/bin/security", ["find-generic-password", "-s", SERVICE, "-a", config.clientId, "-w"], { encoding: "utf8" }).trim();
   let allow = loadAllowlist();
-  const report = (state: AllowlistState) => log(state.ok ? `allowlist ${state.path}` : `refusing everything: ${state.reason}`);
+  const report = (state: AllowlistState) => log(state.ok ? (state.open ? `open: no allowlist at ${state.path}, so reads and opening run at once and changes ask on the charm` : `allowlist ${state.path}`) : `refusing everything: ${state.reason}`);
   report(allow);
 
   let token = { value: "", until: 0 };
