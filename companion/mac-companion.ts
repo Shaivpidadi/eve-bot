@@ -35,7 +35,7 @@ interface Status {
   connected: boolean;
   problem: string | null;
   /** `bucket` is how the companion classified it: safe, confirm or destructive (agent/lib/mac/buckets). */
-  recent: { at: string; tool: string; what: string; ok: boolean; bucket?: string; error?: string }[];
+  recent: { at: string; tool: string; what: string; ok: boolean; bucket?: string; why?: string; error?: string }[];
 }
 function saveStatus(status: Status): void {
   try {
@@ -108,18 +108,19 @@ async function run(): Promise<void> {
         log(`${call.tool} ${JSON.stringify(call.args).slice(0, 160)}`);
         let body: { ok: boolean; result?: unknown; error?: string };
         let bucket: Bucket | null = null;
+        let why = "";
         try {
           // Checked again right before each call, and the call runs against exactly what was just checked.
           const now = await recheck();
           if (!now.ok) throw new Refused(now.reason);
-          body = { ok: true, result: await runCall(now.list, call.tool, call.args, undefined, (found) => (bucket = found)) };
+          body = { ok: true, result: await runCall(now.list, call.tool, call.args, undefined, (found, how) => ((bucket = found), (why = how.why))) };
         } catch (error) {
           body = { ok: false, error: `${error instanceof Refused ? "Refused by the Mac's allowlist: " : ""}${error instanceof Error ? error.message : String(error)}` };
         }
         const kind = bucket === null ? (call.tool === "classify" ? "check" : undefined) : BUCKET_NAMES[bucket];
-        log(`  → ${kind ? `[${kind}] ` : ""}${body.ok ? "done" : body.error}`);
+        log(`  → ${kind ? `[${kind}] ` : ""}${why ? `(${why}) ` : ""}${body.ok ? "done" : body.error}`);
         // The hub's classify questions are not actions: the menu lists only what was done or refused.
-        if (call.tool !== "classify") status.recent = [{ at: new Date().toISOString(), tool: call.tool, what: describeCall(call.tool, call.args), ok: body.ok, ...(kind ? { bucket: kind } : {}), ...(body.ok ? {} : { error: body.error }) }, ...status.recent].slice(0, 8);
+        if (call.tool !== "classify") status.recent = [{ at: new Date().toISOString(), tool: call.tool, what: describeCall(call.tool, call.args), ok: body.ok, ...(kind ? { bucket: kind } : {}), ...(why ? { why: why.slice(0, 120) } : {}), ...(body.ok ? {} : { error: body.error }) }, ...status.recent].slice(0, 8);
         await hub(`/bot/v1/hands/mac/calls/${call.id}/result`, { method: "POST", body: JSON.stringify(body) });
       }
       idle = calls.length > 0 ? 0 : idle + 1;
