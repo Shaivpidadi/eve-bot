@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..ed36ebf 100644
+index 88b2d83..509337d 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -209,7 +209,7 @@ index 88b2d83..ed36ebf 100644
      }
  };
  
-@@ -125,6 +160,518 @@ public:
+@@ -125,6 +160,615 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -410,6 +410,7 @@ index 88b2d83..ed36ebf 100644
 +
 +private:
 +    lv_obj_t* ring_ = nullptr;
++    lv_obj_t* rings_[4] = {};
 +    lv_obj_t* dot_ = nullptr;
 +    lv_obj_t* approve_bar_ = nullptr;
 +    bool approving_ = false;
@@ -441,11 +442,32 @@ index 88b2d83..ed36ebf 100644
 +        Application::GetInstance().SendTappedWord(approve ? "approve" : "deny");
 +    }
 +
++    // The buttons, and the question moving up over them, each come in a frame of their own once
++    // the character has eased up: all three in one frame took 18-30 ms, a dropped frame.
++    lv_timer_t* approve_steps_ = nullptr;
 +    void ShowApprove(bool on) {
 +        if (approve_bar_ == nullptr) return;
++        if (approve_steps_ != nullptr) {
++            lv_timer_delete(approve_steps_);
++            approve_steps_ = nullptr;
++        }
 +        approving_ = on;
-+        lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
-+        if (bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(bottom_bar_, on ? 110 : 36, 0);   // the question sits above the buttons
++        if (!on || !lv_obj_has_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
++            lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
++            if (bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(bottom_bar_, on ? 110 : 36, 0);   // the question sits above the buttons
++            return;
++        }
++        approve_steps_ = lv_timer_create([](lv_timer_t* t) {
++            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            if (lv_obj_has_flag(self->approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
++                lv_obj_remove_flag(self->approve_bar_, LV_OBJ_FLAG_HIDDEN);
++                lv_timer_set_period(t, LV_DEF_REFR_PERIOD);
++                return;
++            }
++            if (self->bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(self->bottom_bar_, 110, 0);
++            self->approve_steps_ = nullptr;
++            lv_timer_delete(t);
++        }, up_ ? 0 : 320, this);   // the ease up takes 300 ms
 +    }
 +    bool speaking_ = false;
 +    bool up_ = false;
@@ -454,15 +476,33 @@ index 88b2d83..ed36ebf 100644
 +    void SetupMuseFace() {
 +        DisplayLockGuard lock(this);
 +        int edge = LV_HOR_RES * 22 / 1000;   // 2.2% of the short side, as Muse's ring
-+        ring_ = lv_obj_create(lv_layer_top());
++        // Four windows along the edges onto one rounded border: shown or hidden, only they redraw
++        // (about 50K pixels), not the whole screen under one border (165K, 26 ms: a dropped frame).
++        int band = 48;   // the corner's radius (44), and a little
++        const lv_area_t windows[4] = {{0, 0, LV_HOR_RES, band}, {0, LV_VER_RES - band, LV_HOR_RES, band},
++                                      {0, band, edge, LV_VER_RES - 2 * band}, {LV_HOR_RES - edge, band, edge, LV_VER_RES - 2 * band}};   // x, y, w, h
++        ring_ = lv_obj_create(lv_layer_top());   // holds nothing: never shown, only the first window's place in the layer
 +        lv_obj_remove_style_all(ring_);
-+        lv_obj_set_size(ring_, LV_HOR_RES, LV_VER_RES);
-+        lv_obj_set_style_radius(ring_, 44, 0);   // the panel's rounded corners
-+        lv_obj_set_style_border_width(ring_, edge, 0);
-+        lv_obj_set_style_border_color(ring_, lv_color_hex(0xE53935), 0);
-+        lv_obj_set_style_border_opa(ring_, LV_OPA_COVER, 0);
-+        lv_obj_remove_flag(ring_, LV_OBJ_FLAG_CLICKABLE);
-+        lv_obj_add_flag(ring_, LV_OBJ_FLAG_HIDDEN);
++        lv_obj_set_size(ring_, 0, 0);
++        for (int i = 0; i < 4; i++) {
++            lv_obj_t* w = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(w);
++            lv_obj_set_pos(w, windows[i].x1, windows[i].y1);
++            lv_obj_set_size(w, windows[i].x2, windows[i].y2);
++            lv_obj_remove_flag(w, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
++            lv_obj_add_flag(w, LV_OBJ_FLAG_HIDDEN);
++            lv_obj_t* border = lv_obj_create(w);   // the whole screen's border, clipped to the window
++            lv_obj_remove_style_all(border);
++            lv_obj_set_size(border, LV_HOR_RES, LV_VER_RES);
++            lv_obj_set_pos(border, -windows[i].x1, -windows[i].y1);
++            lv_obj_set_style_radius(border, 44, 0);   // the panel's rounded corners
++            lv_obj_set_style_border_width(border, edge, 0);
++            lv_obj_set_style_border_color(border, lv_color_hex(0xE53935), 0);
++            lv_obj_set_style_border_opa(border, LV_OPA_COVER, 0);
++            lv_obj_remove_flag(border, LV_OBJ_FLAG_CLICKABLE);
++            rings_[i] = w;
++        }
 +
 +        dot_ = lv_obj_create(lv_layer_top());
 +        lv_obj_remove_style_all(dot_);
@@ -527,9 +567,62 @@ index 88b2d83..ed36ebf 100644
 +            lv_image_set_scale(emoji_image_, base_);
 +            return;
 +        }
-+        const lv_image_dsc_t* want = base_ == kSmall ? found->small : found->full;
++        // In between, a copy resampled at this frame's size, shown unscaled: LVGL's own
++        // scaling took 25-40 ms a frame here, the copy at most 5 ms.
++        const lv_image_dsc_t* want = base_ == kSmall ? found->small : base_ == 256 ? found->full : Resampled(found, base_);
++        if (want == nullptr) want = found->full;   // no room for it: LVGL scales, as before
 +        if (lv_image_get_src(emoji_image_) != want) lv_image_set_src(emoji_image_, want);
-+        lv_image_set_scale(emoji_image_, base_ == kSmall ? 256 : base_);
++        lv_image_set_scale(emoji_image_, want == found->full ? base_ : 256);
++    }
++
++    // The frame being eased: two headers over one buffer in PSRAM, used in turn so LVGL
++    // sees a new image (and its new size) every frame. Drawn by the LVGL task that writes it.
++    struct Flat;
++    lv_image_dsc_t work_[2] = {};
++    int work_next_ = 0;
++    uint16_t* work_px_ = nullptr;
++    size_t work_cap_ = 0;
++    Flat* working_ = nullptr;
++
++    const lv_image_dsc_t* Resampled(Flat* flat, int32_t scale) {
++        const lv_image_dsc_t* full = flat->full;
++        int fw = full->header.w, fh = full->header.h;
++        int w = std::max(1, (int)(fw * scale / 256)), h = std::max(1, (int)(fh * scale / 256));
++        size_t need = (size_t)fw * fh * 2;
++        if (work_cap_ < need) {
++            heap_caps_free(work_px_);
++            work_px_ = static_cast<uint16_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
++            work_cap_ = work_px_ != nullptr ? need : 0;
++            if (work_px_ == nullptr) return nullptr;
++        }
++        int64_t began = esp_timer_get_time();
++        static uint16_t xs[512];
++        if (w > 512) return nullptr;
++        for (int x = 0; x < w; x++) xs[x] = (uint16_t)((x * 2 + 1) * fw / (w * 2));   // nearest, from the pixel's centre
++        auto* src = reinterpret_cast<const uint16_t*>(full->data);
++        for (int y = 0; y < h; y++) {
++            const uint16_t* row = src + (size_t)((y * 2 + 1) * fh / (h * 2)) * fw;
++            uint16_t* out = work_px_ + (size_t)y * w;
++            int x = 0;
++            if (((uintptr_t)out & 2) != 0) out[x] = row[xs[x]], x++;
++            for (auto* pair = reinterpret_cast<uint32_t*>(out + x); x + 1 < w; x += 2) *pair++ = row[xs[x]] | ((uint32_t)row[xs[x + 1]] << 16);   // two pixels a store
++            if (x < w) out[x] = row[xs[x]];
++        }
++        uint32_t took = (uint32_t)(esp_timer_get_time() - began);
++        if (took > perf_.resampleUs) perf_.resampleUs = took;
++        lv_image_dsc_t* dsc = &work_[work_next_];
++        work_next_ ^= 1;
++        lv_image_cache_drop(dsc);
++        *dsc = lv_image_dsc_t{};
++        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
++        dsc->header.cf = LV_COLOR_FORMAT_RGB565;
++        dsc->header.w = w;
++        dsc->header.h = h;
++        dsc->header.stride = w * 2;
++        dsc->data_size = w * h * 2;
++        dsc->data = reinterpret_cast<const uint8_t*>(work_px_);
++        working_ = flat;
++        return dsc;
 +    }
 +
 +    // Making room for a reply, t from 0 (full size, centred) to 256 (up and small).
@@ -567,6 +660,7 @@ index 88b2d83..ed36ebf 100644
 +    std::map<const void*, Flat> flat_;
 +
 +    Flat* FlatFor(const void* shown) {
++        if (working_ != nullptr && (shown == &work_[0] || shown == &work_[1])) return working_;
 +        for (auto& [src, flat] : flat_) {
 +            if (shown == src || shown == flat.full || shown == flat.small) return &flat;
 +        }
@@ -646,7 +740,8 @@ index 88b2d83..ed36ebf 100644
 +
 +    // Every emotion made ready soon after start, one at a time while it idles,
 +    // so a new emotion mid-conversation never stops the screen to decode it.
-+    // About 150 KB of PSRAM each; it stops while 1.5 MB is still free, and the rest are made when first shown.
++    // About 150 KB of PSRAM each, and kept once made: one first shown later would cost the same
++    // memory and stop the screen for 130 ms to decode. It stops only while 768 KB is still free.
 +    size_t prepared_ = 0;
 +    lv_timer_t* preparing_ = nullptr;
 +    void PrepareEmotions() {
@@ -657,7 +752,7 @@ index 88b2d83..ed36ebf 100644
 +                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused"};
 +            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
 +            auto faces = static_cast<LvglTheme*>(self->current_theme_)->emoji_collection();
-+            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 1536 * 1024) {
++            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 768 * 1024) {
 +                auto* image = faces->GetEmojiImage(names[self->prepared_++]);
 +                if (image == nullptr || image->IsGif() || self->FlatFor(image->image_dsc()) != nullptr) continue;
 +                // Not while it talks, a sheet slides, or the character moves up or down: a decode would stop that.
@@ -685,11 +780,12 @@ index 88b2d83..ed36ebf 100644
 +        // Flattened over the old background: put the PNG back, then make them again.
 +        const void* shown = emoji_image_ != nullptr ? lv_image_get_src(emoji_image_) : nullptr;
 +        for (auto& [src, flat] : flat_) {
-+            if (shown == flat.full || shown == flat.small) lv_image_set_src(emoji_image_, src);
++            if (shown == flat.full || shown == flat.small || (working_ == &flat && (shown == &work_[0] || shown == &work_[1]))) lv_image_set_src(emoji_image_, src);
 +            Free(flat.full);
 +            Free(flat.small);
 +        }
 +        flat_.clear();
++        working_ = nullptr;
 +        Flatten();
 +        PrepareEmotions();
 +    }
@@ -697,7 +793,7 @@ index 88b2d83..ed36ebf 100644
 +private:
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
 +    void Phase(bool ring, uint32_t dot, bool up) {
-+        lv_obj_set_flag(ring_, LV_OBJ_FLAG_HIDDEN, !ring);
++        for (auto* w : rings_) lv_obj_set_flag(w, LV_OBJ_FLAG_HIDDEN, !ring);
 +        lv_anim_delete(dot_, Breathe);
 +        lv_obj_set_flag(dot_, LV_OBJ_FLAG_HIDDEN, dot == 0);
 +        if (dot != 0) {
@@ -721,6 +817,7 @@ index 88b2d83..ed36ebf 100644
 +            lv_anim_set_exec_cb(&a, Ease);
 +            lv_anim_set_values(&a, up ? 0 : 256, up ? 256 : 0);
 +            lv_anim_set_duration(&a, 300);
++            lv_anim_set_delay(&a, LV_DEF_REFR_PERIOD);   // the words that come with it draw first, in a frame of their own
 +            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 +            lv_anim_start(&a);
 +            StartBreath(up);
@@ -728,7 +825,7 @@ index 88b2d83..ed36ebf 100644
      }
  };
  
-@@ -157,52 +704,29 @@ private:
+@@ -157,52 +801,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -793,7 +890,7 @@ index 88b2d83..ed36ebf 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +882,12 @@ private:
+@@ -358,7 +979,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -807,7 +904,7 @@ index 88b2d83..ed36ebf 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +915,11 @@ public:
+@@ -386,6 +1012,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -819,7 +916,7 @@ index 88b2d83..ed36ebf 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +947,7 @@ public:
+@@ -413,7 +1044,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
