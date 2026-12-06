@@ -166,6 +166,80 @@ async function probePush(io: Inspect, cwd: string, argv: readonly string[]): Pro
 }
 
 /** git checkout <name>: destructive only when it would throw away uncommitted changes to a file of that name. */
+async function probeCheckout(io: Inspect, cwd: string, argv: readonly string[]): Promise<Probed> {
+  const name = argv.slice(2).find((arg) => !arg.startsWith("-"))!;
+  const status = await io.git(cwd, ["status", "--porcelain=v1", "--untracked-files=no", "--", name]);
+  if (status.code !== 0) throw new Unclear("git status failed");
+  const changed = status.stdout.split("\n").map((line) => line.slice(3).trim()).filter(Boolean).sort();
+  if (changed.length > 0) {
+    const root = await gitOut(io, cwd, ["rev-parse", "--show-toplevel"]);
+    if (root === null) throw new Unclear("could not find the repository");
+    const prints = await Promise.all(changed.map((file) => io.fingerprint(posix.join(root, file)).catch(() => "?")));
+    return {
+      bucket: 3,
+      why: `it would throw away uncommitted changes to ${list3(changed)}`,
+      phrase: phraseOf("checkout", name),
+      effect: `checkout discard ${changed.map((file, i) => `${file}@${prints[i]}`).join(" ")}`,
+    };
+  }
+  const sha = await gitOut(io, cwd, ["rev-parse", "--verify", "-q", `${name}^{commit}`]);
+  const tracking = sha === null ? await gitOut(io, cwd, ["for-each-ref", "--format=%(objectname)", `refs/remotes/*/${name}`]) : null;
+  if (sha !== null || (tracking !== null && tracking !== "" && !tracking.includes("\n"))) {
+    return { bucket: 2, why: `it only switches to ${name}: nothing of that name has uncommitted changes`, effect: `checkout switch ${name} ${sha ?? tracking}` };
+  }
+  return { bucket: 2, why: `${name} has no uncommitted changes, so nothing is thrown away`, effect: `checkout clean ${name}` };
+}
+
+/** A path as the command would see it, and whether it lies inside the folders the Mac allows changes in. */
+async function place(io: Inspect, list: Allowlist, cwd: string, path: string): Promise<{ path: string; inside: boolean }> {
+  const lexical = posix.resolve(cwd, path);
+  const folder = await io.realpath(posix.dirname(lexical));
+  if (folder === null) throw new Unclear(`${posix.dirname(lexical)} does not exist`);
+  const real = posix.join(folder, posix.basename(lexical));
+  return { path: real, inside: allowed(list, { kind: "write", path: real }).ok };
+}
+
+/** rm, mv and cp: destructive only when they would delete or overwrite something that is there. */
+async function probeFiles(io: Inspect, list: Allowlist, cwd: string, argv: readonly string[], verb: "rm" | "mv" | "cp"): Promise<Probed | null> {
+  const paths = operands(argv);
+  let targets: string[];
+  if (verb === "rm") {
+    targets = paths;
+  } else {
+    const dst = (await place(io, list, cwd, paths.at(-1)!)).path;
+    const dstKind = await io.kind(dst);
+    if (dstKind === "link") return { bucket: 3, why: `${baseName(dst)} is a link, and ${verb} would write where it points`, phrase: phraseOf("overwrite", dst), effect: `${verb} link ${dst}` };
+    const sources = paths.slice(0, -1);
+    if (dstKind === "dir") {
+      if (sources.some((source) => source.endsWith("/"))) return null;   // cp -R dir/ copies what is inside: the floor stands
+      targets = sources.map((source) => posix.join(dst, baseName(source)));
+    } else {
+      if (sources.length !== 1) return null;
+      targets = [dst];
+    }
+  }
+  const found: { path: string; kind: string; print: string }[] = [];
+  for (const target of targets) {
+    const at = await place(io, list, cwd, target);
+    if (!at.inside) return null;   // outside the folders the Mac allows changes in: the floor stands
+    const kind = await io.kind(at.path);
+    if (kind === "missing") continue;
+    found.push({ path: at.path, kind, print: kind === "file" ? await io.fingerprint(at.path) : kind });
+  }
+  const names = targets.map((target) => baseName(target));
+  if (found.length === 0) {
+    return verb === "rm"
+      ? { bucket: 2, why: `${list3(names)} ${names.length === 1 ? "does" : "do"} not exist, so nothing is deleted`, effect: `rm none ${targets.join(" ")}` }
+      : { bucket: 2, why: `${list3(names)} ${names.length === 1 ? "does" : "do"} not exist yet, so nothing is overwritten`, effect: `${verb} new ${targets.join(" ")}` };
+  }
+  const there = found.map((entry) => baseName(entry.path));
+  const effect = `${verb} ${found.map((entry) => `${entry.path}@${entry.print}`).join(" ")}`;
+  return verb === "rm"
+    ? { bucket: 3, why: `it deletes ${list3(there)}, which ${there.length === 1 ? "exists" : "exist"}`, phrase: phraseOf("delete", found[0]!.path), effect }
+    : { bucket: 3, why: `it overwrites ${list3(there)}, which ${there.length === 1 ? "exists" : "exist"} already`, phrase: phraseOf("overwrite", found[0]!.path), effect };
+}
+
+/** A file write: confirm when the file is new, or tracked and unchanged (git brings it back); destructive otherwise. */
 
 /**
  * What a call would do, found by looking on the Mac; null when there is
@@ -177,5 +251,8 @@ export async function probeCall(list: Allowlist, tool: string, args: Record<stri
   if (!probeable(tool, args) || tool !== "run") return null;
   const argv = argvOf(args);
   if (cwd === undefined) throw new Unclear("no folder to look in");
-  return commandShape(argv) === "push" ? probePush(io, cwd, argv) : null;
+  const shape = commandShape(argv)!;
+  if (shape === "push") return probePush(io, cwd, argv);
+  if (shape === "checkout") return probeCheckout(io, cwd, argv);
+  return probeFiles(io, list, cwd, argv, shape);
 }
