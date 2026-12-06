@@ -134,14 +134,20 @@ const card = (bucket: 2 | 3): CharmAsk => {
 
 describe("a destructive action on the charm", () => {
   it("shows the bucket on the card, both with Approve and Deny buttons", () => {
-    expect(planAsk(card(2))).toMatchObject({ line: "On the Mac, in notes: rm todo.md. It can be undone. Say approve or deny, or tap.", alert: { status: "Approve?", message: "Reversible: On the Mac, in notes: rm todo.md" } });
+    expect(planAsk(card(2))).toMatchObject({ line: "Run rm in notes. It can be undone. Say approve or deny, or tap.", alert: { status: "Approve?", message: "Can be undone\nrm in notes: todo.md" } });
     const plan = planAsk(card(3));
-    expect(plan.line).toBe("On the Mac, in notes: rm todo.md. This cannot be undone. Say approve or deny, or tap.");
-    expect(plan.alert).toMatchObject({ status: "Approve?", message: "Cannot be undone: On the Mac, in notes: rm todo.md" });
-    // With why, as the Mac found it: said as its own sentence, and shown after the action.
+    expect(plan.line).toBe("Run rm in notes. This cannot be undone. Say approve or deny, or tap.");
+    expect(plan.alert).toMatchObject({ status: "Approve?", message: "Cannot be undone\nrm in notes: todo.md" });
+    // With why, as the Mac found it: said as its own sentence, and shown on its own line.
     const why = planAsk({ ...card(3), prompt: approvalPrompt("On the Mac, in notes: git push", { bucket: 3, why: "it sends 3 commits to origin/main", phrase: phraseOf("push", "main") }) });
-    expect(why.line).toBe("On the Mac, in notes: git push. It sends 3 commits to origin/main. This cannot be undone. Say approve or deny, or tap.");
-    expect(why.alert).toMatchObject({ message: "Cannot be undone: On the Mac, in notes: git push, it sends 3 commits to origin/main" });
+    expect(why.line).toBe("Run git push in notes. It sends 3 commits to origin/main. This cannot be undone. Say approve or deny, or tap.");
+    expect(why.alert).toMatchObject({ message: "Cannot be undone\ngit push in notes\nit sends 3 commits to origin/main" });
+  });
+
+  it("shows a long command in a few short lines, and says only what runs and where", () => {
+    const long = planAsk({ ...card(3), prompt: approvalPrompt('On the Mac, in shaivpidadi: osascript -e tell application "Terminal" to get {id, contents of tab 1} of every window', { bucket: 3, why: "a command eve does not know can do anything" }) });
+    expect(long.alert).toMatchObject({ message: "Cannot be undone\nosascript in shaivpidadi: -e tell application…\na command eve does not know can do anything" });
+    expect(long.line).toBe("Run osascript in shaivpidadi. A command eve does not know can do anything. This cannot be undone. Say approve or deny, or tap.");
   });
 
   it("is approved by a yes, denied by a no, and asked again when it is neither", () => {

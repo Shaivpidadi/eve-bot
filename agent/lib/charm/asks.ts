@@ -12,10 +12,8 @@ import type { CharmAsk } from "./types";
  * do that, as anyone holding it can. A budget or anything without options
  * stays in the console.
  *
- * A Mac action that cannot be undone (docs/mac.md, bucket 3) is different: no
- * buttons, and no tap or bare yes answers it. Only spoken words with a yes
- * and the action named ("yes, delete todo") approve it; "no" or "deny" still
- * denies. The hub checks the same words again before it lets the yes count.
+ * A Mac action that cannot be undone (docs/mac.md, bucket 3) is always asked,
+ * and the charm says so; a yes or Approve does it, a no or Deny does not.
  */
 export interface AskPlan {
   /** What the charm says. */
@@ -32,6 +30,22 @@ const reasoned = (what: string): { label: string; why: string | null } => {
   const found = /^([\s\S]*?) \(([^()]+)\)$/.exec(what);
   return found ? { label: short(found[1]!, 100), why: short(found[2]!, 100) } : { label: short(what), why: null };
 };
+/**
+ * A Mac action as the charm shows and says it: what runs and where, not the whole command. The
+ * screen fits a few short lines; "osascript -e tell application…" read out helps no one.
+ */
+export function briefly(label: string): { screen: string; spoken: string } {
+  const run = /^On the Mac, in ([^:]+): (\S+)(.*)$/.exec(label);
+  if (run !== null) {
+    // The program, and its subcommand when it has one (git commit, npm test), then the rest if it fits.
+    const [sub, ...rest] = run[3]!.trim().split(/\s+/).filter(Boolean);
+    const head = `${run[2]!.split("/").pop()!}${sub !== undefined && /^[a-z][\w-]*$/.test(sub) ? ` ${sub}` : ""}`;
+    const tail = (sub !== undefined && head.endsWith(` ${sub}`) ? rest : [sub, ...rest].filter(Boolean)).join(" ");
+    return { screen: short(`${head} in ${run[1]}${tail ? `: ${tail}` : ""}`, 52), spoken: `Run ${head} in ${run[1]}` };
+  }
+  const plain = label.replace(/^On the Mac,?\s*/i, "");
+  return { screen: short(plain, 52), spoken: short(plain, 80) };
+}
 const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 
 /** The approval options, when an ask is one the charm can answer: approve and deny. */
@@ -55,19 +69,21 @@ export function planAsk(ask: CharmAsk): AskPlan {
   if (approveDeny(ask) !== null && phrase !== null) {
     // It always asks, and says it cannot be undone; a yes or a tap on Approve does it, as for any approval.
     const { label, why } = reasoned((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*(Approve\?|Only a spoken[\s\S]*)$/, ""));
+    const { screen, spoken } = briefly(label);
     return {
-      line: `${label}.${why ? ` ${sentence(why)}` : ""} This cannot be undone. Say approve or deny, or tap.`,
+      line: `${spoken}.${why ? ` ${sentence(why)}` : ""} This cannot be undone. Say approve or deny, or tap.`,
       byVoice: true,
-      alert: { type: "alert", status: APPROVE_STATUS, message: `Cannot be undone: ${label}${why ? `, ${why}` : ""}`, emotion: "thinking" },
+      alert: { type: "alert", status: APPROVE_STATUS, message: `Cannot be undone\n${screen}${why ? `\n${short(why, 60)}` : ""}`, emotion: "thinking" },
     };
   }
   if (approveDeny(ask) !== null) {
     const reversible = (ask.title ?? ask.prompt).startsWith(REVERSIBLE_MARK);
     const { label, why } = reasoned((ask.title ?? ask.prompt).replace(REVERSIBLE_MARK, "").trim().replace(/^Approve\s+/i, "").replace(/\?$/, ""));
+    const { screen, spoken } = briefly(label);
     return {
-      line: `${label}.${why ? ` ${sentence(why)}` : ""}${reversible ? " It can be undone." : ""} Say approve or deny, or tap.`,
+      line: `${spoken}.${why ? ` ${sentence(why)}` : ""}${reversible ? " It can be undone." : ""} Say approve or deny, or tap.`,
       byVoice: true,
-      alert: { type: "alert", status: APPROVE_STATUS, message: `${reversible ? "Reversible: " : ""}${label}${why ? `, ${why}` : ""}`, emotion: "thinking" },
+      alert: { type: "alert", status: APPROVE_STATUS, message: `${reversible ? "Can be undone\n" : ""}${screen}${why ? `\n${short(why, 60)}` : ""}`, emotion: "thinking" },
     };
   }
   if (ask.type === "question" && ask.options.length > 0 && ask.options.length <= 4) {

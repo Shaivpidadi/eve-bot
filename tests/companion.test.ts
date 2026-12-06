@@ -47,7 +47,25 @@ describe("the companion", () => {
     const { machine, ran } = fake();
     await runCall(list, "look", { app: "Notes" }, machine);
     await runCall(list, "do", { app: "Notes", action: "type", ref: "@s1:e4", text: "Milk", approved: 2 }, machine);
-    expect(ran.map((call) => [call.file, ...call.args].join(" "))).toEqual(["agent-desktop --session eve-companion snapshot --app Notes -i --compact", "agent-desktop --session eve-companion type @s1:e4 Milk"]);
+    expect(ran.map((call) => [call.file, ...call.args].join(" "))).toEqual([
+      "agent-desktop --session eve-companion list-windows --app Notes",
+      "agent-desktop --session eve-companion snapshot --app Notes -i --compact",
+      "agent-desktop --session eve-companion type @s1:e4 Milk",
+    ]);
+  });
+
+  it("looks at the window asked for when an app has several, else the focused one, and names the others", async () => {
+    const ran: string[] = [];
+    const windows = { data: [{ id: "w-1", title: "eve-bot — zsh", is_focused: false }, { id: "w-2", title: "claude — 269×66", is_focused: true }] };
+    const machine: Machine = {
+      exec: async (_file, args) => (ran.push(args.slice(2).join(" ")), { code: 0, stdout: args.includes("list-windows") ? JSON.stringify(windows) : "tree", stderr: "" }),
+      realpath: async (path) => path,
+      writeFile: async () => undefined,
+    };
+    const many = { ...list, apps: ["Terminal"] };
+    expect(await runCall(many, "look", { app: "Terminal", window: "eve-bot" }, machine)).toEqual({ app: "Terminal", window: "tree", shown: "eve-bot — zsh", otherWindows: ["claude — 269×66"] });
+    expect(await runCall(many, "look", { app: "Terminal" }, machine)).toMatchObject({ shown: "claude — 269×66" });
+    expect(ran.filter((call) => call.startsWith("snapshot"))).toEqual(["snapshot --window-id w-1 -i --compact", "snapshot --window-id w-2 -i --compact"]);
   });
 
   it("browses allowed sites in its own Chrome profile, and returns nothing from a page it was led off to", async () => {

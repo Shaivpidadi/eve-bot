@@ -179,9 +179,21 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
     }
     case "look": {
       check(list, { kind: "app", name: text("app") });
-      const out = await desktop(machine, ["snapshot", "--app", text("app"), "-i", "--compact"]);
+      // Several windows: the one whose title has the words asked for, else the focused one; the others are named, to ask for.
+      const listed = await desktop(machine, ["list-windows", "--app", text("app")]);
+      const windows = (((): { id: string; title: string; is_focused?: boolean }[] => {
+        try {
+          const data = (JSON.parse(listed.stdout) as { data?: unknown }).data;
+          return Array.isArray(data) ? data.filter((w) => typeof w?.id === "string").map((w) => ({ id: w.id, title: String(w.title ?? ""), is_focused: w.is_focused === true })) : [];
+        } catch {
+          return [];
+        }
+      })());
+      const wanted = text("window").toLowerCase();
+      const pick = windows.length < 2 ? null : (windows.find((w) => wanted !== "" && w.title.toLowerCase().includes(wanted)) ?? windows.find((w) => w.is_focused) ?? windows[0]!);
+      const out = await desktop(machine, pick === null ? ["snapshot", "--app", text("app"), "-i", "--compact"] : ["snapshot", "--window-id", pick.id, "-i", "--compact"]);
       if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
-      return { app: text("app"), window: cap(out.stdout, 30_000) };
+      return { app: text("app"), window: cap(out.stdout, 30_000), ...(pick !== null ? { shown: pick.title, otherWindows: windows.filter((w) => w !== pick).map((w) => w.title) } : {}) };
     }
     case "do": {
       const action = text("action");
