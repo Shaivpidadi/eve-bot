@@ -219,11 +219,33 @@ describe("the hub's approval, by bucket", () => {
   });
   const session = { id: "ses_1", auth: { current: null, initiator: null } } as never;
 
-  async function rigHub() {
-    const { hello } = await import("../agent/lib/mac/hands");
+  /** A companion that answers the hub's calls through the real runCall, on a Mac where todo.md exists. */
+  const studio: Machine = {
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    realpath: async (path) => path,
+    writeFile: async () => undefined,
+    kind: async (path) => (path.endsWith("/todo.md") ? "file" : "missing"),
+    fingerprint: async () => "f1",
+  };
+  let stop: (() => void) | null = null;
+  afterEach(() => stop?.());
+
+  async function rigHub(machine: Machine = studio) {
+    const { hello, poll, postResult } = await import("../agent/lib/mac/hands");
     const mac = await import("../agent/subagents/teammate/lib/mac");
     const cards = await import("../agent/lib/mac/cards");
     await hello("default", "default.cli_a", { name: "Studio", allowlist: list });
+    let running = true;
+    stop = () => (running = false);
+    void (async () => {
+      while (running) {
+        for (const call of await poll("default", "default.cli_a")) {
+          const answer = await runCall(list, call.tool, call.args as Record<string, unknown>, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: error.message }));
+          await postResult("default", "default.cli_a", call.id, answer);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    })();
     const approval = mac.macApproval((input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command", argv: input.argv, cwd: "/Users/me/Code" } }), (input) => input.argv.join(" "));
     const respond = (callId: string, interactionId: string, decision: "approve" | "deny" = "approve") =>
       approval.response({ response: { decision, principal: { principalId: "owner" } }, request: { callId, interactionId }, session: { id: "ses_1" } });
@@ -236,7 +258,7 @@ describe("the hub's approval, by bucket", () => {
     expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("user-approval");
     expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x (a change)?");
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
-    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md (rm deletes or ends something for good). Only a spoken "yes, delete todo" on the charm does it.');
+    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Only a spoken "yes, delete todo" on the charm does it.');
   });
 
   it("lets a tap approve confirm, but never destructive: that needs the spoken words that name it", async () => {
