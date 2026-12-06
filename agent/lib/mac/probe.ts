@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
 import { allowed, type Allowlist } from "./allowlist";
-import { baseName, phraseOf, type Classified } from "./buckets";
+import { baseName, classifyCall, classifyCommand, isRefusedCommand, labelled, phraseOf, type Bucket, type Classified } from "./buckets";
 
 /**
  * What a Mac action would actually do right now (docs/mac.md, "What it would
@@ -240,6 +240,56 @@ async function probeFiles(io: Inspect, list: Allowlist, cwd: string, argv: reado
 }
 
 /** A file write: confirm when the file is new, or tracked and unchanged (git brings it back); destructive otherwise. */
+async function probeWrite(io: Inspect, list: Allowlist, path: string): Promise<Probed | null> {
+  const folder = await io.realpath(posix.dirname(path));
+  if (folder === null) throw new Unclear(`${posix.dirname(path)} does not exist`);
+  const real = posix.join(folder, posix.basename(path));
+  if (!allowed(list, { kind: "write", path, realPath: real }).ok) return null;   // refused when it runs anyway
+  const name = posix.basename(path);
+  const kind = await io.kind(real);
+  if (kind === "missing") return { bucket: 2, why: `${name} is a new file`, effect: `write new ${real}` };
+  if (kind !== "file") return { bucket: 3, why: `${name} is ${kind === "link" ? "a link, and the write would go where it points" : "not a plain file"}`, phrase: phraseOf("overwrite", name), effect: `write ${kind} ${real}` };
+  const print = await io.fingerprint(real);
+  const tracked = await io.git(folder, ["ls-files", "--error-unmatch", "--", name]);
+  const status = await io.git(folder, ["status", "--porcelain=v1", "--", name]);
+  if (tracked.code === 0 && status.code === 0 && status.stdout.trim() === "") return { bucket: 2, why: `git holds ${name} as it is now, so it can be brought back`, effect: `write tracked ${real}@${print}` };
+  return { bucket: 3, why: `it replaces ${name}, which git cannot bring back`, phrase: phraseOf("overwrite", name), effect: `write over ${real}@${print}` };
+}
+
+/** Pages that pay, order or close something: a click there is destructive whatever its label. */
+const RISKY_PAGE = /\/(checkout|payment|pay|billing|purchase|order|cart|confirm|delete|remove|close-account|cancel)([/?#._-]|$)/i;
+
+/** A click: what it presses, as the page or the app labels it, and where. */
+async function probeClick(io: Inspect, list: Allowlist, tool: string, args: Record<string, unknown>): Promise<Probed> {
+  const ref = text(args, "ref");
+  const unreadable: Probed = { bucket: 3, why: "what it presses could not be read", phrase: phraseOf("click") };
+  if (tool === "browse") {
+    const [label, type, value, url] = await Promise.all([["get", "text", ref], ["get", "attr", ref, "type"], ["get", "attr", ref, "value"], ["get", "url"]].map((step) => io.browser(step).catch(() => null)));
+    if (label === null || label!.code !== 0) return unreadable;
+    const shown = [label, value].map((out) => (out?.code === 0 ? out.stdout.trim() : "")).filter(Boolean).join(" ").replace(/\s+/g, " ");
+    const at = url?.code === 0 ? url.stdout.trim() : "";
+    const effect = `click ${ref} "${shown.slice(0, 80)}" at ${at}`;
+    if (at === "" || !allowed(list, { kind: "url", url: at }).ok) return { ...unreadable, why: "the page it is on could not be read, or is not on the allowlist", effect };
+    const page = (() => {
+      try {
+        return new URL(at).pathname;
+      } catch {
+        return "";
+      }
+    })();
+    const byLabel = labelled(shown) ?? (/\bsubmit\b/i.test(type?.stdout ?? "") ? { bucket: 3 as Bucket, why: "a form's submit button", phrase: phraseOf("submit") } : null);
+    if (byLabel !== null) return { ...byLabel, effect };
+    if (RISKY_PAGE.test(page)) return { bucket: 3, why: `it clicks "${shown.slice(0, 40) || ref}" on a page that pays, orders or deletes: ${page}`, phrase: phraseOf("submit"), effect };
+    return { bucket: 2, why: `it presses "${shown.slice(0, 60) || ref}", which neither sends, pays nor deletes`, effect };
+  }
+  const [label, title] = await Promise.all([["get", ref], ["get", ref, "--property", "title"]].map((step) => io.desktop(step).catch(() => null)));
+  if (label === null || label!.code !== 0) return unreadable;
+  const shown = [label, title].map((out) => (out?.code === 0 ? out.stdout.trim() : "")).filter(Boolean).join(" ").replace(/\s+/g, " ");
+  const effect = `click ${ref} "${shown.slice(0, 80)}" in ${text(args, "app")}`;
+  const byLabel = labelled(shown);
+  if (byLabel !== null) return { ...byLabel, effect };
+  return { bucket: 2, why: `it presses "${shown.slice(0, 60) || ref}", which neither sends nor deletes`, effect };
+}
 
 /**
  * What a call would do, found by looking on the Mac; null when there is
@@ -248,11 +298,42 @@ async function probeFiles(io: Inspect, list: Allowlist, cwd: string, argv: reado
  * `cwd` is the command's folder with links resolved.
  */
 export async function probeCall(list: Allowlist, tool: string, args: Record<string, unknown>, io: Inspect, cwd?: string): Promise<Probed | null> {
-  if (!probeable(tool, args) || tool !== "run") return null;
+  if (!probeable(tool, args)) return null;
+  if (tool === "write") return probeWrite(io, list, text(args, "path"));
+  if (tool === "browse" || tool === "do") return probeClick(io, list, tool, args);
   const argv = argvOf(args);
   if (cwd === undefined) throw new Unclear("no folder to look in");
   const shape = commandShape(argv)!;
   if (shape === "push") return probePush(io, cwd, argv);
   if (shape === "checkout") return probeCheckout(io, cwd, argv);
   return probeFiles(io, list, cwd, argv, shape);
+}
+
+/** The words that approve a destructive call when its probe could not tell. */
+function fallbackPhrase(tool: string, args: Record<string, unknown>) {
+  if (tool === "write") return phraseOf("overwrite", text(args, "path"));
+  if (tool === "run") {
+    const argv = argvOf(args);
+    const name = baseName(argv[0] ?? "");
+    return name === "rm" ? phraseOf("delete", operands(argv).at(-1)) : name === "mv" || name === "cp" ? phraseOf("overwrite", operands(argv).at(-1)) : phraseOf(`run ${name}`);
+  }
+  return phraseOf("click");
+}
+
+/**
+ * A call's bucket from its static classification and what the probe found:
+ * `probed` null when there was nothing to probe, an Error when the probe
+ * failed or could not tell (then destructive, the stricter bucket). A no-op
+ * is safe and never runs; anything else from a probe replaces a command's
+ * built-in floor, or raises a write's or a click's bucket.
+ */
+export function settle(list: Allowlist, tool: string, args: Record<string, unknown>, probed: Probed | null | Error): Classified {
+  const base = classifyCall(list, tool, args);
+  if (probed === null || (tool === "run" && isRefusedCommand(argvOf(args)))) return base;
+  if (probed instanceof Error) return { bucket: 3, why: `the Mac could not check what it would do: ${probed.message.slice(0, 120)}`, phrase: base.phrase ?? fallbackPhrase(tool, args) };
+  const effect = probed.effect !== undefined ? { effect: probed.effect } : {};
+  if (probed.noop === true && tool === "run") return { bucket: 1, why: probed.why, noop: true, ...effect };
+  if (tool === "run") return { ...classifyCommand(list, argvOf(args), { ...probed, noop: false }), ...effect };
+  const bucket = Math.max(base.bucket, probed.bucket) as Bucket;
+  return { bucket, why: probed.why, ...(bucket === 3 ? { phrase: probed.phrase ?? base.phrase ?? fallbackPhrase(tool, args) } : {}), ...effect };
 }

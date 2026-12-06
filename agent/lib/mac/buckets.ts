@@ -1,4 +1,5 @@
 import type { Allowlist } from "./allowlist";
+import type { Probed } from "./probe";
 
 /**
  * How much a Mac action can hurt (docs/mac.md, "Three kinds of action"), decided
@@ -186,18 +187,21 @@ const listed = (prefixes: readonly (readonly string[])[] | undefined, argv: read
  * A command's bucket. The owner's `buckets` rules decide when one matches (the
  * strictest, when several do); otherwise `reads` are safe and `commands` confirm.
  * A built-in floor then raises it: a hard floor always, a soft one only when
- * no rule of the owner's matched.
+ * no rule of the owner's matched. What a probe found on the Mac (./probe), when
+ * there is one, replaces the built-in floor: it is what the command would do
+ * now, not what its shape might.
  */
-export function classifyCommand(list: Allowlist, argv: readonly string[]): Classified {
+export function classifyCommand(list: Allowlist, argv: readonly string[], probed?: Probed): Classified {
   const target = lastTarget(argv.slice(1));
   if (argv.length === 0 || isRefusedCommand(argv)) return { bucket: 3, why: "never run on this Mac", phrase: phraseOf("run", argv[0]) };
   const rules = (list.buckets ?? []).filter((rule) => matchesRule(rule, argv));
   const owner = rules.length > 0 ? max(...rules.map((rule) => BY_NAME[rule.bucket] ?? 3)) : null;
-  const floor = commandFloor(argv);
+  const floor: Floor | null = probed !== undefined ? { bucket: probed.bucket, why: probed.why, ...(probed.phrase ? { phrase: probed.phrase } : {}), ...(probed.soft ? { soft: true } : {}) } : commandFloor(argv);
   const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const why = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : "a change";
+  const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }
 
