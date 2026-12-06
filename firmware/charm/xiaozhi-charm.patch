@@ -109,23 +109,24 @@ index 9d1ff25..e58dfea 100644
  
  esp_err_t I2cDevice::ResetBus(const char* reason) {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-index 735d527..7b93836 100644
+index 735d527..0ec3119 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-@@ -6,7 +6,10 @@
+@@ -6,7 +6,11 @@
          {
              "name": "esp32-s3-touch-amoled-1.8-v2",
              "sdkconfig_append": [
 -                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
 +                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
 +                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
-+                "CONFIG_LV_DEF_REFR_PERIOD=16",
++                "CONFIG_LV_DEF_REFR_PERIOD=14",
++                "CONFIG_FREERTOS_HZ=1000",
 +                "CONFIG_COMPILER_OPTIMIZATION_PERF=y"
              ]
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..83301db 100644
+index 88b2d83..ed36ebf 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -208,7 +209,7 @@ index 88b2d83..83301db 100644
      }
  };
  
-@@ -125,6 +160,493 @@ public:
+@@ -125,6 +160,518 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -286,8 +287,25 @@ index 88b2d83..83301db 100644
 +    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
 +    // tap <approve|deny>.
 +    // Frame pacing, for "perf" on the QA console: when each frame started rendering, and how long it took.
-+    struct Perf { int64_t prev = 0, last = 0, began = 0, waitAt = 0, waited = 0; uint16_t trace[40][3] = {}; uint32_t n = 0, px = 0; uint32_t flushes = 0, mostFlushes = 0, mostWait = 0, frames = 0, late = 0, gap = 0, slowest = 0, buckets[4] = {0, 0, 0, 0}; };
++    // The loop too: a timer at the refresh period runs beside the animations; how often it got its turn while
++    // anything animated is how often an animation could step (fps), counting frames that never came.
++    struct Perf { int64_t prev = 0, last = 0, began = 0, waitAt = 0, waited = 0, loopLast = 0, animUs = 0; uint16_t trace[40][3] = {}; uint32_t n = 0, px = 0; uint32_t flushes = 0, mostFlushes = 0, mostWait = 0, frames = 0, late = 0, gap = 0, slowest = 0, buckets[4] = {0, 0, 0, 0}, animLoops = 0, loopLate = 0, loopWorst = 0; int64_t since = 0; uint16_t lateAt[8][2] = {}; uint32_t resampleUs = 0; };
 +    Perf perf_;
++    static void PerfTick(lv_timer_t* t) {
++        auto* p = static_cast<Perf*>(lv_timer_get_user_data(t));
++        int64_t now = esp_timer_get_time();
++        if (p->loopLast != 0 && lv_anim_count_running() > 0) {
++            int64_t us = now - p->loopLast;
++            p->animLoops++;
++            p->animUs += us;
++            if (us > 16700) {   // slower than 60 fps: when (ms into the window) and how long
++                if (p->loopLate < 8) { p->lateAt[p->loopLate][0] = (now - p->since) / 1000; p->lateAt[p->loopLate][1] = us / 1000; }
++                p->loopLate++;
++            }
++            if (us / 1000 > p->loopWorst) p->loopWorst = us / 1000;
++        }
++        p->loopLast = now;
++    }
 +    static void PerfEvent(lv_event_t* e) {
 +        auto* p = static_cast<Perf*>(lv_event_get_user_data(e));
 +        int64_t now = esp_timer_get_time();
@@ -331,16 +349,24 @@ index 88b2d83..83301db 100644
 +                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_START, &perf_);
 +                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_READY, &perf_);
 +                for (auto c : {LV_EVENT_FLUSH_START, LV_EVENT_FLUSH_WAIT_START, LV_EVENT_FLUSH_WAIT_FINISH}) lv_display_add_event_cb(lv_display_get_default(), PerfEvent, c, &perf_);
++                lv_timer_create(PerfTick, LV_DEF_REFR_PERIOD, &perf_);
 +                hooked = true;
 +            }
-+            char out[300];
++            char out[420];
 +            auto& p = perf_;
++            uint32_t fps10 = p.animUs > 0 ? (uint32_t)(p.animLoops * 10000000LL / p.animUs) : 0;
 +            snprintf(out, sizeof out, "frames %lu  interval<=18 %lu  <=25 %lu  <=40 %lu  >40 %lu  worst-gap %lums  slowest-render %lums  over16 %lu  most-flushes %lu  most-wait %lums  psram-free %uK  faces-ready %u",
 +                     (unsigned long)p.frames, (unsigned long)p.buckets[0], (unsigned long)p.buckets[1], (unsigned long)p.buckets[2], (unsigned long)p.buckets[3],
 +                     (unsigned long)p.gap, (unsigned long)p.slowest, (unsigned long)p.late, (unsigned long)p.mostFlushes, (unsigned long)p.mostWait, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)flat_.size());
++            snprintf(out + strlen(out), sizeof out - strlen(out), "  fps %lu.%lu  loop-late %lu/%lu  loop-worst %lums  internal-free %uK",
++                     (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10), (unsigned long)p.loopLate, (unsigned long)p.animLoops, (unsigned long)p.loopWorst,
++                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 +            std::string all = out;
++            all += "  resample " + std::to_string(p.resampleUs) + "us  late-at";
++            for (uint32_t i = 0; i < p.loopLate && i < 8; i++) all += " " + std::to_string(p.lateAt[i][0]) + ":" + std::to_string(p.lateAt[i][1]);
 +            for (uint32_t i = 0; i < p.n; i++) all += " | " + std::to_string(p.trace[i][0]) + "/" + std::to_string(p.trace[i][1]) + "/" + std::to_string(p.trace[i][2]);
 +            perf_ = Perf{};
++            perf_.loopLast = perf_.since = esp_timer_get_time();
 +            return all;
 +        }
 +        if (verb == "status") {
@@ -702,7 +728,7 @@ index 88b2d83..83301db 100644
      }
  };
  
-@@ -157,52 +679,29 @@ private:
+@@ -157,52 +704,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -767,7 +793,7 @@ index 88b2d83..83301db 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +857,12 @@ private:
+@@ -358,7 +882,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -781,7 +807,7 @@ index 88b2d83..83301db 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +890,11 @@ public:
+@@ -386,6 +915,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -793,7 +819,7 @@ index 88b2d83..83301db 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +922,7 @@ public:
+@@ -413,7 +947,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1451,10 +1477,18 @@ index 0000000..f46de34
 +
 +}  // namespace muse
 diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
-index 7be9bad..49c993d 100644
+index 7be9bad..ebccb6f 100644
 --- a/main/display/lcd_display.cc
 +++ b/main/display/lcd_display.cc
-@@ -163,7 +163,7 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+@@ -9,6 +9,7 @@
+ #include <esp_log.h>
+ #include <esp_lvgl_port.h>
+ #include <esp_psram.h>
++#include <esp_timer.h>
+ #include <material_symbols.h>
+ #include <noto_emoji.h>
+ #include <src/misc/cache/lv_cache.h>
+@@ -163,11 +164,17 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
  
      ESP_LOGI(TAG, "Initialize LVGL port");
      lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
@@ -1463,16 +1497,29 @@ index 7be9bad..49c993d 100644
  #if CONFIG_SOC_CPU_CORES_NUM > 1
      port_cfg.task_affinity = 1;
  #endif
-@@ -177,7 +177,8 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+     lvgl_port_init(&port_cfg);
++#if CONFIG_LV_DEF_REFR_PERIOD <= 16
++    // LVGL's clock from the microsecond timer: the port's 5 ms tick rounds a 16 ms frame up to 20 (50 fps).
++    lvgl_port_lock(0);
++    lv_tick_set_cb([]() -> uint32_t { return static_cast<uint32_t>(esp_timer_get_time() / 1000); });
++    lvgl_port_unlock();
++#endif
+ 
+     ESP_LOGI(TAG, "Adding LCD display");
+     // SPI LCD still needs an internal DMA bounce buffer for PSRAM sources.
+@@ -177,8 +184,10 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
          .io_handle = panel_io_,
          .panel_handle = panel_,
          .control_handle = nullptr,
 -        .buffer_size = static_cast<uint32_t>(width_ * 20),
+-        .double_buffer = false,
 +        // Taller strips at 60 fps: fewer passes over the character per frame.
 +        .buffer_size = static_cast<uint32_t>(width_ * (CONFIG_LV_DEF_REFR_PERIOD <= 16 ? 32 : 20)),
-         .double_buffer = false,
++        // Two strips at 60 fps: the next is drawn while the bus sends the last.
++        .double_buffer = CONFIG_LV_DEF_REFR_PERIOD <= 16,
          .trans_size = 0,
          .hres = static_cast<uint32_t>(width_),
+         .vres = static_cast<uint32_t>(height_),
 diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
 index d7abd36..3cb2f37 100755
 --- a/scripts/build_default_assets.py
