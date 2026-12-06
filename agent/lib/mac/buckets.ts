@@ -35,6 +35,10 @@ export interface Classified {
   readonly bucket: Bucket;
   readonly why: string;
   readonly phrase?: Phrase;
+  /** What the Mac found it would do (./probe): approved with the card, and checked again before it runs. */
+  readonly effect?: string;
+  /** It would change nothing (a push with nothing to send): it is never run. */
+  readonly noop?: boolean;
 }
 
 /** Never run, whatever the allowlist says. */
