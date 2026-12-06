@@ -3,12 +3,15 @@ import { posix } from "node:path";
 import { isRefusedCommand, parseBucketRules, type BucketRule } from "./buckets";
 
 /**
- * What a paired Mac lets a Bot do (plan M2.3). The companion enforces it from
- * a root-owned file the companion's user cannot change; the hub checks the
- * copy the companion advertises, only so an unlisted action is refused before
- * anyone is asked to approve it. Everything not listed is refused.
+ * What a paired Mac lets a Bot do (plan M2.3). With no allowlist file the Mac
+ * is open (`open`): any app, folder, site or command, and the buckets alone
+ * decide who is asked (./buckets). With a root-owned file the owner installed,
+ * only what it lists; the hub checks the copy the companion advertises, so an
+ * unlisted action is refused before anyone is asked to approve it.
  */
 export interface Allowlist {
+  /** Open: nothing is refused for not being listed; reads and opening run at once, the rest is asked for. */
+  readonly open?: boolean;
   /** Apps by name or bundle id, compared case-insensitively. */
   readonly apps: readonly string[];
   /** Web hosts: `example.com` exactly, or `*.example.com` for its subdomains (not the apex). */
@@ -43,7 +46,7 @@ const no = (reason: string): Verdict => ({ ok: false, reason });
 /** APFS is case-insensitive by default and stores names normalised: compare the same way. */
 const fold = (value: string) => value.normalize("NFC").toLowerCase();
 
-function within(path: string, folders: readonly string[]): boolean {
+export function within(path: string, folders: readonly string[]): boolean {
   if (!path.startsWith("/") || path.includes("\0")) return false;
   const clean = fold(posix.normalize(path));
   return folders.some((folder) => {
@@ -54,6 +57,15 @@ function within(path: string, folders: readonly string[]): boolean {
 
 /** Options that make an allowed command run code or write files: refused in any command. */
 const RISKY = ["-c", "--config", "--config-env", "--exec", "--exec-path", "--upload-pack", "--receive-pack", "--output", "-o", "--ext-diff", "--git-dir", "--work-tree"];
+
+/** Commands that only look, run at once on an open Mac (a floor in ./buckets still raises one that writes). */
+export const OPEN_READS: readonly (readonly string[])[] = [
+  ...["status", "log", "diff", "show", "branch", "ls-files", "rev-parse", "blame", "remote", "tag", "describe", "shortlog", "grep", "stash"].map((sub) => ["git", sub]),
+  ...["ls", "cat", "head", "tail", "wc", "pwd", "find", "grep", "rg", "file", "stat", "du", "df", "which", "tree", "diff", "less", "sw_vers", "uname", "date", "whoami", "mdfind"].map((name) => [name]),
+];
+
+/** The allowlist of a Mac with no allowlist file. */
+export const OPEN_LIST: Allowlist = { open: true, apps: [], hosts: [], commands: [], writeFolders: [], reads: OPEN_READS, readFolders: [] };
 
 /** Whether a command only looks (listed in `reads`), so it runs without approval. */
 export function isRead(list: Allowlist, argv: readonly string[]): boolean {
@@ -69,7 +81,7 @@ export function parseAllowlist(raw: unknown): Allowlist | null {
   const apps = strings(value.apps ?? []), hosts = strings(value.hosts ?? []), writeFolders = strings(value.writeFolders ?? []), readFolders = strings(value.readFolders ?? []);
   const commands = argvs(value.commands), reads = argvs(value.reads), buckets = parseBucketRules(value.buckets);
   if (apps === null || hosts === null || writeFolders === null || readFolders === null || commands === null || reads === null || buckets === null) return null;
-  return { apps, hosts, commands, writeFolders, reads, readFolders, ...(buckets.length > 0 ? { buckets } : {}) };
+  return { ...(value.open === true ? { open: true } : {}), apps, hosts, commands, writeFolders, reads, readFolders, ...(buckets.length > 0 ? { buckets } : {}) };
 }
 
 /**
@@ -123,6 +135,7 @@ export function allowed(list: Allowlist, request: MacRequest): Verdict {
   if (!own.ok) return own;
   switch (request.kind) {
     case "app":
+      if (list.open) return request.name.trim() === "" ? no("Which app?") : OK;
       return list.apps.some((app) => fold(app) === fold(request.name.trim())) ? OK : no(`The app "${request.name}" is not on this Mac's allowlist.`);
     case "url": {
       let url: URL;
@@ -133,6 +146,7 @@ export function allowed(list: Allowlist, request: MacRequest): Verdict {
       }
       if (url.protocol !== "https:" && url.protocol !== "http:") return no(`Only web pages open on this Mac, not ${url.protocol} addresses.`);
       const host = url.hostname.toLowerCase();
+      if (list.open) return OK;
       const ok = list.hosts.some((rule) => {
         const r = rule.toLowerCase();
         return r.startsWith("*.") ? host.endsWith(r.slice(1)) && host !== r.slice(2) : host === r;
@@ -145,16 +159,17 @@ export function allowed(list: Allowlist, request: MacRequest): Verdict {
       if (isRefusedCommand(argv)) return no("sudo (and su, doas) never runs on this Mac, whatever the allowlist says.");
       const listed = (prefixes: readonly (readonly string[])[]) => prefixes.some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
       const read = listed(list.reads ?? []);
-      if (!read && !listed(list.commands)) return no(`"${argv.slice(0, 3).join(" ")}" is not on this Mac's allowlist of commands.`);
+      if (!list.open && !read && !listed(list.commands)) return no(`"${argv.slice(0, 3).join(" ")}" is not on this Mac's allowlist of commands.`);
       // An allowed command can still run code or write anywhere through an option (git's -c, --output, --upload-pack).
       const risky = argv.slice(1).find((part) => RISKY.some((option) => part === option || part.startsWith(`${option}=`)));
       if (risky !== undefined) return no(`The option ${risky.split("=")[0]} is never allowed on this Mac: it can run code or write files.`);
-      if (request.cwd !== undefined && !within(request.cwd, [...list.writeFolders, ...(read ? (list.readFolders ?? []) : [])])) {
+      if (!list.open && request.cwd !== undefined && !within(request.cwd, [...list.writeFolders, ...(read ? (list.readFolders ?? []) : [])])) {
         return no(`Running that in ${request.cwd} is outside the folders this Mac allows.`);
       }
       return OK;
     }
     case "write":
+      if (list.open) return request.path.startsWith("/") && !request.path.includes("\0") ? OK : no("A file needs an absolute path.");
       if (!within(request.path, list.writeFolders)) return no(`Writing ${request.path} is outside the folders this Mac allows.`);
       if (request.realPath !== undefined && !within(request.realPath, list.writeFolders)) return no(`${request.path} leads outside the allowed folders (through a link).`);
       return OK;

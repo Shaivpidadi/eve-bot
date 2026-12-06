@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 
-import { allowed, guardOwnFiles, type Allowlist } from "../agent/lib/mac/allowlist";
+import { allowed, guardOwnFiles, within, type Allowlist } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buckets";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
 
@@ -194,6 +194,15 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
         type: ["type", text("ref"), text("text")],
         press: ["press", text("text"), "--app", text("app")],
       };
+      if (action === "open_folder") {
+        // Only a folder, opened in the app: `open` on a file could run it.
+        const folder = isAbsolute(text("path")) ? await machine.realpath(text("path")).catch(() => null) : null;
+        if (folder === null || (machine.kind !== undefined && (await machine.kind(folder)) !== "dir")) throw new Refused(`${text("path")} is not a folder on this Mac.`);
+        if (!list.open && !within(folder, [...list.writeFolders, ...(list.readFolders ?? [])])) throw new Refused(`${folder} is outside the folders this Mac allows.`);
+        const opened = await machine.exec("/usr/bin/open", ["-a", text("app"), folder], { timeoutMs: 20_000 });
+        if (opened.code !== 0) throw new Error(cap(opened.stderr || opened.stdout, 2_000));
+        return { done: action, folder };
+      }
       const out = action === "open_url" ? await machine.exec("/usr/bin/open", ["-a", text("app"), text("url")], { timeoutMs: 20_000 }) : command[action] ? await desktop(machine, command[action]!) : null;
       if (out === null) throw new Refused(`"${action}" is not something the companion does.`);
       if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));

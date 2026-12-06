@@ -24,6 +24,7 @@ describe("the buckets", () => {
     expect(run(["ls", "-la"])).toBe(1);
     expect(classifyCall(list, "look", { app: "Notes" }).bucket).toBe(1);
     for (const action of ["open", "look", "read"]) expect(classifyCall(list, "browse", { action, url: "https://example.com" }).bucket).toBe(1);
+    for (const action of ["launch", "open_url", "open_folder"]) expect(classifyCall(list, "do", { app: "Terminal", action, url: "https://example.com", path: "/Users/me/Code" }).bucket).toBe(1);
   });
 
   it("puts changes that can be undone in confirm", () => {
@@ -32,7 +33,7 @@ describe("the buckets", () => {
     expect(run(["git", "reset", "HEAD", "notes.md"])).toBe(2);
     expect(run(["git", "checkout", "-b", "topic"])).toBe(2);
     expect(classifyCall(list, "write", { path: "/Users/me/Code/a.md", content: "x" }).bucket).toBe(2);
-    for (const action of ["launch", "click", "open_url", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    for (const action of ["click", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
     expect(classifyCall(list, "do", { app: "Notes", action: "type", text: "milk" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "fill", ref: "@e1", text: "x" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "click", ref: "@e1" }).bucket).toBe(2);

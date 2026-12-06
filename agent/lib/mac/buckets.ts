@@ -180,6 +180,17 @@ function matchesRule(rule: BucketRule, argv: readonly string[]): boolean {
   });
 }
 
+/**
+ * Where keys and passwords live: anything that names them, a read too, needs the owner's spoken yes,
+ * since what a read returns goes to the model.
+ */
+const SECRETS = /(^|\/)(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.docker|\.kube|\.config\/gh|keychains|cookies|login data|\.env(\.[\w.-]+)?)(\/|$)/i;
+export const touchesSecrets = (values: readonly string[]) => values.some((value) => SECRETS.test(value.normalize("NFKC").replace(/\\/g, "/")));
+
+/** On an open Mac, commands eve knows how to place; any other can do anything, so it is destructive. */
+const KNOWN_CHANGES = new Set(["git", "mkdir", "touch"]);
+const known = (argv: readonly string[]) => KNOWN_CHANGES.has(baseName(argv[0] ?? "")) || commandFloor(argv) !== null;
+
 const listed = (prefixes: readonly (readonly string[])[] | undefined, argv: readonly string[]) =>
   (prefixes ?? []).some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
 
@@ -194,13 +205,14 @@ const listed = (prefixes: readonly (readonly string[])[] | undefined, argv: read
 export function classifyCommand(list: Allowlist, argv: readonly string[], probed?: Probed): Classified {
   const target = lastTarget(argv.slice(1));
   if (argv.length === 0 || isRefusedCommand(argv)) return { bucket: 3, why: "never run on this Mac", phrase: phraseOf("run", argv[0]) };
+  if (touchesSecrets(argv)) return { bucket: 3, why: "it reaches keys or passwords", phrase: phraseOf(`run ${baseName(argv[0]!)}`) };
   const rules = (list.buckets ?? []).filter((rule) => matchesRule(rule, argv));
   const owner = rules.length > 0 ? max(...rules.map((rule) => BY_NAME[rule.bucket] ?? 3)) : null;
   const floor: Floor | null = probed !== undefined ? { bucket: probed.bucket, why: probed.why, ...(probed.phrase ? { phrase: probed.phrase } : {}), ...(probed.soft ? { soft: true } : {}) } : commandFloor(argv);
-  const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : 2);
+  const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : list.open && !known(argv) ? 3 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? "a command eve does not know can do anything" : "a change";
   const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }
@@ -224,8 +236,10 @@ function classifyDo(args: Record<string, unknown>): Classified {
   const name = app(args);
   switch (action) {
     case "launch":
-    case "close_app":
     case "open_url":
+    case "open_folder":
+      return touchesSecrets([text(args, "url"), text(args, "path")]) ? { bucket: 3, why: "it opens keys or passwords", phrase: phraseOf("open", name) } : { bucket: 1, why: "opening only shows something" };
+    case "close_app":
     case "click":
       return { bucket: 2, why: action === "click" ? "a click (the Mac checks what it presses)" : `${action.replace("_", " ")} can be undone` };
     case "type":
@@ -263,6 +277,7 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
     case "look":
       return { bucket: 1, why: "an app snapshot" };
     case "write":
+      if (touchesSecrets([text(args, "path")])) return { bucket: 3, why: "it changes keys or passwords", phrase: phraseOf("overwrite", text(args, "path")) };
       return { bucket: 2, why: "a file edit in an allowed folder (the Mac checks it does not overwrite what git cannot restore)" };
     case "do":
       return classifyDo(args);
