@@ -8,7 +8,7 @@
  * address and key, set in Settings (Voice).
  */
 /** Words people say to eve, for a transcription model that takes a prompt (OpenAI-compatible servers). */
-export const VOCABULARY = "Ask HQ to do it on my Mac, in the notes repo. Open Terminal in the eve-bot folder and start Claude Code. Approve. Deny. Yes, go ahead.";
+export const VOCABULARY = "Ask HQ to do it on my Mac, in the notes repo. Approve. Deny. Yes, go ahead.";
 
 export interface Speech {
   readonly name: string;
