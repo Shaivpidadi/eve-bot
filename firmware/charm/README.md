@@ -20,12 +20,32 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Answering | The character stays up (it eases there in 300 ms); the reply under it (#D8D2FF), in 20 px text as Muse's small captions; a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | The character eases back; the text clears |
 
-**Smoothness.** LVGL draws up to 60 fps (the panel's rate; its 40 MHz QSPI
-bus allows no more). A transparent PNG is too slow to blend every frame on
-this chip, so each one is flattened once onto the screen's background, at
-full size and at the answering size, and frames become plain copies (about
-10 ms). Motion is whole pixels, so the idle breath is a 16 px rise and fall
-over 2.8 s, and LVGL scales only during the 300 ms move.
+**Smoothness: 60 fps, not 120.** The CO5300 panel refreshes itself at about
+60 Hz. This board does not wire its TE (tearing) line to the chip, so the rate
+cannot be measured or synced from here, and nothing in its start-up commands
+picks another one. The bus is QSPI at 40 MHz, as Waveshare sets it: 4 bits a
+clock, 20 MB/s. A whole 368×448 frame (330 KB in RGB565) takes 16.5 ms to send,
+so the bus alone allows about 60 full frames a second. 120 would need twice
+that, and the panel would not show them anyway. So the target is 60 fps, for
+every animation, drawn as partial updates:
+
+- **The loop:** a 1 ms FreeRTOS tick (it was 10 ms) and LVGL's clock read from
+  the microsecond timer (it advanced in 5 ms steps). Together those had held
+  every frame to 20 ms, or 50 fps. Refresh period 14 ms: the LVGL port adds 1 ms
+  a pass, so frames come every 15-16 ms.
+- **Two draw buffers:** the next strip is drawn while the bus sends the last.
+- **The character:** a transparent PNG is too slow to blend every frame, so
+  each one is flattened once onto the background, at full size and at the
+  answering size, and frames are plain copies (about 10 ms). All 21 are made
+  soon after start, so none stops the screen to decode later. During the
+  300 ms move between the sizes, each frame is a nearest-neighbour copy at that
+  frame's size (at most 5 ms), never LVGL's own scaling (25-40 ms a frame).
+  The move starts one frame after the words that cause it. Motion is whole
+  pixels, so the idle breath is a 16 px rise and fall over 2.8 s.
+- **The listening ring** is four windows along the edges onto one rounded
+  border, so showing it redraws 50K pixels, not the whole screen (26 ms).
+- **Approve and Deny** come in after the character has moved up, and the
+  question moves above them one frame later, so the three never share a frame.
 
 **Swipes and the button.** As on Muse, sheets come over the face. They wipe
 in from an edge rather than slide: a sliding sheet redraws the whole screen
@@ -89,9 +109,30 @@ python3 qa.py /dev/cu.usbmodem101 "status speaking" "chat assistant Hello." "sna
 ```
 
 `perf` measures smoothness: `qa.py PORT perf "show apps" wait:0.6 perf` lists
-each frame of the slide. Slides and emotion changes run at about 20 ms a
-frame; the character easing up or down as a reply starts is the slowest
-(about 40 ms a frame), because it is scaled while it moves.
+each frame of the slide, and `fps` (LVGL's passes a second while anything
+animates, so a frame that never came counts), the passes slower than 60 fps
+and when they came. `fps.py PORT` runs every transition and prints a table.
+Measured on the board, Dec 6 2026 (before these changes, 25-55 fps):
+
+| Transition | fps | Passes over 16.7 ms |
+|---|---|---|
+| Idle breath | 65.7 | 1 of 224 (19 ms) |
+| Listening ring | 66.5 | 1 of 94 (18 ms) |
+| Words heard: the character moves up | 64.6 | 3 of 78 (worst 31 ms) |
+| Answering: dot and quick breath | 65.9 | 0 of 126 |
+| Done: the character moves down | 65.9 | 4 of 80 (worst 18 ms) |
+| Emotion change | 66.2 | 2 of 94 (worst 20 ms) |
+| Apps sheet in | 65.2 | 1 of 33 (25 ms) |
+| An app opens (a tap) | 63.2 | 1 of 20 (22 ms) |
+| Back to the face | 65.8 | 0 of 80 |
+| Chat sheet in | 65.7 | 1 of 33 (20 ms) |
+| Chat sheet out | 65.0 | 1 of 79 (24 ms) |
+| Approve and Deny | 65.5 | 3 of 92 (worst 22 ms) |
+
+Every transition averages above 60 fps. A few single passes still run long.
+Most are 17-20 ms, from other tasks on the chip. The worst, 31 ms, is the
+first frame of a reply, while the words heard are laid out. `fps.py` fails
+only when an average drops below 60.
 
 ## Fixed upstream crashes
 
