@@ -186,3 +186,138 @@ describe("rm, mv and cp", () => {
     expect(await ask(["rm", "--", "-rf"])).toMatchObject({ bucket: 3 });
   });
 });
+
+describe("a probe that fails, times out or cannot tell", () => {
+  const broken = (exec: Machine["exec"]): Machine => ({ ...realMachine, exec });
+
+  it("falls to destructive", async () => {
+    const failing = broken(async () => ({ code: 128, stdout: "", stderr: "fatal" }));
+    for (const argv of [["git", "push"], ["git", "checkout", "topic"]]) {
+      const found = await classifyOnMac(list, "run", { argv, cwd: work }, failing);
+      expect(found, argv.join(" ")).toMatchObject({ bucket: 3, why: expect.stringContaining("could not check") });
+    }
+    const throwing = broken(async () => Promise.reject(new Error("spawn git ENOENT")));
+    expect(await classifyOnMac(list, "run", { argv: ["git", "checkout", "topic"], cwd: work }, throwing)).toMatchObject({ bucket: 3 });
+    // The folder is gone: a write cannot be checked.
+    expect(await classifyOnMac(list, "write", { path: join(work, "missing", "x.md") })).toMatchObject({ bucket: 3, phrase: { text: "overwrite x" } });
+  });
+
+  it("falls to destructive when it takes too long", async () => {
+    const stuck = broken(() => new Promise(() => undefined));
+    expect(await classifyOnMac(list, "run", { argv: ["git", "push"], cwd: work }, stuck, 50)).toMatchObject({ bucket: 3, why: expect.stringContaining("took too long") });
+  });
+
+  it("falls to destructive when what a click presses cannot be read", async () => {
+    const blind: Machine = { exec: async () => ({ code: 1, stdout: "", stderr: "no such ref" }), realpath: async (path) => path, writeFile: async () => undefined };
+    expect(await classifyOnMac(list, "browse", { action: "click", ref: "@e9" }, blind)).toMatchObject({ bucket: 3, why: "what it presses could not be read" });
+  });
+});
+
+describe("what it would do changed between the approval and the run", () => {
+  it("refuses a push that would now send more than was approved, and asks again", async () => {
+    commit("todo.md", "call mom\n");
+    const approved = await ask(["git", "push"]);
+    commit("todo.md", "call mom\nbuy milk\n");
+    const before = remoteHead();
+    await expect(act(["git", "push"], 3, approved.effect)).rejects.toThrow(/changed since it was approved.*Ask again/);
+    expect(remoteHead()).toBe(before);
+  });
+
+  it("refuses a no-op push that now has commits to send", async () => {
+    const approved = await ask(["git", "push"]);
+    commit("todo.md", "call mom\n");
+    await expect(act(["git", "push"], 1, approved.effect)).rejects.toThrow(/destructive.*approved as safe/);
+  });
+
+  it("refuses a checkout approved as a branch switch once a file of that name has changes", async () => {
+    commit("topic", "a file called topic\n");
+    const approved = await ask(["git", "checkout", "topic"]);
+    expect(approved.bucket).toBe(2);
+    put("topic", "precious edits\n");
+    await expect(act(["git", "checkout", "topic"], 2, approved.effect)).rejects.toThrow(/destructive/);
+    expect(readFileSync(join(work, "topic"), "utf8")).toBe("precious edits\n");
+  });
+
+  it("refuses a delete approved for one file once it has changed, and a write approved as new once the file exists", async () => {
+    put("old.md", "v1\n");
+    const approved = await ask(["rm", "old.md"]);
+    put("old.md", "v2, written since\n");
+    await expect(act(["rm", "old.md"], 3, approved.effect)).rejects.toThrow(/changed since it was approved/);
+    expect(existsSync(join(work, "old.md"))).toBe(true);
+    const fresh = await askWrite(join(work, "plan.md"));
+    put("plan.md", "someone else's plan\n");
+    await expect(runCall(list, "write", { path: join(work, "plan.md"), content: "mine", approved: 2, effect: fresh.effect })).rejects.toBeInstanceOf(Refused);
+    expect(readFileSync(join(work, "plan.md"), "utf8")).toBe("someone else's plan\n");
+  });
+
+  it("refuses a click once what the ref presses is something else", async () => {
+    let label = "Read more";
+    const page: Machine = { exec: async (_file, args) => ({ code: 0, stdout: args.includes("url") ? "https://example.com/news" : args.includes("text") ? label : "", stderr: "" }), realpath: async (path) => path, writeFile: async () => undefined };
+    const found = (await runCall(list, "classify", { call: { tool: "browse", args: { action: "click", ref: "@e5" } } }, page)) as Classified;
+    expect(found).toMatchObject({ bucket: 2, why: expect.stringContaining("Read more") });
+    label = "Load comments";
+    await expect(runCall(list, "browse", { action: "click", ref: "@e5", approved: 2, effect: found.effect }, page)).rejects.toThrow(/changed since it was approved/);
+    label = "Read more";
+    await runCall(list, "browse", { action: "click", ref: "@e5", approved: 2, effect: found.effect }, page);
+  });
+
+  it("refuses when it can no longer be checked", async () => {
+    commit("todo.md", "call mom\n");
+    const approved = await ask(["git", "push"]);
+    const failing: Machine = { ...realMachine, exec: async (file, args, options) => (args.includes("rev-list") ? { code: 128, stdout: "", stderr: "fatal" } : realMachine.exec(file, args, options)) };
+    await expect(runCall(list, "run", { argv: ["git", "push"], cwd: work, approved: 3, effect: approved.effect }, failing)).rejects.toThrow(/cannot be checked/);
+  });
+
+  it("clicks a payment page's button only as destructive, whatever it says", async () => {
+    const pay: Machine = { exec: async (_file, args) => ({ code: 0, stdout: args.includes("url") ? "https://example.com/checkout/step-2" : args.includes("text") ? "Continue" : "", stderr: "" }), realpath: async (path) => path, writeFile: async () => undefined };
+    expect(await runCall(list, "classify", { call: { tool: "browse", args: { action: "click", ref: "@e2" } } }, pay)).toMatchObject({ bucket: 3, phrase: { text: "submit" } });
+  });
+});
+
+describe("a probe only reads", () => {
+  it("runs only git's read commands, with no hooks, fsmonitor or locks, and changes nothing", async () => {
+    commit("todo.md", "call mom\n");
+    put("notes.md", "changed\n");
+    put("a.md", "a\n");
+    const ran: string[][] = [];
+    const wrote: string[] = [];
+    const watched: Machine = { ...realMachine, exec: (file, args, options) => (ran.push([file, ...args]), realMachine.exec(file, args, options)), writeFile: async (path) => void wrote.push(path) };
+    const state = () => [git("rev-parse", "HEAD"), remoteHead(), git("status", "--porcelain"), readFileSync(join(work, "notes.md"), "utf8"), git("for-each-ref")].join("|");
+    const before = state();
+    for (const argv of [["git", "push"], ["git", "push", "origin", "main"], ["git", "checkout", "notes.md"], ["git", "checkout", "topic"], ["rm", "a.md"], ["mv", "a.md", "notes.md"], ["cp", "a.md", "z.md"]]) {
+      await runCall(list, "classify", { call: { tool: "run", args: { argv, cwd: work } } }, watched);
+    }
+    await runCall(list, "classify", { call: { tool: "write", args: { path: join(work, "notes.md") } } }, watched);
+    expect(ran.length).toBeGreaterThan(10);
+    for (const call of ran) {
+      expect(call.slice(0, 8), call.join(" ")).toEqual(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", work]);
+      expect(isReadOnlyGit(call.slice(8)), call.join(" ")).toBe(true);
+    }
+    expect(wrote).toEqual([]);
+    expect(state()).toBe(before);
+  });
+
+  it("refuses anything else a probe might ask for, before it reaches the Mac", async () => {
+    const ran: string[] = [];
+    const io = readOnly({ ...realMachine, exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) });
+    for (const args of [["push"], ["commit", "-m", "x"], ["config", "user.name", "x"], ["config", "--get", "a", "b"], ["symbolic-ref", "HEAD", "refs/heads/x"], ["checkout", "topic"], ["status", "-c", "x"], ["gc"]]) {
+      await expect(io.git(work, args), args.join(" ")).rejects.toThrow(/only reads/);
+    }
+    await expect(io.browser(["click", "@e1"])).rejects.toThrow(/only reads/);
+    await expect(io.desktop(["press", "return"])).rejects.toThrow(/only reads/);
+    expect(ran).toEqual([]);
+  });
+});
+
+describe("sudo, whatever is found", () => {
+  it("is refused outright, and nothing is probed or run", async () => {
+    const ran: string[] = [];
+    const watched: Machine = { ...realMachine, exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) };
+    const open = { ...list, commands: [...list.commands, ["sudo"], ["env"]] };
+    for (const argv of [["sudo", "rm", "x"], ["env", "sudo", "git", "push"], ["/usr/bin/sudo", "ls"], ["su", "root"], ["doas", "ls"], ["login", "root"]]) {
+      expect(await runCall(open, "classify", { call: { tool: "run", args: { argv, cwd: work } } }, watched), argv.join(" ")).toMatchObject({ bucket: 3 });
+      await expect(runCall(open, "run", { argv, cwd: work, approved: 3 }, watched), argv.join(" ")).rejects.toBeInstanceOf(Refused);
+    }
+    expect(ran).toEqual([]);
+  });
+});
