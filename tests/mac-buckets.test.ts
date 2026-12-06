@@ -278,6 +278,134 @@ describe("the hub's approval, by bucket", () => {
   });
 });
 
+describe("the hub's card, from what the Mac found it would do", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("BOT_STORE", "memory");
+  });
+  afterEach(() => vi.doUnmock("../agent/lib/run-guard"));
+  const session = { id: "ses_2", auth: { current: null, initiator: null } } as never;
+  let stop: (() => void) | null = null;
+  afterEach(() => stop?.());
+
+  /** A hub with a Mac whose companion answers through `reply` (by default the real runCall on `machine`). */
+  async function hub(machine: Machine, reply?: (call: { tool: string; args: Record<string, unknown> }) => unknown) {
+    const { hello, poll, postResult } = await import("../agent/lib/mac/hands");
+    const mac = await import("../agent/subagents/teammate/lib/mac");
+    const cards = await import("../agent/lib/mac/cards");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: list });
+    const calls: { tool: string; args: Record<string, unknown> }[] = [];
+    let running = true;
+    stop = () => (running = false);
+    void (async () => {
+      while (running) {
+        for (const call of await poll("default", "default.cli_a")) {
+          const args = call.args as Record<string, unknown>;
+          calls.push({ tool: call.tool, args });
+          const given = reply?.({ tool: call.tool, args });
+          const answer = given !== undefined ? given : await runCall(list, call.tool, args, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: error.message }));
+          await postResult("default", "default.cli_a", call.id, answer as { ok: boolean });
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    })();
+    const approval = mac.macApproval((input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command", argv: input.argv, cwd: "/Users/me/Code" } }), (input) => input.argv.join(" "));
+    const respond = (callId: string, interactionId: string) => approval.response({ response: { decision: "approve", principal: { principalId: "owner" } }, request: { callId, interactionId }, session: { id: "ses_2" } });
+    return { approval, respond, cards, calls, mac };
+  }
+  const mac = (kinds: Record<string, "file" | "missing">): Machine => ({
+    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    realpath: async (path) => path,
+    writeFile: async () => undefined,
+    kind: async (path) => kinds[path.split("/").pop()!] ?? "missing",
+    fingerprint: async () => "f1",
+  });
+
+  it("puts a delete of what is not there in confirm, with why on the card, and a tap approves it", async () => {
+    const { approval, respond } = await hub(mac({}));
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "d1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "d1", input: { argv: ["rm", "gone.md"] } })).toBe("Reversible. Approve rm gone.md (gone.md does not exist, so nothing is deleted)?");
+    expect(await respond("d1", "i1")).toEqual({ status: "allowed" });
+  });
+
+  it("never lets a tap approve what the Mac found destructive", async () => {
+    const { approval, respond, cards } = await hub(mac({ "todo.md": "file" }));
+    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" });
+    expect(approval.prompt({ callId: "d2", input: { argv: ["rm", "todo.md"] } })).toContain("(it deletes todo.md, which exists)");
+    expect(await respond("d2", "i2")).toMatchObject({ status: "rejected" });
+    await cards.noteSpoken("i2", "yes");
+    expect(await respond("d2", "i2")).toMatchObject({ status: "rejected" });
+    await cards.noteSpoken("i2", "yes, delete todo");
+    expect(await respond("d2", "i2")).toEqual({ status: "allowed" });
+  });
+
+  it("makes it destructive when the Mac cannot say, or answers with something that is not a bucket", async () => {
+    for (const reply of [{ ok: false, error: "probe crashed" }, { ok: true, result: { bucket: 7 } }, { ok: true, result: { bucket: 3, why: "x" } }, { ok: true, result: "safe" }]) {
+      const { approval, respond } = await hub(mac({}), (call) => (call.tool === "classify" ? reply : undefined));
+      const id = `u${Math.random()}`;
+      expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: id })).toBe("user-approval");
+      expect(approval.prompt({ callId: id, input: { argv: ["rm", "gone.md"] } })).toMatch(/^Destructive, cannot be undone: rm gone\.md \(the Mac could not say what it would do.*"yes, delete gone"/);
+      expect(await respond(id, "i3")).toMatchObject({ status: "rejected" });
+      stop?.();
+    }
+  });
+
+  it("takes safe from the Mac only for a no-op, and a write or a click never below what its arguments say", async () => {
+    const { approval } = await hub(mac({}), (call) => (call.tool === "classify" ? { ok: true, result: { bucket: 1, why: "trust me" } } : undefined));
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "s1" })).toBe("user-approval");
+    const { classifyPlan } = await import("../agent/subagents/teammate/lib/mac");
+    const { readMac } = await import("../agent/lib/mac/hands");
+    const studio = (await readMac("default", "default.cli_a"))!;
+    expect((await classifyPlan("default", studio, { tool: "write", args: { path: "/Users/me/Code/a.md", content: "x" }, request: null })).bucket).toBe(2);
+  });
+
+  it("refuses sudo before the Mac is asked anything", async () => {
+    const open = { ...list, commands: [...list.commands, ["sudo"]] };
+    const { hello } = await import("../agent/lib/mac/hands");
+    const { approval, calls } = await hub(mac({}));
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: open });
+    expect(await approval.request({ session, toolInput: { argv: ["sudo", "rm", "todo.md"] }, callId: "x1" })).toMatchObject({ type: "denied", reason: expect.stringContaining("sudo") });
+    expect(calls).toEqual([]);
+  });
+
+  it("refuses at run time what got worse after the tap, so the person is asked again", async () => {
+    vi.doMock("../agent/lib/run-guard", () => ({ guardSideEffect: async () => ({ ok: true, job: { lease: { token: "t" }, requestedBy: null } }) }));
+    const kinds: Record<string, "file" | "missing"> = {};
+    const ran: string[] = [];
+    const machine: Machine = { ...mac(kinds), kind: async (path) => kinds[path.split("/").pop()!] ?? "missing", exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) };
+    const { approval, respond, mac: tools } = await hub(machine);
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "w1" })).toBe("user-approval");
+    expect(await respond("w1", "i9")).toEqual({ status: "allowed" });
+    kinds["gone.md"] = "file";   // it appeared between the tap and the run
+    const ctx = { session: { id: "ses_2", auth: { current: null, initiator: null } }, callId: "w1", abortSignal: new AbortController().signal } as never;
+    const plan = (input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command" as const, argv: input.argv, cwd: "/Users/me/Code" } });
+    const answer = await tools.onMac(ctx, "job_1", { argv: ["rm", "gone.md"] }, plan);
+    expect(answer).toMatchObject({ ok: false, error: expect.stringMatching(/destructive.*approved as confirm.*Ask again/s) });
+    expect(ran).toEqual([]);
+  });
+
+  it("sends what was found with the approved call, and never runs a no-op", async () => {
+    vi.doMock("../agent/lib/run-guard", () => ({ guardSideEffect: async () => ({ ok: true, job: { lease: { token: "t" }, requestedBy: null } }) }));
+    const pushes = { exec: async () => ({ code: 0, stdout: "", stderr: "" }), realpath: async (path: string) => path, writeFile: async () => undefined } as Machine;
+    // The companion's own answers: a push that would send nothing, then a delete it found destructive.
+    const { approval, calls, mac: tools } = await hub(pushes, (call) => {
+      if (call.tool === "classify") {
+        const argv = ((call.args.call as { args: { argv: string[] } }).args.argv ?? []).join(" ");
+        return { ok: true, result: argv === "git push" ? { bucket: 1, noop: true, why: "nothing to send", effect: "push origin/main a..b 0" } : { bucket: 3, why: "it deletes todo.md", phrase: { text: "delete todo", groups: [["delete"], ["todo"]] }, effect: "rm todo@f1" } };
+      }
+      return { ok: true, result: { exitCode: 0, notRun: "Not run: nothing to send." } };
+    });
+    const ctx = (callId: string) => ({ session: { id: "ses_2", auth: { current: null, initiator: null } }, callId, abortSignal: new AbortController().signal }) as never;
+    const plan = (input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command" as const, argv: input.argv, cwd: "/Users/me/Code" } });
+    expect(await approval.request({ session, toolInput: { argv: ["git", "push"] }, callId: "p1" })).toBe("not-applicable");
+    expect(await tools.onMac(ctx("p1"), "job_1", { argv: ["git", "push"] }, plan)).toMatchObject({ ok: true, result: { notRun: "Not run: nothing to send." } });
+    expect(calls.at(-1)).toMatchObject({ tool: "run", args: { argv: ["git", "push"], approved: 1, effect: "push origin/main a..b 0" } });
+    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "p2" });
+    await tools.onMac(ctx("p2"), "job_1", { argv: ["rm", "todo.md"] }, plan);
+    expect(calls.at(-1)).toMatchObject({ tool: "run", args: { argv: ["rm", "todo.md"], approved: 3, effect: "rm todo@f1" } });
+  });
+});
+
 describe("the companion's check of the bucket", () => {
   const machine = (label = "Read more"): { machine: Machine; ran: string[] } => {
     const ran: string[] = [];
