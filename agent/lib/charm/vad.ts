@@ -87,6 +87,13 @@ export async function opusMeter(): Promise<{ readonly level: Meter; close(): voi
 /** How far above the room's own noise a packet counts as speech. */
 const SPEECH_DB = 12;
 
+/**
+ * How long a pause ends a turn. People pause for most of a second mid-request
+ * ("On my Mac, open… Terminal in eve-bot"); at 840 ms the charm cut one off
+ * there, so the words that reached the AI were half the request.
+ */
+export const END_PAUSE_MS = 1_200;
+
 /** Ends listening after speech then `silenceMs` of quiet, or after `noSpeechMs` with no speech at all. */
 export class Endpointer {
   private voiced = 0;
@@ -97,7 +104,7 @@ export class Endpointer {
 
   constructor(
     private readonly packetMs = 60,
-    private readonly silenceMs = 840,
+    private readonly silenceMs = END_PAUSE_MS,
     private readonly noSpeechMs = 8_000,
     /** For packets without SILK's flag; without it they count as quiet. */
     private readonly meter: Meter | null = null,

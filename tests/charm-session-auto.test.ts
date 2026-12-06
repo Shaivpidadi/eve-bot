@@ -45,9 +45,9 @@ describe("auto mode", () => {
     for (const packet of PACKETS) r.session.onBinary(packet);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(r.turns).toEqual(["capital of Japan"]);
-    // Up to the end of speech plus 840 ms, not the trailing noise.
-    expect(r.heard[0]).toBeGreaterThan(95);
-    expect(r.heard[0]).toBeLessThan(110);
+    // Up to the end of speech plus 1.2 s, not the trailing noise.
+    expect(r.heard[0]).toBeGreaterThan(100);
+    expect(r.heard[0]).toBeLessThan(116);
   });
 
   it("closes when nothing is said, so the device can sleep", async () => {

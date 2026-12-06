@@ -2,7 +2,7 @@ import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHell
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk, spokenPhrase } from "./asks";
 import { followReply } from "./reply";
-import { Endpointer, opusMeter } from "./vad";
+import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
@@ -122,7 +122,7 @@ export class CharmSession {
     this.state = "listening";
     this.packets = [];
     this.mode = mode;
-    this.endpointer = mode === "auto" || mode === "realtime" ? new Endpointer(60, 840, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
+    this.endpointer = mode === "auto" || mode === "realtime" ? new Endpointer(60, END_PAUSE_MS, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
     this.disarm();
   }
 
