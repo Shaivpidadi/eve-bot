@@ -10,14 +10,15 @@ const inputSchema = z.object({
 });
 type Input = z.infer<typeof inputSchema>;
 
-const plan = (input: Input): MacPlan => ({ tool: "look", args: { app: input?.app }, request: { kind: "app", name: input?.app ?? "" }, change: false });
+const plan = (input: Input): MacPlan => ({ tool: "look", args: { app: input?.app }, request: { kind: "app", name: input?.app ?? "" } });
+const label = ({ app }: Input) => `Looking at ${app} on the Mac`;
 
 export default defineTool({
   description:
     "See what an app on the owner's Mac shows: its window as text, each control with a ref (like @s1:e5) that mac_do can act on. Only apps the Mac's allowlist names. Look again after acting: refs go stale when the app changes.",
   inputSchema,
-  approval: macApproval(plan),
-  label: { start: ({ app }) => `Looking at ${app} on the Mac` },
+  approval: macApproval(plan, label),
+  label: { start: label },
   async execute(input, ctx) {
     const answer = await onMac(ctx, input.jobId, input, plan);
     return { ...answer, untrusted: UNTRUSTED_MAC };

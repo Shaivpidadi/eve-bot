@@ -11,13 +11,14 @@ const inputSchema = z.object({
 });
 type Input = z.infer<typeof inputSchema>;
 
-const plan = (input: Input): MacPlan => ({ tool: "write", args: { path: input?.path, content: input?.content }, request: { kind: "write", path: input?.path ?? "" }, change: true });
+const plan = (input: Input): MacPlan => ({ tool: "write", args: { path: input?.path, content: input?.content }, request: { kind: "write", path: input?.path ?? "" } });
+const label = ({ path }: Input) => `Write ${path.split("/").slice(-2).join(" in ").replace(/^(.*) in (.*)$/, "$2 in $1")} on the Mac`;
 
 export default defineTool({
-  description: "Write a text file on the owner's Mac, replacing it if it exists. Only inside folders its allowlist allows, and only after a person approves.",
+  description: "Write a text file on the owner's Mac, replacing it if it exists. Only inside folders its allowlist allows, and only after a person approves: one tap for a new file or one git can restore; replacing a file git cannot bring back needs the owner to say yes and name it, on the charm.",
   inputSchema,
-  approval: macApproval(plan),
-  label: { start: ({ path }) => `Write ${path.split("/").slice(-2).join(" in ").replace(/^(.*) in (.*)$/, "$2 in $1")} on the Mac` },
+  approval: macApproval(plan, label),
+  label: { start: label },
   async execute(input, ctx) {
     return onMac(ctx, input.jobId, input, plan);
   },

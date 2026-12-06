@@ -4,6 +4,8 @@ import type { ApprovalStatus } from "eve/tools/approval";
 
 import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../lib/actions";
 import { allowed, guardOwnFiles, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
+import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, stricter, type Classified } from "../../../lib/mac/buckets";
+import { cardOf, noteCard, readCard, readSpoken } from "../../../lib/mac/cards";
 import { callMac, onlineMac, type MacAnswer, type MacComputer } from "../../../lib/mac/hands";
 import { guardSideEffect, type RunContext } from "../../../lib/run-guard";
 import { operator } from "../../../lib/session";
@@ -30,7 +32,21 @@ export interface MacPlan {
   readonly args: Record<string, unknown>;
   /** What the allowlist must allow, or null when the tool needs no rule (looking at an app it lists is checked as an app). */
   readonly request: MacRequest | null;
-  readonly change: boolean;
+}
+
+/**
+ * The bucket a planned call lands in (agent/lib/mac/buckets): from its arguments, and, for a
+ * write or a click, from the Mac itself, which alone knows what a ref says or whether a file
+ * exists. When the Mac cannot say, the stricter bucket.
+ */
+export async function classifyPlan(workspaceId: string, mac: MacComputer, step: MacPlan, signal?: AbortSignal): Promise<Classified> {
+  const base = classifyCall(mac.allowlist, step.tool, step.args);
+  const asksMac = base.bucket === 2 && (step.tool === "write" || step.args.action === "click");
+  if (!asksMac) return base;
+  const answer = await callMac({ workspaceId, mac, tool: "classify", args: { call: { tool: step.tool, args: step.args } }, change: false, timeoutMs: 20_000, signal });
+  const found = answer.ok ? (answer.result as Partial<Classified> | null) : null;
+  if (found?.bucket === 1 || found?.bucket === 2 || found?.bucket === 3) return stricter(base, found as Classified);
+  return { bucket: 3, why: "the Mac could not say what it would touch", phrase: step.tool === "write" ? phraseOf("overwrite", String(step.args.path ?? "")) : phraseOf("click") };
 }
 
 const noMac = "No Mac is paired and online. Tell the person to start eve's companion on their Mac (docs/mac.md), then try again.";
@@ -38,10 +54,19 @@ const noMac = "No Mac is paired and online. Tell the person to start eve's compa
 /** Why the Mac's companion refuses everything right now, in words to pass on to the owner; null when it does not. */
 export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion on "${mac.name}" is refusing every Mac action: ${mac.blocked} Tell the owner this, word for word; do not retry.` : null);
 
-/** eve's approval policy for a mac_* tool: refused outside the allowlist, asked for a change, free for a read. */
-export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan) {
+/**
+ * eve's approval policy for a mac_* tool: refused outside the allowlist; then by bucket. Safe runs at
+ * once; confirm makes a card any one tap or yes answers; destructive makes a card only a spoken yes
+ * that names the action answers (`confirmsAction`), checked here when the answer arrives.
+ */
+export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan, label: (input: I) => string) {
   return {
-    request: async ({ session, toolInput }: { session: RunContext["session"]; toolInput?: unknown }): Promise<ApprovalStatus> => {
+    // The card says which bucket, and for a destructive action what to say.
+    prompt: ({ callId, input }: { callId: string; input: unknown }) => {
+      const what = label(input as I);
+      return approvalPrompt(what, cardOf(callId) ?? { bucket: 3, why: "unknown", phrase: phraseOf("do it") });
+    },
+    request: async ({ session, toolInput, callId }: { session: RunContext["session"]; toolInput?: unknown; callId?: string }): Promise<ApprovalStatus> => {
       const mac = await onlineMac(operator({ session } as never).workspaceId);
       if (mac === null) return { type: "denied", reason: noMac };
       const blocked = blockedReason(mac);
@@ -53,10 +78,22 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
         const verdict = allowed(mac.allowlist, step.request);
         if (!verdict.ok) return { type: "denied", reason: `${verdict.reason} Only the Mac's owner can change its allowlist.` };
       }
-      return step.change ? "user-approval" : "not-applicable";
+      const classified = await classifyPlan(mac.workspaceId, mac, step);
+      if (classified.bucket === 1) return "not-applicable";
+      await noteCard(session.id, callId ?? "", classified);
+      return "user-approval";
     },
-    // Remembers who said yes, for the ledger.
-    response: async ({ response, request, session }: { response: { principal: { principalId: string } }; request: { callId: string }; session: { id: string } }) => {
+    // A destructive action needs the spoken words that name it; then who said yes is remembered, for the ledger.
+    response: async ({ response, request, session }: { response: { decision?: string; principal: { principalId: string } }; request: { callId: string; interactionId?: string }; session: { id: string } }) => {
+      if (response.decision !== "deny") {
+        const card = await readCard(session.id, request.callId);
+        if (card === null || card.bucket === 3) {
+          const spoken = request.interactionId ? await readSpoken(request.interactionId) : null;
+          if (card?.phrase === undefined || spoken === null || !confirmsAction(spoken, card.phrase)) {
+            return { status: "rejected" as const, reason: `This cannot be undone, so a tap or a bare yes does not approve it. Say "yes, ${card?.phrase?.text ?? "and what it does"}" on the charm.` };
+          }
+        }
+      }
       await noteApproval(session.id, request.callId, response.principal.principalId);
       return { status: "allowed" as const };
     },
@@ -71,7 +108,11 @@ export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: 
   const blocked = blockedReason(mac);
   if (blocked !== null) return { ok: false, error: blocked };
   const step = plan(input, mac.allowlist);
-  if (!step.change) return callMac({ workspaceId, mac, tool: step.tool, args: step.args, change: false, signal: ctx.abortSignal });
+  // A read runs at once, and the Mac refuses it if it finds it is anything more.
+  if (classifyCall(mac.allowlist, step.tool, step.args).bucket === 1) return callMac({ workspaceId, mac, tool: step.tool, args: { ...step.args, approved: 1 }, change: false, signal: ctx.abortSignal });
+  // What the person approved: the card's bucket. The Mac refuses anything it finds riskier than that.
+  const card = await readCard(ctx.session.id, ctx.callId);
+  const approved = card?.bucket ?? 1;
 
   // Checked after approval: a job cancelled or taken over while it waited changes nothing.
   const guard = await guardSideEffect(ctx, jobId);
@@ -83,7 +124,7 @@ export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: 
     run: { token: job.lease!.token, session: ctx.session.id },
     kind: "mac.action",
     target: [mac.name],
-    payload: { tool: step.tool, args: step.args },
+    payload: { tool: step.tool, args: step.args, bucket: BUCKET_NAMES[approved] },
     requester: job.requestedBy,
     callId: ctx.callId,
   });
@@ -95,7 +136,7 @@ export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: 
   const attemptId = randomUUID();
   const begun = await apply({ type: "begin", attemptId, at: at() });
   if (!begun.ok) return { ok: false, error: "The change could not start: its approval may have expired. Ask again." };
-  const answer = await callMac({ workspaceId, mac, tool: step.tool, args: step.args, change: true, actionId: action.actionId, signal: ctx.abortSignal });
+  const answer = await callMac({ workspaceId, mac, tool: step.tool, args: { ...step.args, approved }, change: true, actionId: action.actionId, signal: ctx.abortSignal });
   await apply(
     answer.ok
       ? { type: "succeed", attemptId, receipt: { providerId: null, status: "done", httpStatus: null, at: at() }, at: at() }

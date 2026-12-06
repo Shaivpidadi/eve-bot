@@ -13,21 +13,19 @@ const inputSchema = z.object({
 });
 type Input = z.infer<typeof inputSchema>;
 
-const CHANGES = new Set(["click", "fill", "press"]);
-
 const plan = (input: Input): MacPlan => ({
   tool: "browse",
   args: { action: input?.action, url: input?.url, ref: input?.ref, text: input?.text },
   request: input?.action === "open" ? { kind: "url", url: input.url ?? "" } : null,
-  change: CHANGES.has(input?.action ?? ""),
 });
+const label = ({ action, url, text }: Input) => `On the Mac's browser: ${action}${url ? ` ${url}` : text ? ` "${text.slice(0, 60)}"` : ""}`;
 
 export default defineTool({
   description:
-    "Use a browser on the owner's Mac (its own Chrome profile there, where sign-ins stay): open a page on a site the Mac's allowlist names, look at it (elements with refs like @e5) or read its text; click, fill or press keys there, each after a person's approval. A page on a site the Mac does not allow is never returned.",
+    "Use a browser on the owner's Mac (its own Chrome profile there, where sign-ins stay): open a page on a site the Mac's allowlist names, look at it (elements with refs like @e5) or read its text, at once; click, fill or press keys there after a person's one-tap approval. Clicking something that submits, sends, pays or deletes, or pressing Enter, cannot be undone: it runs only after the owner says yes and names it, on the charm. A page on a site the Mac does not allow is never returned.",
   inputSchema,
-  approval: macApproval(plan),
-  label: { start: ({ action, url, text }) => `On the Mac's browser: ${action}${url ? ` ${url}` : text ? ` "${text.slice(0, 60)}"` : ""}` },
+  approval: macApproval(plan, label),
+  label: { start: label },
   async execute(input, ctx) {
     const answer = await onMac(ctx, input.jobId, input, plan);
     return { ...answer, untrusted: UNTRUSTED_MAC };

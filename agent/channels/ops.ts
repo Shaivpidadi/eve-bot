@@ -1,3 +1,4 @@
+import { noteSpoken } from "../lib/mac/cards";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -377,7 +378,8 @@ function asAnswers(raw: unknown): unknown {
   if (!Array.isArray(raw)) return raw;
   return raw.map((entry: unknown) => {
     if (!isRecord(entry)) return entry;
-    const { requestId, interactionId, optionId, ...rest } = entry;
+    // `spoken` (the charm's transcribed words) is the hub's, recorded below for a destructive Mac action; eve never sees it.
+    const { requestId, interactionId, optionId, spoken: _spoken, ...rest } = entry;
     return { ...rest, interactionId: interactionId ?? requestId, ...(optionId === undefined ? {} : { optionId: optionId === "cancel" ? "deny" : optionId }) };
   });
 }
@@ -804,6 +806,12 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         );
       }
       if (answers.length === 0) return json({ error: "no responses" }, 400);
+      // The words a person spoke to approve (the charm sends them; a tap sends none): a destructive Mac action needs them (docs/mac.md).
+      for (const entry of Array.isArray(body?.responses) ? (body.responses as unknown[]) : []) {
+        if (!isRecord(entry) || typeof entry.spoken !== "string" || entry.spoken.trim() === "") continue;
+        const id = entry.interactionId ?? entry.requestId;
+        if (typeof id === "string") await noteSpoken(id, entry.spoken);
+      }
 
       const delivery = await from(await addressOf(gate.access.workspaceId, room)).respond(answers, {
         auth: principal(gate.access, room),

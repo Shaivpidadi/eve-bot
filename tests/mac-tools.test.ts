@@ -12,8 +12,7 @@ const allowlist = { apps: ["Notes"], commands: [["git", "commit"]], reads: [["gi
 async function tools() {
   const { hello } = await import("../agent/lib/mac/hands");
   const mac = await import("../agent/subagents/teammate/lib/mac");
-  const { isRead } = await import("../agent/lib/mac/allowlist");
-  const run = mac.macApproval((input: { argv: string[]; cwd: string }, list) => ({ tool: "run", args: input, request: { kind: "command", argv: input.argv, cwd: input.cwd }, change: !isRead(list, input.argv) }));
+  const run = mac.macApproval((input: { argv: string[]; cwd: string }) => ({ tool: "run", args: input, request: { kind: "command", argv: input.argv, cwd: input.cwd } }), (input) => input.argv.join(" "));
   const ask = (argv: string[], cwd = "/Users/me/Code/app") => run.request({ session, toolInput: { argv, cwd } });
   return { hello, ask, mac };
 }

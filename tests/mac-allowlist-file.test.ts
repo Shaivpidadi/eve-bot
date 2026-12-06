@@ -193,23 +193,23 @@ describe("the hub, while a companion refuses everything", () => {
     const reason = `There is no allowlist at ${ALLOWLIST_PATH}. Until the Mac's owner installs a reviewed allowlist with \`sudo scripts/install-allowlist.sh <file>\` (docs/mac.md), the companion refuses everything.`;
     const studio = (await hello("default", "default.cli_a", { name: "Studio", allowlist: {}, blocked: reason }))!;
     expect(studio.blocked).toBe(reason);
-    const approval = mac.macApproval((input: { argv: string[] }) => ({ tool: "run", args: input, request: null, change: false }));
+    const approval = mac.macApproval((input: { argv: string[] }) => ({ tool: "run", args: input, request: null }), () => "git status");
     const session = { id: "ses_1", auth: { current: null, initiator: null } } as never;
-    expect(await approval.request({ session, toolInput: { argv: ["git", "status"] } })).toMatchObject({ type: "denied", reason: expect.stringContaining("sudo scripts/install-allowlist.sh") });
+    expect(await approval.request({ session, toolInput: { argv: ["cat", "notes.md"] } })).toMatchObject({ type: "denied", reason: expect.stringContaining("sudo scripts/install-allowlist.sh") });
     const { describeMac } = await import("../agent/lib/brief");
     expect(describeMac(studio)).toContain("refuses every Mac action");
 
     // Once the owner installs it, the next hello clears it.
     const fixed = (await hello("default", "default.cli_a", { name: "Studio", allowlist: list, blocked: null }))!;
     expect(fixed.blocked).toBeNull();
-    expect(await approval.request({ session, toolInput: { argv: ["git", "status"] } })).toBe("not-applicable");
+    expect(await approval.request({ session, toolInput: { argv: ["cat", "notes.md"] } })).toBe("not-applicable");
   });
 
   it("refuses a call that names the companion's files before anyone is asked", async () => {
     const { hello } = await import("../agent/lib/mac/hands");
     const mac = await import("../agent/subagents/teammate/lib/mac");
     await hello("default", "default.cli_a", { name: "Studio", allowlist: list });
-    const approval = mac.macApproval((input: { text: string }) => ({ tool: "do", args: { app: "Finder", action: "type", ref: "@e1", text: input.text }, request: { kind: "app", name: "Finder" }, change: true }));
+    const approval = mac.macApproval((input: { text: string }) => ({ tool: "do", args: { app: "Finder", action: "type", ref: "@e1", text: input.text }, request: { kind: "app", name: "Finder" } }), () => "type");
     const session = { id: "ses_1", auth: { current: null, initiator: null } } as never;
     expect(await approval.request({ session, toolInput: { text: ALLOWLIST_PATH } })).toMatchObject({ type: "denied", reason: expect.stringContaining("eve's own companion files") });
     expect(await approval.request({ session, toolInput: { text: "hello" } })).toBe("user-approval");

@@ -1,7 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
-import { isRead } from "../../../lib/mac/allowlist";
 import { macApproval, onMac, UNTRUSTED_MAC, type MacPlan } from "../lib/mac";
 
 /** A command on the owner's paired Mac (docs/mac.md): only what its allowlist names, in its folders, never through a shell. */
@@ -12,20 +11,20 @@ const inputSchema = z.object({
 });
 type Input = z.infer<typeof inputSchema>;
 
-const plan = (input: Input, allowlist: Parameters<typeof isRead>[0]): MacPlan => ({
+const plan = (input: Input): MacPlan => ({
   tool: "run",
   args: { argv: input.argv, cwd: input.cwd },
   request: { kind: "command", argv: input?.argv ?? [], cwd: input?.cwd },
-  change: !isRead(allowlist, input?.argv ?? []),
 });
+// Short enough to read aloud on the charm: the folder's name, not its path.
+const label = ({ argv, cwd }: Input) => `On the Mac, in ${cwd.split("/").filter(Boolean).pop() ?? cwd}: ${argv.join(" ")}`;
 
 export default defineTool({
   description:
-    "Run a command on the owner's own Mac, which is not the team's computer: only commands its allowlist names, in the folders it allows. Commands that only look (like git status) run at once; anything that changes something waits for a person's approval. Outside the allowlist it is refused: say so, do not look for a way around it.",
+    "Run a command on the owner's own Mac, which is not the team's computer: only commands its allowlist names, in the folders it allows. Commands that only look (like git status) run at once; a change that can be undone (git add, git commit) waits for a person's one-tap approval; one that cannot (rm, git push --force, git reset --hard, deleting a branch) runs only after the owner says yes and names it, on the charm. sudo never runs. Outside the allowlist it is refused: say so, do not look for a way around it.",
   inputSchema,
-  approval: macApproval(plan),
-  // Short enough to read aloud on the charm: the folder's name, not its path.
-  label: { start: ({ argv, cwd }) => `On the Mac, in ${cwd.split("/").filter(Boolean).pop() ?? cwd}: ${argv.join(" ")}` },
+  approval: macApproval(plan, label),
+  label: { start: label },
   async execute(input, ctx) {
     const answer = await onMac(ctx, input.jobId, input, plan);
     return { ...answer, untrusted: UNTRUSTED_MAC };
