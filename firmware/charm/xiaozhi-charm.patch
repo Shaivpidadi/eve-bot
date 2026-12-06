@@ -125,7 +125,7 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..9c38fcb 100644
+index 88b2d83..4ca5c5d 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -21,10 +21,20 @@
@@ -202,7 +202,7 @@ index 88b2d83..9c38fcb 100644
      }
  };
  
-@@ -125,6 +158,394 @@ public:
+@@ -125,6 +158,400 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -415,6 +415,10 @@ index 88b2d83..9c38fcb 100644
 +        StartBreath(false);
 +        SetupApproveBar();
 +        panels_.Setup();
++        panels_.onFace = [this](bool shown) {
++            if (shown) StartBreath(breath_fast_);
++            else if (emoji_image_ != nullptr) lv_anim_delete(emoji_image_, Bob);
++        };
 +    }
 +
 +    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
@@ -447,7 +451,9 @@ index 88b2d83..9c38fcb 100644
 +    // Alive while it waits: a slow rise and fall; quicker while it speaks.
 +    static void Bob(void* obj, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)obj, v, 0); }
 +
++    bool breath_fast_ = false;
 +    void StartBreath(bool speaking) {
++        breath_fast_ = speaking;
 +        if (emoji_image_ == nullptr) return;
 +        lv_anim_delete(emoji_image_, Bob);
 +        lv_anim_t a;
@@ -597,7 +603,7 @@ index 88b2d83..9c38fcb 100644
      }
  };
  
-@@ -157,52 +578,29 @@ private:
+@@ -157,52 +584,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -662,7 +668,7 @@ index 88b2d83..9c38fcb 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +756,12 @@ private:
+@@ -358,7 +762,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -676,7 +682,7 @@ index 88b2d83..9c38fcb 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +789,11 @@ public:
+@@ -386,6 +795,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -688,7 +694,7 @@ index 88b2d83..9c38fcb 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +821,7 @@ public:
+@@ -413,7 +827,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1026,19 +1032,21 @@ index 0000000..e19aa48
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..2e8c27d
+index 0000000..c567865
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,174 @@
 +#pragma once
 +
 +#include "muse_apps.h"
 +#include "muse_chat.h"
 +
++#include <functional>
 +#include <string>
 +#include <vector>
 +
 +namespace muse {
++
 +
 +// As Muse: swipe down on the face for the chat history, swipe up for the
 +// apps. The opposite swipe closes a sheet; in an app, swipe right or tap the
@@ -1046,6 +1054,8 @@ index 0000000..2e8c27d
 +class Panels {
 +public:
 +    Chat chat;
++    // The face is under a sheet (false) or uncovered again (true): it keeps still while a sheet moves over it.
++    std::function<void(bool)> onFace;
 +
 +    void Setup() { lv_obj_add_event_cb(lv_screen_active(), OnGesture, LV_EVENT_GESTURE, this); }
 +
@@ -1067,6 +1077,13 @@ index 0000000..2e8c27d
 +    // settings, wifi, about); false for a name it does not know.
 +    bool Qa(const std::string& what) {
 +        static const char* apps[] = {"chat-app", "settings", "wifi", "about"};
++        if (what.rfind("app ", 0) == 0) {   // as a tap on the open Apps sheet
++            if (sheet_ == nullptr || !apps_ || page_ != nullptr) return false;
++            Quiet quiet;
++            Open(atoi(what.c_str() + 4));
++            return true;
++        }
++        Quiet quiet;
 +        Close();
 +        if (what == "face") return true;
 +        if (what == "chat") return Show(chat.Open(lv_layer_top()), false), true;
@@ -1079,11 +1096,23 @@ index 0000000..2e8c27d
 +        return false;
 +    }
 +
++    // A sheet is sliding, or has only just stopped.
++    bool Moving() const { return lv_tick_elaps(LastSlide()) < 500; }
++
 +    void Close() {
 +        if (sheet_ == nullptr) return;
 +        Slide(sheet_, 0, apps_ ? LV_VER_RES : -LV_VER_RES, true);
 +        sheet_ = page_ = nullptr;
-+        Cover(false);
++        {
++            Quiet quiet;
++            Cover(false);
++        }
++        // Breathing again once the sheet has gone: until then each breath would redraw under it.
++        lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++            auto* self = (Panels*)lv_timer_get_user_data(t);
++            if (self->sheet_ == nullptr && self->onFace) self->onFace(true);
++        }, 300, this);
++        lv_timer_set_repeat_count(t, 1);
 +    }
 +
 +private:
@@ -1095,6 +1124,7 @@ index 0000000..2e8c27d
 +    static void OnGesture(lv_event_t* e) {
 +        auto* self = (Panels*)lv_event_get_user_data(e);
 +        lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
++        Quiet quiet;
 +        if (self->sheet_ == nullptr) {
 +            if (dir == LV_DIR_BOTTOM) self->Show(self->chat.Open(lv_layer_top()), false);
 +            if (dir == LV_DIR_TOP) self->Show(self->Grid(), true);
@@ -1109,7 +1139,11 @@ index 0000000..2e8c27d
 +        sheet_ = p;
 +        apps_ = apps;
 +        lv_obj_add_event_cb(p, OnGesture, LV_EVENT_GESTURE, this);
-+        lv_obj_add_event_cb(p, [](lv_event_t* e) { ((Panels*)lv_event_get_user_data(e))->Cover(true); }, LV_EVENT_READY, this);
++        lv_obj_add_event_cb(p, [](lv_event_t* e) {
++            Quiet quiet;
++            ((Panels*)lv_event_get_user_data(e))->Cover(true);
++        }, LV_EVENT_READY, this);
++        if (onFace) onFace(false);
 +        Slide(p, 0, apps ? LV_VER_RES : -LV_VER_RES, false);
 +    }
 +
@@ -1149,6 +1183,7 @@ index 0000000..2e8c27d
 +
 +    static void OnApp(lv_event_t* e) {
 +        auto* self = (Panels*)lv_event_get_user_data(e);
++        Quiet quiet;
 +        if (self->sheet_ != nullptr && self->page_ == nullptr) self->Open(lv_obj_get_index(lv_event_get_current_target_obj(e)));
 +    }
 +
@@ -1177,10 +1212,10 @@ index 0000000..2e8c27d
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..c13b21f
+index 0000000..f46de34
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,135 @@
 +#pragma once
 +
 +#include <lvgl.h>
@@ -1193,6 +1228,17 @@ index 0000000..c13b21f
 +// wiped in from an edge and away again. The panel's corners are rounded, so
 +// what is on a sheet keeps clear of them.
 +namespace muse {
++
++// While a sheet is built or deleted, or the face hidden or shown under one, nothing is
++// marked to redraw: that would redraw the whole screen in one frame, a
++// visible hitch as a slide starts or ends. The wipe redraws each strip as
++// it uncovers it.
++struct Quiet {
++    lv_display_t* d = lv_display_get_default();
++    // LVGL counts these, so they nest.
++    Quiet() { lv_display_enable_invalidation(d, false); }
++    ~Quiet() { lv_display_enable_invalidation(d, true); }
++};
 +
 +constexpr uint32_t kSheet = 0x0B0B10, kAccent = 0xB79CFF, kDim = 0x8C8A99, kText = 0xEDEBF5, kReply = 0xD8D2FF;
 +
@@ -1234,7 +1280,11 @@ index 0000000..c13b21f
 +
 +// Wipes `o` in from the edge (dx, dy) points to, then sends it
 +// LV_EVENT_READY; or back out to that edge, then deletes it.
++// When a sheet last started to slide, so slow work can wait until it is done.
++inline uint32_t& LastSlide() { static uint32_t at = 0; return at; }
++
 +inline void Slide(lv_obj_t* o, int32_t dx, int32_t dy, bool away) {
++    LastSlide() = lv_tick_get();
 +    lv_anim_delete(o, nullptr);
 +    lv_obj_update_layout(o);
 +    int edge = dy < 0 ? 0 : dy > 0 ? 1 : 2;
@@ -1257,7 +1307,14 @@ index 0000000..c13b21f
 +    });
 +    if (away) {
 +        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
-+        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) { lv_obj_delete_async((lv_obj_t*)a->var); });
++        // Gone from view, deleted without a redraw: on the next tick, not inside its own animation.
++        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) {
++            lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++                Quiet quiet;
++                lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));
++            }, 0, a->var);
++            lv_timer_set_repeat_count(t, 1);
++        });
 +    }
 +    lv_anim_start(&a);
 +}
