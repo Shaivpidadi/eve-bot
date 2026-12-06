@@ -4,8 +4,11 @@
 
 Each argument is a command: "snap:NAME" saves the screen to NAME.png,
 "wait:S" sleeps S seconds, and anything else goes to the board as a line:
-show face|chat|apps|settings|wifi|about, status idle|listening|speaking,
-chat user|assistant <text>, emotion <name>, tap approve|deny. Needs pyserial. Opening the
+show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
+Apps sheet), status idle|listening|speaking, chat user|assistant <text>,
+emotion <name>, tap approve|deny, and perf: frame timing since the last
+perf (each frame as interval/render ms/thousand pixels redrawn), free PSRAM
+and how many faces are ready. Needs pyserial. Opening the
 port leaves the board running: it does not touch DTR or RTS, which reset it.
 """
 import base64, struct, sys, time, zlib

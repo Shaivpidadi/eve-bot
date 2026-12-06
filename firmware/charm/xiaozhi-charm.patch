@@ -125,10 +125,16 @@ index 735d527..7b93836 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..4ca5c5d 100644
+index 88b2d83..83301db 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-@@ -21,10 +21,20 @@
+@@ -1,3 +1,5 @@
++#include <esp_timer.h>
++#include "src/display/lv_display_private.h"
+ #include "wifi_board.h"
+ #include "display/lcd_display.h"
+ #include "esp_lcd_co5300.h"
+@@ -21,10 +23,20 @@
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
@@ -149,7 +155,7 @@ index 88b2d83..4ca5c5d 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +66,46 @@ public:
+@@ -56,23 +68,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -202,7 +208,7 @@ index 88b2d83..4ca5c5d 100644
      }
  };
  
-@@ -125,6 +158,400 @@ public:
+@@ -125,6 +160,493 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -279,9 +285,64 @@ index 88b2d83..4ca5c5d 100644
 +    // The QA console's commands (muse_console.h): show <sheet>, status
 +    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
 +    // tap <approve|deny>.
++    // Frame pacing, for "perf" on the QA console: when each frame started rendering, and how long it took.
++    struct Perf { int64_t prev = 0, last = 0, began = 0, waitAt = 0, waited = 0; uint16_t trace[40][3] = {}; uint32_t n = 0, px = 0; uint32_t flushes = 0, mostFlushes = 0, mostWait = 0, frames = 0, late = 0, gap = 0, slowest = 0, buckets[4] = {0, 0, 0, 0}; };
++    Perf perf_;
++    static void PerfEvent(lv_event_t* e) {
++        auto* p = static_cast<Perf*>(lv_event_get_user_data(e));
++        int64_t now = esp_timer_get_time();
++        auto code = lv_event_get_code(e);
++        if (code == LV_EVENT_FLUSH_START) { p->flushes++; return; }
++        if (code == LV_EVENT_FLUSH_WAIT_START) { p->waitAt = now; return; }
++        if (code == LV_EVENT_FLUSH_WAIT_FINISH) { if (p->waitAt) p->waited += now - p->waitAt; p->waitAt = 0; return; }
++        if (code == LV_EVENT_RENDER_START) {
++            p->flushes = 0;
++            p->waited = 0;
++            auto* d = lv_display_get_default();
++            uint32_t px = 0;
++            for (uint32_t i = 0; i < d->inv_p; i++) if (!d->inv_area_joined[i]) px += lv_area_get_size(&d->inv_areas[i]);
++            p->px = px / 1000;
++            if (p->last != 0) {
++                uint32_t ms = (now - p->last) / 1000;
++                p->buckets[ms <= 18 ? 0 : ms <= 25 ? 1 : ms <= 40 ? 2 : 3]++;
++                if (ms > p->gap && ms < 200) p->gap = ms;   // longer is an idle screen, not a stall
++            }
++            p->prev = p->last;
++            p->last = p->began = now;
++            p->frames++;
++        } else if (p->began != 0) {
++            uint32_t ms = (now - p->began) / 1000;
++            if (ms > p->slowest) p->slowest = ms;
++            if (ms > 16) p->late++;
++            if (p->n < 40) { p->trace[p->n][0] = p->prev ? (p->began - p->prev) / 1000 : 0; p->trace[p->n][1] = ms; p->trace[p->n][2] = p->px; p->n++; }
++            if (p->flushes > p->mostFlushes) p->mostFlushes = p->flushes;
++            if (p->waited / 1000 > p->mostWait) p->mostWait = p->waited / 1000;
++            p->began = 0;
++        }
++    }
++
 +    std::string Qa(const std::string& line) {
 +        auto space = line.find(' ');
 +        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
++        if (verb == "perf") {   // "perf" reports and starts again
++            DisplayLockGuard lock(this);
++            static bool hooked = false;
++            if (!hooked) {
++                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_START, &perf_);
++                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_READY, &perf_);
++                for (auto c : {LV_EVENT_FLUSH_START, LV_EVENT_FLUSH_WAIT_START, LV_EVENT_FLUSH_WAIT_FINISH}) lv_display_add_event_cb(lv_display_get_default(), PerfEvent, c, &perf_);
++                hooked = true;
++            }
++            char out[300];
++            auto& p = perf_;
++            snprintf(out, sizeof out, "frames %lu  interval<=18 %lu  <=25 %lu  <=40 %lu  >40 %lu  worst-gap %lums  slowest-render %lums  over16 %lu  most-flushes %lu  most-wait %lums  psram-free %uK  faces-ready %u",
++                     (unsigned long)p.frames, (unsigned long)p.buckets[0], (unsigned long)p.buckets[1], (unsigned long)p.buckets[2], (unsigned long)p.buckets[3],
++                     (unsigned long)p.gap, (unsigned long)p.slowest, (unsigned long)p.late, (unsigned long)p.mostFlushes, (unsigned long)p.mostWait, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)flat_.size());
++            std::string all = out;
++            for (uint32_t i = 0; i < p.n; i++) all += " | " + std::to_string(p.trace[i][0]) + "/" + std::to_string(p.trace[i][1]) + "/" + std::to_string(p.trace[i][2]);
++            perf_ = Perf{};
++            return all;
++        }
 +        if (verb == "status") {
 +            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
 +            SetStatus(status);
@@ -412,13 +473,18 @@ index 88b2d83..4ca5c5d 100644
 +            if (o != bottom_bar_) lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
 +            lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
 +        }
++        // Scaled only while it eases up or down (at rest it is a flattened copy at its own size):
++        // without smoothing that is several times cheaper, and nobody sees it in 300 ms of motion.
++        if (emoji_image_ != nullptr) lv_image_set_antialias(emoji_image_, false);
 +        StartBreath(false);
 +        SetupApproveBar();
 +        panels_.Setup();
 +        panels_.onFace = [this](bool shown) {
 +            if (shown) StartBreath(breath_fast_);
 +            else if (emoji_image_ != nullptr) lv_anim_delete(emoji_image_, Bob);
-+        };
++            PrepareEmotions();
++    };
++        PrepareEmotions();
 +    }
 +
 +    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
@@ -522,35 +588,67 @@ index 88b2d83..4ca5c5d 100644
 +        delete image;
 +    }
 +
++    // Decodes a PNG (a few hundred ms on this chip) and keeps it flattened at both sizes.
++    bool FlattenOne(const void* shown) {
++        auto* src = static_cast<const lv_image_dsc_t*>(shown);
++        if (src->data_size < 8 || memcmp(src->data, "\x89PNG", 4) != 0) return false;   // a GIF animates itself
++        lv_image_decoder_dsc_t decoded;
++        if (lv_image_decoder_open(&decoded, src, nullptr) != LV_RESULT_OK) return false;
++        Flat flat{nullptr, nullptr};
++        if (decoded.decoded != nullptr && decoded.decoded->header.cf == LV_COLOR_FORMAT_ARGB8888) {
++            lv_color_t bg = static_cast<LvglTheme*>(current_theme_)->background_color();
++            flat.full = Flattened(decoded.decoded, 256, bg);
++            flat.small = Flattened(decoded.decoded, kSmall, bg);
++        }
++        lv_image_decoder_close(&decoded);
++        lv_image_cache_drop(src);   // the decoded PNG: not needed again once flattened
++        if (flat.full == nullptr || flat.small == nullptr) {
++            Free(flat.full);
++            Free(flat.small);
++            return false;
++        }
++        flat_.emplace(shown, flat);
++        return true;
++    }
++
 +    void Flatten() {
 +        if (emoji_image_ == nullptr || lv_image_src_get_type(lv_image_get_src(emoji_image_)) != LV_IMAGE_SRC_VARIABLE) return;
 +        const void* shown = lv_image_get_src(emoji_image_);
-+        if (FlatFor(shown) == nullptr) {
-+            auto* src = static_cast<const lv_image_dsc_t*>(shown);
-+            if (src->data_size < 8 || memcmp(src->data, "\x89PNG", 4) != 0) return;   // a GIF animates itself
-+            lv_image_decoder_dsc_t decoded;
-+            if (lv_image_decoder_open(&decoded, src, nullptr) != LV_RESULT_OK) return;
-+            Flat flat{nullptr, nullptr};
-+            if (decoded.decoded != nullptr && decoded.decoded->header.cf == LV_COLOR_FORMAT_ARGB8888) {
-+                lv_color_t bg = static_cast<LvglTheme*>(current_theme_)->background_color();
-+                flat.full = Flattened(decoded.decoded, 256, bg);
-+                flat.small = Flattened(decoded.decoded, kSmall, bg);
-+            }
-+            lv_image_decoder_close(&decoded);
-+            if (flat.full == nullptr || flat.small == nullptr) {
-+                Free(flat.full);
-+                Free(flat.small);
++        if (FlatFor(shown) == nullptr && !FlattenOne(shown)) return;
++        ApplyScale();
++    }
++
++    // Every emotion made ready soon after start, one at a time while it idles,
++    // so a new emotion mid-conversation never stops the screen to decode it.
++    // About 150 KB of PSRAM each; it stops while 1.5 MB is still free, and the rest are made when first shown.
++    size_t prepared_ = 0;
++    lv_timer_t* preparing_ = nullptr;
++    void PrepareEmotions() {
++        prepared_ = 0;
++        if (preparing_ != nullptr) return;
++        preparing_ = lv_timer_create([](lv_timer_t* t) {
++            static const char* names[] = {"neutral", "happy", "thinking", "laughing", "funny", "sad", "angry", "crying", "loving", "embarrassed", "surprised",
++                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused"};
++            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            auto faces = static_cast<LvglTheme*>(self->current_theme_)->emoji_collection();
++            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 1536 * 1024) {
++                auto* image = faces->GetEmojiImage(names[self->prepared_++]);
++                if (image == nullptr || image->IsGif() || self->FlatFor(image->image_dsc()) != nullptr) continue;
++                // Not while it talks, a sheet slides, or the character moves up or down: a decode would stop that.
++                if (self->speaking_ || self->panels_.Moving() || lv_anim_get(self, Ease) != nullptr) { self->prepared_--; return; }
++                self->FlattenOne(image->image_dsc());
 +                return;
 +            }
-+            flat_.emplace(shown, flat);
-+        }
-+        ApplyScale();
++            lv_timer_delete(t);
++            self->preparing_ = nullptr;
++        }, 500, this);
 +    }
 +
 +public:
 +    virtual bool SetEmotion(const char* emotion) override {
-+        bool shown = SpiLcdDisplay::SetEmotion(emotion);
++        // Held across both (the lock is recursive): the PNG the base class shows is never drawn, only its flattened copy.
 +        DisplayLockGuard lock(this);
++        bool shown = SpiLcdDisplay::SetEmotion(emotion);
 +        Flatten();
 +        return shown;
 +    }
@@ -567,6 +665,7 @@ index 88b2d83..4ca5c5d 100644
 +        }
 +        flat_.clear();
 +        Flatten();
++        PrepareEmotions();
 +    }
 +
 +private:
@@ -603,7 +702,7 @@ index 88b2d83..4ca5c5d 100644
      }
  };
  
-@@ -157,52 +584,29 @@ private:
+@@ -157,52 +679,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -668,7 +767,7 @@ index 88b2d83..4ca5c5d 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +762,12 @@ private:
+@@ -358,7 +857,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -682,7 +781,7 @@ index 88b2d83..4ca5c5d 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +795,11 @@ public:
+@@ -386,6 +890,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -694,7 +793,7 @@ index 88b2d83..4ca5c5d 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +827,7 @@ public:
+@@ -413,7 +922,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();

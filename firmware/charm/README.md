@@ -88,6 +88,11 @@ without a finger on it:
 python3 qa.py /dev/cu.usbmodem101 "status speaking" "chat assistant Hello." "snap:reply"
 ```
 
+`perf` measures smoothness: `qa.py PORT perf "show apps" wait:0.6 perf` lists
+each frame of the slide. Slides and emotion changes run at about 20 ms a
+frame; the character easing up or down as a reply starts is the slowest
+(about 40 ms a frame), because it is scaled while it moves.
+
 ## Fixed upstream crashes
 
 On this board, stock xiaozhi 2.6.0 aborts when the AXP2101 power chip does
