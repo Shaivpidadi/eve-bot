@@ -106,6 +106,13 @@ export const PROBE_MS = 15_000;
  * a call the allowlist refuses: runCall refuses it next.
  */
 export async function classifyOnMac(list: Allowlist, tool: string, args: Record<string, unknown>, machine: Machine = realMachine, probeMs = PROBE_MS): Promise<Classified> {
+  const found = await probeOnMac(list, tool, args, machine, probeMs);
+  // A long effect (rm of many files) goes to the hub and back as its hash, so it still matches when it runs.
+  const long = found.effect !== undefined && found.effect.length > 1_000;
+  return long ? { ...found, effect: `sha256:${createHash("sha256").update(found.effect!).digest("hex")}` } : found;
+}
+
+async function probeOnMac(list: Allowlist, tool: string, args: Record<string, unknown>, machine: Machine, probeMs: number): Promise<Classified> {
   const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
   if (tool === "do" && !allowed(list, { kind: "app", name: text("app") }).ok) return settle(list, tool, args, null);
   let cwd: string | undefined;

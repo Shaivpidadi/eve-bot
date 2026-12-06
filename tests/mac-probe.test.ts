@@ -261,6 +261,19 @@ describe("what it would do changed between the approval and the run", () => {
     await runCall(list, "browse", { action: "click", ref: "@e5", approved: 2, effect: found.effect }, page);
   });
 
+  it("matches a long effect, many files deleted, by its hash, and still refuses it once one has changed", async () => {
+    const names = Array.from({ length: 80 }, (_, i) => `file-with-a-long-name-${i}.md`);
+    for (const name of names) put(name, "x\n");
+    const found = await ask(["rm", ...names]);
+    expect(found).toMatchObject({ bucket: 3, effect: expect.stringMatching(/^sha256:[0-9a-f]{64}$/) });
+    put(names[40]!, "changed since\n");
+    await expect(act(["rm", ...names], 3, found.effect)).rejects.toThrow(/changed since it was approved/);
+    expect(existsSync(join(work, names[0]!))).toBe(true);
+    const now = await ask(["rm", ...names]);
+    await act(["rm", ...names], 3, now.effect);
+    expect(existsSync(join(work, names[0]!))).toBe(false);
+  });
+
   it("refuses when it can no longer be checked", async () => {
     commit("todo.md", "call mom\n");
     const approved = await ask(["git", "push"]);
