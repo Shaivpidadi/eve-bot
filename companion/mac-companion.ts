@@ -13,7 +13,7 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
@@ -24,6 +24,28 @@ const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
+
+/** What the menu bar shows (companion/menubar): written after every poll, so a stale file means the companion is not running. */
+const statusPath = join(home, "status.json");
+interface Status {
+  hub: string;
+  name: string;
+  at: string;
+  connected: boolean;
+  problem: string | null;
+  recent: { at: string; tool: string; what: string; ok: boolean; error?: string }[];
+}
+function saveStatus(status: Status): void {
+  try {
+    writeFileSync(`${statusPath}.tmp`, JSON.stringify(status));
+    renameSync(`${statusPath}.tmp`, statusPath);
+  } catch {
+    // The menu bar is a convenience: the companion never stops over it.
+  }
+}
+/** A call in a few words, for the menu: the command, the app and action, the file or page. */
+const describeCall = (tool: string, args: Record<string, unknown>) =>
+  (Array.isArray(args.argv) ? args.argv.join(" ") : [args.app, args.action, args.path, args.url, args.ref].filter((part) => typeof part === "string").join(" ")).slice(0, 80) || tool;
 
 const log = (line: string) => console.log(`[companion] ${new Date().toISOString().slice(11, 19)} ${line}`);
 
@@ -68,6 +90,9 @@ async function run(): Promise<void> {
     return fresh;
   };
 
+  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, problem: null, recent: [] };
+  const mark = (connected: boolean, problem: string | null) =>
+    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
   await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
   let stopping = false;
@@ -89,11 +114,14 @@ async function run(): Promise<void> {
           body = { ok: false, error: `${error instanceof Refused ? "Refused by the Mac's allowlist: " : ""}${error instanceof Error ? error.message : String(error)}` };
         }
         log(`  → ${body.ok ? "done" : body.error}`);
+        status.recent = [{ at: new Date().toISOString(), tool: call.tool, what: describeCall(call.tool, call.args), ok: body.ok, ...(body.ok ? {} : { error: body.error }) }, ...status.recent].slice(0, 8);
         await hub(`/bot/v1/hands/mac/calls/${call.id}/result`, { method: "POST", body: JSON.stringify(body) });
       }
       idle = calls.length > 0 ? 0 : idle + 1;
+      mark(true, null);
     } catch (error) {
       log(`poll failed: ${error instanceof Error ? error.message : String(error)}`);
+      mark(false, `Cannot reach the hub: ${error instanceof Error ? error.message : String(error)}`);
       // Revoked: stop for good (exit 0, so launchd does not start it again). Anything else is retried.
       if (error instanceof Error && error.message.includes("revoked")) process.exit(0);
       idle = 10;
@@ -106,7 +134,68 @@ async function run(): Promise<void> {
 
 /** A LaunchAgent that starts it at login and keeps it running: the Mac stays reachable, as a cloud computer is. */
 const LABEL = "com.eve-bot.companion";
-const plist = join(homedir(), "Library", "LaunchAgents", `${LABEL}.plist`);
+
+const domain = `gui/${process.getuid?.() ?? 501}`;
+const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+const plistOf = (label: string) => join(homedir(), "Library", "LaunchAgents", `${label}.plist`);
+
+/** Writes a LaunchAgent and (re)loads it: it starts now and at every login. */
+function launchAgent(label: string, program: readonly string[], keepAlive: boolean, logFile: string): void {
+  const path = plistOf(label);
+  mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
+  writeFileSync(path, `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${label}</string>
+  <key>ProgramArguments</key>
+  <array>
+${program.map((arg) => `    <string>${xml(arg)}</string>`).join("\n")}
+  </array>
+  <key>WorkingDirectory</key><string>${xml(home)}</string>
+  <key>RunAtLoad</key><true/>
+  ${keepAlive ? "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n  <key>ThrottleInterval</key><integer>15</integer>" : "<key>LimitLoadToSessionType</key><string>Aqua</string>"}
+  <key>StandardOutPath</key><string>${xml(logFile)}</string>
+  <key>StandardErrorPath</key><string>${xml(logFile)}</string>
+</dict>
+</plist>
+`);
+  unload(label);
+  execFileSync("/bin/launchctl", ["bootstrap", domain, path]);
+}
+
+function unload(label: string): void {
+  try {
+    execFileSync("/bin/launchctl", ["bootout", domain, plistOf(label)], { stdio: "ignore" });
+  } catch {
+    // Not loaded.
+  }
+}
+
+/** The menu bar item (companion/menubar): an app bundle of one Swift file, so it needs only the Command Line Tools' swiftc. */
+const MENU_LABEL = "com.eve-bot.menubar";
+function installMenu(logFile: string): void {
+  const app = join(home, "eve Menu.app", "Contents");
+  mkdirSync(join(app, "MacOS"), { recursive: true });
+  writeFileSync(join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>${MENU_LABEL}</string>
+  <key>CFBundleName</key><string>eve</string>
+  <key>CFBundleExecutable</key><string>eve-menubar</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>
+`);
+  try {
+    execFileSync("/usr/bin/swiftc", ["-swift-version", "5", "-O", join(process.cwd(), "companion", "menubar", "EveMenuBar.swift"), "-o", join(app, "MacOS", "eve-menubar")], { stdio: "inherit" });
+  } catch {
+    log("no menu bar item: building it needs the Command Line Tools (xcode-select --install). The companion runs without it.");
+    return;
+  }
+  launchAgent(MENU_LABEL, [join(app, "MacOS", "eve-menubar"), process.cwd()], false, logFile);
+  log("the menu bar item shows what eve does on this Mac, and pauses it.");
+}
 
 async function install(): Promise<void> {
   // One bundled file beside the config: macOS keeps a background job out of ~/Desktop and ~/Documents,
@@ -116,45 +205,15 @@ async function install(): Promise<void> {
   mkdirSync(home, { recursive: true });
   buildSync({ entryPoints: [join(process.cwd(), "companion", "mac-companion.ts")], bundle: true, platform: "node", format: "esm", target: "node20", outfile: bundle, logLevel: "error" });
   const logFile = join(homedir(), "Library", "Logs", "eve-bot-companion.log");
-  const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const args = [process.execPath, bundle, "run"].map((arg) => `    <string>${xml(arg)}</string>`).join("\n");
-  mkdirSync(join(homedir(), "Library", "LaunchAgents"), { recursive: true });
-  writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>${LABEL}</string>
-  <key>ProgramArguments</key>
-  <array>
-${args}
-  </array>
-  <key>WorkingDirectory</key><string>${xml(home)}</string>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>ThrottleInterval</key><integer>15</integer>
-  <key>StandardOutPath</key><string>${xml(logFile)}</string>
-  <key>StandardErrorPath</key><string>${xml(logFile)}</string>
-</dict>
-</plist>
-`);
-  const domain = `gui/${process.getuid?.() ?? 501}`;
-  try {
-    execFileSync("/bin/launchctl", ["bootout", domain, plist], { stdio: "ignore" });
-  } catch {
-    // Not loaded yet.
-  }
-  execFileSync("/bin/launchctl", ["bootstrap", domain, plist]);
+  launchAgent(LABEL, [process.execPath, bundle, "run"], true, logFile);
   log(`installed: it starts at login and restarts if it stops; log in ${logFile}`);
+  installMenu(logFile);
 }
 
 function uninstall(): void {
-  try {
-    execFileSync("/bin/launchctl", ["bootout", `gui/${process.getuid?.() ?? 501}`, plist], { stdio: "ignore" });
-  } catch {
-    // Not loaded.
-  }
-  rmSync(plist, { force: true });
-  log("uninstalled: it no longer starts at login.");
+  for (const label of [LABEL, MENU_LABEL]) (unload(label), rmSync(plistOf(label), { force: true }));
+  rmSync(join(home, "eve Menu.app"), { recursive: true, force: true });
+  log("uninstalled: it no longer starts at login, nor does its menu bar item.");
 }
 
 const [command, ...rest] = process.argv.slice(2);
