@@ -291,6 +291,19 @@ settings, with Haiku by default.
   - `buckets` in the allowlist places commands, never below built-in floors;
   - the bucket on the charm's card and in the menu bar's log;
   - tests for each bucket, the fallback, the spoken rule and the tap.
+- **C7.4** What it would do, checked first (docs/mac.md):
+  - the companion probes, only reading, before the card: a push's commits,
+    a checkout's uncommitted changes, whether a write, `rm`, `mv` or `cp`
+    loses content, what a click presses and where;
+  - the card and the charm say why; a probe that fails, is late or cannot
+    tell is destructive; static floors where no probe is possible;
+  - probed again right before running: riskier or changed is refused and
+    asked again;
+  - tests on real repositories, each case both ways.
+- **C6.4** Smoothness on the AMOLED 1.8 (firmware/charm/README.md):
+  - 60 fps for every transition, measured with an fps counter (`fps.py`);
+  - 120 is out of reach: the panel refreshes at about 60 Hz and a full frame
+    takes 16.5 ms over the 40 MHz QSPI bus.
 
 ## Order
 
@@ -318,6 +331,8 @@ Setup: [../charm.md](../charm.md).
 | C7.1 | Not started: Postgres as default for new setups | |
 | C7.2 | Done (docs/mac.md): a headless Node companion run by a LaunchAgent (no menu-bar app); agent-desktop for apps, agent-browser for the web in its own Chrome profile; approvals on the charm by voice or a tap | End to end on a real Mac: git, Calculator, a web page, approvals by voice and by tap |
 | C7.3 | Done (docs/mac.md, "Three kinds of action"): safe, confirm, destructive; the hub's response policy rejects a destructive approval without matching spoken words; the companion refuses a call riskier than approved | Unit and session tests only; not yet run on the board or a real Mac |
+| C7.4 | Done (docs/mac.md, "What it would do, checked first"): probes for push, checkout, writes, `rm`, `mv`, `cp` and clicks; the reason on the card and the charm; failure is destructive; probed again before running | Unit tests, with real git repositories and files for the probes; not yet run on a real Mac with the board |
+| C6.4 | Done: every transition averages 63-67 fps (was 25-55): 1 ms ticks, a 14 ms refresh, double buffers, a resampled ease, a ring drawn as four edges, the approval staged | Measured on the board with `fps.py`, Dec 6; a few single passes still take 18-31 ms |
 
 Known: one QA run in five, right after a reset with a job still running,
 heard the question and got no reply for 60 s; not reproduced since. The
