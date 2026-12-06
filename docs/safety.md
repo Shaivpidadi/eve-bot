@@ -161,7 +161,15 @@ Approvals are taken on the charm, by voice or a tap on Approve or Deny,
 by the owner's choice: anyone near it can answer, so keep it with you.
 What cannot be undone (deleting, overwriting, a force push, a form sent) is
 approved only by spoken words that name it, never a tap, a bare yes or the
-console, and sudo never runs ([mac.md](mac.md), "Three kinds of action"). A
+console, and sudo never runs ([mac.md](mac.md), "Three kinds of action").
+Which bucket a call lands in is what it would do now: before the card, the
+companion probes the Mac, only reading (a push with nothing to send is not
+run; `rm` of what is not there, or a write git can undo, is confirm). A
+probe that fails, is late or cannot tell makes the call destructive; where
+none is possible the static floors stand. The companion probes again right
+before running and refuses, asking again, when the call has become riskier
+or would do something other than what was approved ([mac.md](mac.md),
+"What it would do, checked first"). A
 budget, or a question without options, stays in the console. The
 companion's client holds only
 `hands:mac`, its secret is in the Mac's Keychain, and revoking it

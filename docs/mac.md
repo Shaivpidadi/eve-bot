@@ -131,22 +131,62 @@ tap can approve it. "No" or Deny denies it, as anything does.
 
 **Unknown or unclear is stricter.** A tool or action the hub does not know
 is destructive. A command listed under `commands` is never safe. A read
-whose arguments write (`git branch topic`) is raised to confirm.
-`git checkout` is destructive unless it only makes a branch (`-b`), since
-`git checkout name` discards a file of that name; use `git switch`. A plain
-`git push` sends commits where others may take them: destructive, unless
-you place it in confirm. When the Mac cannot read what a click would press,
-or cannot say whether a write would replace a file, it is destructive.
+whose arguments write (`git branch topic`) is raised to confirm. When the
+Mac cannot check what a call would do (below), it is destructive. When no
+check is possible at all, the static floors stand: `git checkout name` is
+destructive unless it only makes a branch (`-b`), a plain `git push` is
+destructive unless you place it in confirm, `rm` is destructive, and `mv`
+or `cp` are unless they cannot overwrite (`-n`).
 
-**What only the Mac knows.** The hub asks the companion (a `classify` call,
-which only looks) before it makes a card for a click or a write: a click is
-destructive when what it presses says send, pay, buy, order, submit,
-delete and the like (agent-browser's `get text`, agent-desktop's `get`); a
-write is when the file exists and git does not hold it unchanged. Each call
-then carries the bucket you approved, and the companion refuses one it
-finds riskier ("approved as confirm, but this is destructive").
+**The menu bar and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
 
-**The menu bar and the log** show each call's bucket: `✓ [confirm] git commit -m …`.
+## What it would do, checked first
+
+A command's shape says what it *might* do; the Mac knows what it *would* do
+now. Before the hub makes a card it asks the companion (a `classify` call)
+to probe ([agent/lib/mac/probe.ts](../agent/lib/mac/probe.ts)), and the card
+and the charm say what was found:
+`Reversible. Approve rm gone.md (gone.md does not exist, so nothing is deleted)?`
+
+| Call | Lower when | Destructive when |
+|---|---|---|
+| `git push` (no force, delete, mirror, all or tags) | nothing to send: safe, and not run at all | it would send commits (`it sends 3 commits to origin/main`) or make a branch on the remote |
+| `git checkout name` | confirm: it only switches branch, or nothing of that name has uncommitted changes | it would throw away uncommitted changes to a file of that name |
+| A file write | confirm: the file is new, or git holds it unchanged | it replaces content git cannot bring back, or the path is a link |
+| `rm` | confirm: nothing it names exists | something it names exists |
+| `mv`, `cp` | confirm: the destination does not exist yet | it would overwrite something, or the destination is a link |
+| A click (browser or app) | confirm: what it presses, as the page or app labels it, neither sends, pays nor deletes | its label says send, pay, delete and the like; the page is a checkout, payment or delete page; or it cannot be read |
+
+A push's commits are counted with `git rev-list` against what this Mac last
+fetched of the remote. An owner's `buckets` rule may still place a push in
+confirm, as before; no rule lowers any other destructive finding.
+
+**Probes only read.** git runs only its reading commands (`rev-parse`,
+`rev-list`, `status`, `ls-files`, `for-each-ref`, `show-ref`, `config --get`,
+`symbolic-ref`) with no hooks, no fsmonitor and no optional locks;
+agent-browser and agent-desktop only answer `get`. The companion refuses
+anything else a probe asks for. Nothing is probed for a call the allowlist
+refuses, and sudo, su, doas and login are refused before any probe.
+
+**Failure is stricter.** A probe that fails, takes over 15 seconds or cannot
+tell (a detached HEAD, a missing folder, a page it cannot read) makes the
+call destructive: `the Mac could not check what it would do: …`. So does a
+hub that gets no answer, or an answer that is not a bucket. The Mac's answer
+can place a command below its static floor; a write or a click never goes
+below what its arguments say, and only a push with nothing to send is safe.
+Forms the probes do not read (an option after a path, an `mv` source outside
+your folders, `cp -R dir/`, a target outside your folders) keep their
+static floor.
+
+**Checked again before it runs.** The card keeps what was found, its
+*effect*: which commits, which file and a fingerprint of its content, which
+button on which page. Right before running, the companion probes again. If
+the call is now riskier than what you approved, or would do something else
+(more commits to send, a file that appeared or changed, another button),
+nothing runs: `What this would do has changed since it was approved …
+Ask again`, and eve asks again with a new card. Each call carries the
+bucket you approved; the companion refuses one it finds riskier ("approved
+as confirm, but this is destructive").
 
 ## 2. Pair and run it
 
