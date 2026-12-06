@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..509337d 100644
+index 88b2d83..b9d8686 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -209,7 +209,7 @@ index 88b2d83..509337d 100644
      }
  };
  
-@@ -125,6 +160,615 @@ public:
+@@ -125,6 +160,695 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -228,6 +228,9 @@ index 88b2d83..509337d 100644
 +    // dot at the top while thinking (purple) and answering (green); while it
 +    // answers, the character eases up and shrinks and the reply shows under it.
 +    virtual void SetStatus(const char* status) override {
++        // The clock (HH:MM, each minute while idle, as it is while an approval waits) never takes the approval off the screen.
++        bool clock = strlen(status) == 5 && isdigit((unsigned char)status[0]) && status[2] == ':';
++        if (clock && approving_) return;
 +        bool idle = strcmp(status, Lang::Strings::STANDBY) == 0;
 +        bool listening = strcmp(status, Lang::Strings::LISTENING) == 0;
 +        bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
@@ -376,7 +379,10 @@ index 88b2d83..509337d 100644
 +        }
 +        if (verb == "chat") {
 +            auto cut = rest.find(' ');
-+            SetChatMessage(rest.substr(0, cut).c_str(), cut == std::string::npos ? "" : rest.substr(cut + 1).c_str());
++            // "\n" in the line is a line break, as the hub sends an approval's lines.
++            std::string said = cut == std::string::npos ? "" : rest.substr(cut + 1);
++            for (size_t at; (at = said.find("\\n")) != std::string::npos;) said.replace(at, 2, "\n");
++            SetChatMessage(rest.substr(0, cut).c_str(), said.c_str());
 +            return "ok";
 +        }
 +        if (verb == "emotion") {
@@ -397,6 +403,10 @@ index 88b2d83..509337d 100644
 +        SpiLcdDisplay::SetChatMessage(role, content);
 +        DisplayLockGuard lock(this);
 +        bool user = strcmp(role, "user") == 0;
++        // An approval's words go on its card, not across the bottom of the screen.
++        if (approving_ && strcmp(role, "system") == 0 && content != nullptr) FillApproveCard(content);
++        // Whatever is said meanwhile stays off the card: the bottom bar comes back when it is answered.
++        if (approving_ && approve_steps_ == nullptr && bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        if (user && content != nullptr && content[0] != '\0') ShowApprove(false);   // answered by voice
 +        // Only what is said in a conversation is kept: not the hint at boot.
 +        if (user || speaking_) panels_.chat.Record(role, content);
@@ -454,9 +464,10 @@ index 88b2d83..509337d 100644
 +        approving_ = on;
 +        if (!on || !lv_obj_has_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
 +            lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
-+            if (bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(bottom_bar_, on ? 110 : 36, 0);   // the question sits above the buttons
++            QuestionOnCard(on);
 +            return;
 +        }
++        // The buttons come in after the character has moved up, and the card one frame later: never all in one frame.
 +        approve_steps_ = lv_timer_create([](lv_timer_t* t) {
 +            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
 +            if (lv_obj_has_flag(self->approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
@@ -464,10 +475,78 @@ index 88b2d83..509337d 100644
 +                lv_timer_set_period(t, LV_DEF_REFR_PERIOD);
 +                return;
 +            }
-+            if (self->bottom_bar_ != nullptr) lv_obj_set_style_pad_bottom(self->bottom_bar_, 110, 0);
++            self->QuestionOnCard(true);
 +            self->approve_steps_ = nullptr;
 +            lv_timer_delete(t);
 +        }, up_ ? 0 : 320, this);   // the ease up takes 300 ms
++    }
++
++    // The card holds the question while it waits; the subtitles come back after.
++    void QuestionOnCard(bool on) {
++        if (approve_card_ != nullptr) lv_obj_set_flag(approve_card_, LV_OBJ_FLAG_HIDDEN, !on);
++        if (bottom_bar_ != nullptr) lv_obj_set_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN, on);
++    }
++
++    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
++    // when it cannot), what it does in white, and why, dimmer. The hub sends them as lines.
++    lv_obj_t* approve_card_ = nullptr;
++    lv_obj_t* approve_tag_ = nullptr;
++    lv_obj_t* approve_what_ = nullptr;
++    lv_obj_t* approve_why_ = nullptr;
++
++    void SetupApproveCard() {
++        approve_card_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(approve_card_);
++        lv_obj_set_size(approve_card_, LV_HOR_RES * 88 / 100, LV_SIZE_CONTENT);
++        lv_obj_align(approve_card_, LV_ALIGN_BOTTOM_MID, 0, -106);
++        lv_obj_set_flex_flow(approve_card_, LV_FLEX_FLOW_COLUMN);
++        lv_obj_set_flex_align(approve_card_, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_set_style_pad_row(approve_card_, 6, 0);
++        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_set_style_text_font(approve_card_, &font_noto_sans_basic_20_4, 0);
++        approve_tag_ = lv_label_create(approve_card_);
++        lv_obj_set_style_radius(approve_tag_, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(approve_tag_, LV_OPA_COVER, 0);
++        lv_obj_set_style_pad_hor(approve_tag_, 14, 0);
++        lv_obj_set_style_pad_ver(approve_tag_, 3, 0);
++        auto line = [&](uint32_t color, int lines) {
++            lv_obj_t* l = lv_label_create(approve_card_);
++            lv_obj_set_width(l, lv_pct(100));
++            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++            lv_obj_set_height(l, lines * lv_font_get_line_height(&font_noto_sans_basic_20_4));
++            lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
++            return l;
++        };
++        approve_what_ = line(muse::kText, 2);
++        approve_why_ = line(muse::kDim, 1);
++        lv_obj_add_flag(approve_card_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++    void FillApproveCard(const char* content) {
++        if (approve_card_ == nullptr) return;
++        std::string text(content), parts[3];
++        int n = 0;
++        for (size_t at = 0; n < 3; n++) {
++            size_t end = text.find('\n', at);
++            parts[n] = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
++            if (end == std::string::npos) { n++; break; }
++            at = end + 1;
++        }
++        bool tagged = parts[0] == "Cannot be undone" || parts[0] == "Can be undone";
++        bool undoable = parts[0] == "Can be undone";
++        lv_obj_set_flag(approve_tag_, LV_OBJ_FLAG_HIDDEN, !tagged);
++        if (tagged) {
++            lv_label_set_text(approve_tag_, parts[0].c_str());
++            lv_obj_set_style_text_color(approve_tag_, lv_color_hex(undoable ? 0x6FF0BF : 0xFFB547), 0);
++            lv_obj_set_style_bg_color(approve_tag_, lv_color_hex(undoable ? 0x12301F : 0x3A2610), 0);
++        }
++        const std::string& what = tagged ? parts[1] : parts[0];
++        const std::string& why = tagged ? parts[2] : parts[1];
++        lv_label_set_text(approve_what_, what.c_str());
++        lv_label_set_text(approve_why_, why.c_str());
++        lv_obj_set_flag(approve_why_, LV_OBJ_FLAG_HIDDEN, why.empty());
 +    }
 +    bool speaking_ = false;
 +    bool up_ = false;
@@ -544,6 +623,7 @@ index 88b2d83..509337d 100644
 +        if (emoji_image_ != nullptr) lv_image_set_antialias(emoji_image_, false);
 +        StartBreath(false);
 +        SetupApproveBar();
++        SetupApproveCard();
 +        panels_.Setup();
 +        panels_.onFace = [this](bool shown) {
 +            if (shown) StartBreath(breath_fast_);
@@ -825,7 +905,7 @@ index 88b2d83..509337d 100644
      }
  };
  
-@@ -157,52 +801,29 @@ private:
+@@ -157,52 +881,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -890,7 +970,7 @@ index 88b2d83..509337d 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +979,12 @@ private:
+@@ -358,7 +1059,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -904,7 +984,7 @@ index 88b2d83..509337d 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1012,11 @@ public:
+@@ -386,6 +1092,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -916,7 +996,7 @@ index 88b2d83..509337d 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1044,7 @@ public:
+@@ -413,7 +1124,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
