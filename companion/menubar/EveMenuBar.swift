@@ -13,7 +13,7 @@ let domain = "gui/\(getuid())"
 // The checkout it was installed from, for the allowlist's install command.
 let repo = CommandLine.arguments.dropFirst().first ?? ""
 
-struct Call: Decodable { let at: String; let tool: String; let what: String; let ok: Bool; let error: String? }
+struct Call: Decodable { let at: String; let tool: String; let what: String; let ok: Bool; let bucket: String?; let error: String? }
 struct Status: Decodable { let hub: String; let name: String; let at: String; let connected: Bool; let problem: String?; let recent: [Call] }
 
 enum State { case connected, refusing, offline, paused }
@@ -91,7 +91,9 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let recent = status?.recent ?? []
         note(recent.isEmpty ? "Nothing done yet" : "Recently")
         for call in recent.prefix(6) {
-            note("\(call.ok ? "✓" : "✗") \(call.what)  ·  \(ago(call.at))", small: true, tip: call.error)
+            // The bucket it was in: safe (ran at once), confirm (one tap), destructive (a spoken yes).
+            let kind = call.bucket.map { "[\($0)] " } ?? ""
+            note("\(call.ok ? "✓" : "✗") \(kind)\(call.what)  ·  \(ago(call.at))", small: true, tip: call.error)
         }
         menu.addItem(.separator())
         if state == .paused { add("Resume", #selector(resume)) } else { add("Pause", #selector(pause)) }

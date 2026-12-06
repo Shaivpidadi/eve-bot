@@ -46,7 +46,7 @@ describe("the companion", () => {
   it("drives an allowed app through agent-desktop, in its own session of refs", async () => {
     const { machine, ran } = fake();
     await runCall(list, "look", { app: "Notes" }, machine);
-    await runCall(list, "do", { app: "Notes", action: "type", ref: "@s1:e4", text: "Milk" }, machine);
+    await runCall(list, "do", { app: "Notes", action: "type", ref: "@s1:e4", text: "Milk", approved: 2 }, machine);
     expect(ran.map((call) => [call.file, ...call.args].join(" "))).toEqual(["agent-desktop --session eve-companion snapshot --app Notes -i --compact", "agent-desktop --session eve-companion type @s1:e4 Milk"]);
   });
 
@@ -66,9 +66,11 @@ describe("the companion", () => {
     await expect(runCall(list, "browse", { action: "eval", text: "x" }, machine)).rejects.toBeInstanceOf(Refused);
   });
 
-  it("writes a file inside an allowed folder", async () => {
+  it("writes a new file inside an allowed folder", async () => {
     const { machine, wrote } = fake();
-    expect(await runCall(list, "write", { path: "/Users/me/Code/notes.md", content: "hi" }, machine)).toEqual({ written: "/Users/me/Code/notes.md", bytes: 2 });
+    // A new file: its path does not resolve yet.
+    const fresh: Machine = { ...machine, realpath: async (path) => (path.endsWith(".md") ? Promise.reject(new Error("ENOENT")) : path) };
+    expect(await runCall(list, "write", { path: "/Users/me/Code/notes.md", content: "hi", approved: 2 }, fresh)).toEqual({ written: "/Users/me/Code/notes.md", bytes: 2 });
     expect(wrote).toEqual(["/Users/me/Code/notes.md"]);
   });
 });
