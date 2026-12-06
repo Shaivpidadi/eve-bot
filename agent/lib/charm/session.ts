@@ -1,6 +1,6 @@
 import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
-import { isBareAnswer, matchAnswer, planAsk } from "./asks";
+import { isBareAnswer, matchAnswer, planAsk, spokenPhrase } from "./asks";
 import { followReply } from "./reply";
 import { Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
@@ -160,7 +160,9 @@ export class CharmSession {
       let events = (signal: AbortSignal) => this.hub.turn(words, signal);
       if (asked !== null) {
         this.pending = asked;
-        const answer = matchAnswer(words, asked);
+        // A tap never approves what cannot be undone: only words that name it do (a tap on Deny still denies).
+        const tapNotEnough = tap === "approve" && spokenPhrase(asked) !== null;
+        const answer = tapNotEnough ? null : matchAnswer(words, asked);
         if (answer === null) {
           const plan = planAsk(asked);
           if (plan.alert !== undefined) this.send(plan.alert);
@@ -168,7 +170,9 @@ export class CharmSession {
         }
         this.pending = null;
         if (answer === "cancel") return await say("Okay, I left it.", "Okay, I left it.");
-        events = (signal) => this.hub.answer(asked.requestId, answer, signal);
+        // For an action that cannot be undone, the spoken words go with the yes, so the hub checks them too; a tap has none.
+        const spoken = tap === undefined && spokenPhrase(asked) !== null ? { spoken: words } : {};
+        events = (signal) => this.hub.answer(asked.requestId, { ...answer, ...spoken }, signal);
       }
       const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
       if (reply.ask !== null && !turn.signal.aborted) {

@@ -1,3 +1,4 @@
+import { confirmsAction, phraseFromText, promptBucket, REVERSIBLE_MARK } from "../mac/buckets";
 import type { ServerMessage } from "./frames";
 import type { CharmAsk } from "./types";
 
@@ -10,6 +11,11 @@ import type { CharmAsk } from "./types";
  * screen, which the "Approve?" alert brings up. Anyone near the charm can
  * do that, as anyone holding it can. A budget or anything without options
  * stays in the console.
+ *
+ * A Mac action that cannot be undone (docs/mac.md, bucket 3) is different: no
+ * buttons, and no tap or bare yes answers it. Only spoken words with a yes
+ * and the action named ("yes, delete todo") approve it; "no" or "deny" still
+ * denies. The hub checks the same words again before it lets the yes count.
  */
 export interface AskPlan {
   /** What the charm says. */
@@ -31,11 +37,30 @@ const approveDeny = (ask: CharmAsk) => {
 
 /** The alert that shows an approval on the charm, with its Approve and Deny buttons. */
 export const APPROVE_STATUS = "Approve?";
+/** The alert for an action that cannot be undone: no buttons, since a tap cannot approve it. */
+export const SAY_STATUS = "Say it to approve";
+
+/** For a destructive Mac action, the words that approve it; null for any other ask. */
+export function spokenPhrase(ask: CharmAsk): string | null {
+  if (ask.type !== "approval") return null;
+  const { bucket, phrase } = promptBucket(ask.title ?? ask.prompt);
+  return bucket === 3 ? (phrase ?? "do it") : null;
+}
 
 export function planAsk(ask: CharmAsk): AskPlan {
+  const phrase = spokenPhrase(ask);
+  if (approveDeny(ask) !== null && phrase !== null) {
+    const what = short((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*Only a spoken[\s\S]*$/, ""));
+    return { line: `${what}. This cannot be undone. To do it, say: yes, ${phrase}. Or say deny.`, byVoice: true, alert: { type: "alert", status: SAY_STATUS, message: `Cannot be undone: ${what}. Say "yes, ${phrase}"`, emotion: "thinking" } };
+  }
   if (approveDeny(ask) !== null) {
-    const what = short((ask.title ?? ask.prompt).replace(/^Approve\s+/i, "").replace(/\?$/, ""));
-    return { line: `${what}. Say approve or deny, or tap.`, byVoice: true, alert: { type: "alert", status: APPROVE_STATUS, message: what, emotion: "thinking" } };
+    const reversible = (ask.title ?? ask.prompt).startsWith(REVERSIBLE_MARK);
+    const what = short((ask.title ?? ask.prompt).replace(REVERSIBLE_MARK, "").trim().replace(/^Approve\s+/i, "").replace(/\?$/, ""));
+    return {
+      line: `${what}.${reversible ? " It can be undone." : ""} Say approve or deny, or tap.`,
+      byVoice: true,
+      alert: { type: "alert", status: APPROVE_STATUS, message: reversible ? `Reversible: ${what}` : what, emotion: "thinking" },
+    };
   }
   if (ask.type === "question" && ask.options.length > 0 && ask.options.length <= 4) {
     return { line: `${ask.prompt} Say ${or(ask.options.map((option) => option.label))}.`, byVoice: true };
@@ -56,6 +81,12 @@ export function matchAnswer(words: string, ask: CharmAsk): { readonly optionId: 
   const said = words.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
   if (said === "") return null;
   const pair = approveDeny(ask);
+  if (pair !== null && spokenPhrase(ask) !== null) {
+    // Cannot be undone: a no denies; only a yes that names the action approves; anything else asks again.
+    const no = /\b(deny|denied|no|nope|don t|dont|reject|cancel)\b/.test(said);
+    if (no) return { optionId: pair.deny.id };
+    return confirmsAction(said, phraseFromText(spokenPhrase(ask)!)) ? { optionId: pair.approve.id } : null;
+  }
   if (pair !== null) {
     // A yes and a no together is not clear; nor is anything else.
     const yes = /\b(approve[ds]?|yes|yeah|yep|ok|okay|sure|go ahead|do it|allow)\b/.test(said);

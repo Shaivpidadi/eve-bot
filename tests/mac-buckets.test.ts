@@ -1,0 +1,292 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { allowed, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
+import { approvalPrompt, classifyCall, classifyCommand, confirmsAction, phraseOf, promptBucket } from "../agent/lib/mac/buckets";
+import { matchAnswer, planAsk } from "../agent/lib/charm/asks";
+import { CharmSession } from "../agent/lib/charm/session";
+import { realTimers, type CharmAsk, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
+import { Refused, runCall, type Machine } from "../companion/executors";
+
+/** Three kinds of Mac action (docs/mac.md): safe runs at once, confirm takes one tap, destructive only a spoken yes that names it. */
+const list: Allowlist = {
+  apps: ["Notes", "Terminal", "Messages"],
+  hosts: ["example.com"],
+  commands: [["git", "add"], ["git", "commit"], ["git", "push"], ["git", "reset"], ["git", "branch"], ["rm"], ["npm", "test"], ["git", "checkout"]],
+  reads: [["git", "status"], ["git", "log"], ["git", "branch"], ["ls"]],
+  writeFolders: ["/Users/me/Code"],
+};
+const run = (argv: string[], over: Partial<Allowlist> = {}) => classifyCommand({ ...list, ...over }, argv).bucket;
+
+describe("the buckets", () => {
+  it("puts reads, app snapshots and browsing in safe", () => {
+    expect(run(["git", "status", "--short"])).toBe(1);
+    expect(run(["git", "branch", "--list"])).toBe(1);
+    expect(run(["ls", "-la"])).toBe(1);
+    expect(classifyCall(list, "look", { app: "Notes" }).bucket).toBe(1);
+    for (const action of ["open", "look", "read"]) expect(classifyCall(list, "browse", { action, url: "https://example.com" }).bucket).toBe(1);
+  });
+
+  it("puts changes that can be undone in confirm", () => {
+    expect(run(["git", "add", "."])).toBe(2);
+    expect(run(["git", "commit", "-m", "x"])).toBe(2);
+    expect(run(["git", "reset", "HEAD", "notes.md"])).toBe(2);
+    expect(run(["git", "checkout", "-b", "topic"])).toBe(2);
+    expect(classifyCall(list, "write", { path: "/Users/me/Code/a.md", content: "x" }).bucket).toBe(2);
+    for (const action of ["launch", "click", "open_url", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    expect(classifyCall(list, "do", { app: "Notes", action: "type", text: "milk" }).bucket).toBe(2);
+    expect(classifyCall(list, "browse", { action: "fill", ref: "@e1", text: "x" }).bucket).toBe(2);
+    expect(classifyCall(list, "browse", { action: "click", ref: "@e1" }).bucket).toBe(2);
+  });
+
+  it("puts what cannot be undone in destructive, with the words that approve it", () => {
+    expect(classifyCommand(list, ["rm", "notes/todo.md"])).toMatchObject({ bucket: 3, phrase: { text: "delete todo" } });
+    expect(classifyCommand(list, ["git", "push", "--force", "origin", "main"])).toMatchObject({ bucket: 3, phrase: { text: "force push main" } });
+    expect(run(["git", "push", "-f"])).toBe(3);
+    expect(run(["git", "push", "origin", "+main"])).toBe(3);
+    expect(run(["git", "reset", "--hard", "HEAD~1"])).toBe(3);
+    expect(classifyCommand(list, ["git", "branch", "-D", "old"])).toMatchObject({ bucket: 3, phrase: { text: "delete branch old" } });
+    expect(run(["git", "checkout", "--", "notes.md"])).toBe(3);
+    expect(classifyCall(list, "browse", { action: "press", text: "Enter" }).bucket).toBe(3);
+    expect(classifyCall(list, "do", { app: "Terminal", action: "type", text: "ls" }).bucket).toBe(3);
+    expect(classifyCall(list, "do", { app: "Messages", action: "press", text: "return" }).bucket).toBe(3);
+    expect(classifyCall(list, "do", { app: "Notes", action: "press", text: "cmd+delete" }).bucket).toBe(3);
+  });
+
+  it("puts the unknown and the unclear in the stricter bucket", () => {
+    expect(classifyCall(list, "erase", {}).bucket).toBe(3);
+    expect(classifyCall(list, "do", { app: "Notes", action: "drag" }).bucket).toBe(3);
+    expect(classifyCall(list, "browse", { action: "eval" }).bucket).toBe(3);
+    // A command listed only as a change is never safe; a read whose arguments write is raised.
+    expect(run(["npm", "test"])).toBe(2);
+    expect(run(["git", "branch", "topic"])).toBe(2);
+    // A plain push sends commits away: destructive unless the owner says otherwise.
+    expect(run(["git", "push"])).toBe(3);
+    // git checkout <name> may discard a file of that name: stricter, unless it makes a branch.
+    expect(run(["git", "checkout", "main"])).toBe(3);
+  });
+
+  it("lets the allowlist place commands, but never below a built-in floor", () => {
+    const buckets = [
+      { argv: ["npm", "test"], bucket: "safe" as const },
+      { argv: ["git", "push"], bucket: "confirm" as const },
+      { argv: ["rm"], bucket: "safe" as const },
+      { argv: ["git", "commit"], args: ["--amend"], bucket: "destructive" as const },
+    ];
+    expect(run(["npm", "test"], { buckets })).toBe(1);
+    expect(run(["git", "push", "origin", "main"], { buckets })).toBe(2);
+    expect(run(["git", "push", "--force"], { buckets })).toBe(3);
+    expect(run(["rm", "x"], { buckets })).toBe(3);
+    expect(run(["git", "commit", "--amend"], { buckets })).toBe(3);
+    expect(run(["git", "commit", "-m", "x"], { buckets })).toBe(2);
+    // Two rules: the stricter wins.
+    expect(run(["npm", "test"], { buckets: [...buckets, { argv: ["npm"], bucket: "destructive" }] })).toBe(3);
+  });
+
+  it("reads bucket rules from the allowlist file and refuses one that is not a rule", () => {
+    expect(parseAllowlist({ commands: [["rm"]], buckets: [{ argv: ["rm"], args: ["-r*"], bucket: "destructive" }] })?.buckets).toEqual([{ argv: ["rm"], args: ["-r*"], bucket: "destructive" }]);
+    expect(parseAllowlist({ buckets: [{ argv: ["rm"], bucket: "harmless" }] })).toBeNull();
+    expect(parseAllowlist({ buckets: [{ argv: [], bucket: "safe" }] })).toBeNull();
+    expect(parseAllowlist({ buckets: "safe" })).toBeNull();
+    expect(run(["rm", "-rf", "x"], { buckets: [{ argv: ["rm"], args: ["-r*"], bucket: "destructive" }] })).toBe(3);
+  });
+
+  it("refuses sudo outright, whatever the allowlist lists", () => {
+    const open = { ...list, commands: [["sudo"], ["env"]] };
+    expect(allowed(open, { kind: "command", argv: ["sudo", "rm", "x"], cwd: "/Users/me/Code" })).toMatchObject({ ok: false, reason: expect.stringContaining("sudo") });
+    expect(allowed(open, { kind: "command", argv: ["/usr/bin/sudo", "ls"], cwd: "/Users/me/Code" }).ok).toBe(false);
+    expect(allowed(open, { kind: "command", argv: ["env", "sudo", "ls"], cwd: "/Users/me/Code" }).ok).toBe(false);
+  });
+});
+
+describe("the spoken yes for a destructive action", () => {
+  const phrase = phraseOf("delete", "notes/todo.md");
+
+  it("needs a yes and the action named, in so many words", () => {
+    expect(confirmsAction("Yes, delete todo.md", phrase)).toBe(true);
+    expect(confirmsAction("yes remove to do", phrase)).toBe(true);
+    expect(confirmsAction("yes", phrase)).toBe(false);
+    expect(confirmsAction("approve", phrase)).toBe(false);
+    expect(confirmsAction("yes, delete it", phrase)).toBe(false);
+    expect(confirmsAction("delete todo", phrase)).toBe(false);
+    expect(confirmsAction("yes, don't delete todo", phrase)).toBe(false);
+    expect(confirmsAction("", phrase)).toBe(false);
+  });
+
+  it("is what the card asks for, and the charm reads it back", () => {
+    const card = approvalPrompt("On the Mac, in notes: rm todo.md", { bucket: 3, why: "", phrase });
+    expect(promptBucket(card)).toEqual({ bucket: 3, phrase: "delete todo" });
+    expect(promptBucket(approvalPrompt("On the Mac, in notes: git commit", { bucket: 2, why: "" }))).toEqual({ bucket: 2, phrase: null });
+  });
+});
+
+const OPTIONS = [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }];
+const card = (bucket: 2 | 3): CharmAsk => {
+  const prompt = approvalPrompt("On the Mac, in notes: rm todo.md", bucket === 3 ? { bucket, why: "", phrase: phraseOf("delete", "todo.md") } : { bucket, why: "" });
+  return { requestId: "m1", type: "approval", prompt, options: OPTIONS };
+};
+
+describe("a destructive action on the charm", () => {
+  it("shows the bucket on the card: reversible with buttons, destructive with the words to say and none", () => {
+    expect(planAsk(card(2))).toMatchObject({ line: "On the Mac, in notes: rm todo.md. It can be undone. Say approve or deny, or tap.", alert: { status: "Approve?", message: "Reversible: On the Mac, in notes: rm todo.md" } });
+    const plan = planAsk(card(3));
+    expect(plan.line).toBe("On the Mac, in notes: rm todo.md. This cannot be undone. To do it, say: yes, delete todo. Or say deny.");
+    expect(plan.alert).toMatchObject({ status: "Say it to approve", message: 'Cannot be undone: On the Mac, in notes: rm todo.md. Say "yes, delete todo"' });
+  });
+
+  it("is approved only by a yes that names it; a no denies it", () => {
+    expect(matchAnswer("yes", card(3))).toBeNull();
+    expect(matchAnswer("approve", card(3))).toBeNull();
+    expect(matchAnswer("yes, delete todo", card(3))).toEqual({ optionId: "approve" });
+    expect(matchAnswer("no", card(3))).toEqual({ optionId: "deny" });
+    expect(matchAnswer("yes", card(2))).toEqual({ optionId: "approve" });
+  });
+
+  describe("in a session", () => {
+    beforeEach(() => vi.useFakeTimers({ now: 0 }));
+    afterEach(() => vi.useRealTimers());
+
+    function rig(ask: CharmAsk, heard: string[]) {
+      const answers: unknown[] = [];
+      const spoken: string[] = [];
+      const hub: CharmHub = {
+        news: async () => ({ said: [], end: 0 }),
+        position: () => 0,
+        async *turn(): AsyncGenerator<HubEvent> {
+          yield { kind: "done" };
+        },
+        async *answer(requestId, response): AsyncGenerator<HubEvent> {
+          answers.push({ requestId, ...response });
+          yield { kind: "done" };
+        },
+      };
+      const voice = { transcribe: async () => heard.shift() ?? "", speak: async (text: string) => (spoken.push(text), [new Uint8Array([1])]) };
+      const session = new CharmSession({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, hub, realTimers, "s", undefined, undefined, async () => [ask]);
+      session.onText('{"type":"hello"}');
+      const tap = async (word: string) => {
+        session.onText(`{"type":"listen","state":"detect","text":"${word}"}`);
+        session.onText('{"type":"listen","state":"start","mode":"auto"}');
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      const press = async () => {
+        session.onText('{"type":"listen","state":"start","mode":"manual"}');
+        session.onBinary(new Uint8Array([0xf8]));
+        session.onText('{"type":"listen","state":"stop"}');
+        await vi.advanceTimersByTimeAsync(1_000);
+      };
+      return { tap, press, answers, spoken };
+    }
+
+    it("never takes a tap on Approve for it, and says what to say instead", async () => {
+      const r = rig(card(3), []);
+      await r.tap("approve");
+      expect(r.answers).toEqual([]);
+      expect(r.spoken.at(-1)).toContain("say: yes, delete todo");
+    });
+
+    it("takes a tap on Deny, and a spoken yes that names it, with the words for the hub to check", async () => {
+      const denied = rig(card(3), []);
+      await denied.tap("deny");
+      expect(denied.answers).toEqual([{ requestId: "m1", optionId: "deny" }]);
+      const r = rig(card(3), ["yes", "yes, delete todo"]);
+      await r.press();
+      expect(r.answers).toEqual([]);
+      await r.press();
+      expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve", spoken: "yes, delete todo" }]);
+    });
+
+    it("still takes one tap for a change that can be undone", async () => {
+      const r = rig(card(2), []);
+      await r.tap("approve");
+      expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
+    });
+  });
+});
+
+describe("the hub's approval, by bucket", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("BOT_STORE", "memory");
+  });
+  const session = { id: "ses_1", auth: { current: null, initiator: null } } as never;
+
+  async function rigHub() {
+    const { hello } = await import("../agent/lib/mac/hands");
+    const mac = await import("../agent/subagents/teammate/lib/mac");
+    const cards = await import("../agent/lib/mac/cards");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: list });
+    const approval = mac.macApproval((input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command", argv: input.argv, cwd: "/Users/me/Code" } }), (input) => input.argv.join(" "));
+    const respond = (callId: string, interactionId: string, decision: "approve" | "deny" = "approve") =>
+      approval.response({ response: { decision, principal: { principalId: "owner" } }, request: { callId, interactionId }, session: { id: "ses_1" } });
+    return { approval, respond, cards };
+  }
+
+  it("runs safe at once, and asks for confirm and destructive with the bucket on the card", async () => {
+    const { approval } = await rigHub();
+    expect(await approval.request({ session, toolInput: { argv: ["git", "status"] }, callId: "c0" })).toBe("not-applicable");
+    expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x?");
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md. Only a spoken "yes, delete todo" on the charm does it.');
+  });
+
+  it("lets a tap approve confirm, but never destructive: that needs the spoken words that name it", async () => {
+    const { approval, respond, cards } = await rigHub();
+    await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" });
+    expect(await respond("c1", "i1")).toEqual({ status: "allowed" });
+
+    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" });
+    expect(await respond("c2", "i2")).toMatchObject({ status: "rejected", reason: expect.stringContaining('"yes, delete todo"') });
+    await cards.noteSpoken("i2", "yes");
+    expect(await respond("c2", "i2")).toMatchObject({ status: "rejected" });
+    await cards.noteSpoken("i2", "yes, delete todo");
+    expect(await respond("c2", "i2")).toEqual({ status: "allowed" });
+    // Deny is always allowed, and a call with no card is treated as destructive.
+    expect(await respond("c9", "i9", "deny")).toEqual({ status: "allowed" });
+    expect(await respond("c9", "i9")).toMatchObject({ status: "rejected" });
+  });
+});
+
+describe("the companion's check of the bucket", () => {
+  const machine = (label = "Read more"): { machine: Machine; ran: string[] } => {
+    const ran: string[] = [];
+    return {
+      ran,
+      machine: {
+        exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: args.includes("url") ? "https://example.com/" : args.includes("text") ? label : "", stderr: "" }),
+        realpath: async (path) => path,
+        writeFile: async () => undefined,
+      },
+    };
+  };
+
+  it("never runs what it finds riskier than what was approved", async () => {
+    const { machine: m, ran } = machine();
+    await expect(runCall(list, "run", { argv: ["rm", "todo.md"], cwd: "/Users/me/Code", approved: 2 }, m)).rejects.toBeInstanceOf(Refused);
+    await expect(runCall(list, "run", { argv: ["git", "commit", "-m", "x"], cwd: "/Users/me/Code" }, m)).rejects.toThrow(/approved as safe/);
+    expect(ran).toEqual([]);
+    await runCall(list, "run", { argv: ["rm", "todo.md"], cwd: "/Users/me/Code", approved: 3 }, m);
+    expect(ran).toEqual(["rm todo.md"]);
+  });
+
+  it("treats a browser click on what submits, sends or pays as destructive", async () => {
+    const order = machine("Place order");
+    await expect(runCall(list, "browse", { action: "click", ref: "@e5", approved: 2 }, order.machine)).rejects.toThrow(/destructive/);
+    expect(order.ran.some((line) => line.endsWith(" click @e5"))).toBe(false);
+    expect(await runCall(list, "classify", { call: { tool: "browse", args: { action: "click", ref: "@e5" } } }, order.machine)).toMatchObject({ bucket: 3, phrase: { text: "submit" } });
+    const more = machine("Read more");
+    await runCall(list, "browse", { action: "click", ref: "@e5", approved: 2 }, more.machine);
+    expect(more.ran.some((line) => line.endsWith(" click @e5"))).toBe(true);
+  });
+
+  it("treats replacing a file git cannot restore as destructive, and a new file as confirm", async () => {
+    const { machine: m } = machine();
+    // The file exists, and git does not hold it.
+    const untracked: Machine = { ...m, exec: async () => ({ code: 1, stdout: "", stderr: "not tracked" }) };
+    expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, untracked)).toMatchObject({ bucket: 3, phrase: { text: "overwrite a" } });
+    const fresh: Machine = { ...m, realpath: async (path) => (path.endsWith(".md") ? Promise.reject(new Error("ENOENT")) : path) };
+    expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, fresh)).toMatchObject({ bucket: 2 });
+    // Tracked and unchanged: git can bring it back.
+    const clean: Machine = { ...m, exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
+    expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, clean)).toMatchObject({ bucket: 2 });
+  });
+});
