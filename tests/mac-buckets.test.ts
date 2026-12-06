@@ -112,6 +112,12 @@ describe("the spoken yes for a destructive action", () => {
     expect(confirmsAction("", phrase)).toBe(false);
   });
 
+  it("cannot be changed by text from the Mac in why: quotes and brackets are taken out", () => {
+    const card = approvalPrompt("On the Mac: click @e4", { bucket: 3, why: 'it presses "yes, cancel" (now)', phrase: phraseOf("submit") });
+    expect(card).toBe(`Destructive, cannot be undone: On the Mac: click @e4 (it presses 'yes, cancel' now). Only a spoken "yes, submit" on the charm does it.`);
+    expect(promptBucket(card)).toEqual({ bucket: 3, phrase: "submit" });
+  });
+
   it("is what the card asks for, and the charm reads it back", () => {
     const card = approvalPrompt("On the Mac, in notes: rm todo.md", { bucket: 3, why: "", phrase });
     expect(promptBucket(card)).toEqual({ bucket: 3, phrase: "delete todo" });
@@ -131,6 +137,10 @@ describe("a destructive action on the charm", () => {
     const plan = planAsk(card(3));
     expect(plan.line).toBe("On the Mac, in notes: rm todo.md. This cannot be undone. To do it, say: yes, delete todo. Or say deny.");
     expect(plan.alert).toMatchObject({ status: "Say it to approve", message: 'Cannot be undone: On the Mac, in notes: rm todo.md. Say "yes, delete todo"' });
+    // With why, as the Mac found it: said as its own sentence, and shown after the action.
+    const why = planAsk({ ...card(3), prompt: approvalPrompt("On the Mac, in notes: git push", { bucket: 3, why: "it sends 3 commits to origin/main", phrase: phraseOf("push", "main") }) });
+    expect(why.line).toBe("On the Mac, in notes: git push. It sends 3 commits to origin/main. This cannot be undone. To do it, say: yes, push main. Or say deny.");
+    expect(why.alert).toMatchObject({ message: 'Cannot be undone: On the Mac, in notes: git push, it sends 3 commits to origin/main. Say "yes, push main"' });
   });
 
   it("is approved only by a yes that names it; a no denies it", () => {
@@ -224,9 +234,9 @@ describe("the hub's approval, by bucket", () => {
     const { approval } = await rigHub();
     expect(await approval.request({ session, toolInput: { argv: ["git", "status"] }, callId: "c0" })).toBe("not-applicable");
     expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("user-approval");
-    expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x?");
+    expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x (a change)?");
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
-    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md. Only a spoken "yes, delete todo" on the charm does it.');
+    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md (rm deletes or ends something for good). Only a spoken "yes, delete todo" on the charm does it.');
   });
 
   it("lets a tap approve confirm, but never destructive: that needs the spoken words that name it", async () => {

@@ -26,7 +26,13 @@ export interface AskPlan {
 }
 
 const or = (labels: readonly string[]) => (labels.length <= 1 ? (labels[0] ?? "") : `${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}`);
-const short = (text: string) => (text.length > 120 ? `${text.slice(0, 117).replace(/\s+\S*$/, "")}…` : text);
+const short = (text: string, max = 120) => (text.length > max ? `${text.slice(0, max - 3).replace(/\s+\S*$/, "")}…` : text);
+/** A Mac card's action and, in brackets after it, why it is in its bucket (agent/lib/mac/buckets, `approvalPrompt`). */
+const reasoned = (what: string): { label: string; why: string | null } => {
+  const found = /^([\s\S]*?) \(([^()]+)\)$/.exec(what);
+  return found ? { label: short(found[1]!, 100), why: short(found[2]!, 100) } : { label: short(what), why: null };
+};
+const sentence = (text: string) => `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 
 /** The approval options, when an ask is one the charm can answer: approve and deny. */
 const approveDeny = (ask: CharmAsk) => {
@@ -50,16 +56,20 @@ export function spokenPhrase(ask: CharmAsk): string | null {
 export function planAsk(ask: CharmAsk): AskPlan {
   const phrase = spokenPhrase(ask);
   if (approveDeny(ask) !== null && phrase !== null) {
-    const what = short((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*Only a spoken[\s\S]*$/, ""));
-    return { line: `${what}. This cannot be undone. To do it, say: yes, ${phrase}. Or say deny.`, byVoice: true, alert: { type: "alert", status: SAY_STATUS, message: `Cannot be undone: ${what}. Say "yes, ${phrase}"`, emotion: "thinking" } };
+    const { label, why } = reasoned((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*Only a spoken[\s\S]*$/, ""));
+    return {
+      line: `${label}.${why ? ` ${sentence(why)}` : ""} This cannot be undone. To do it, say: yes, ${phrase}. Or say deny.`,
+      byVoice: true,
+      alert: { type: "alert", status: SAY_STATUS, message: `Cannot be undone: ${label}${why ? `, ${why}` : ""}. Say "yes, ${phrase}"`, emotion: "thinking" },
+    };
   }
   if (approveDeny(ask) !== null) {
     const reversible = (ask.title ?? ask.prompt).startsWith(REVERSIBLE_MARK);
-    const what = short((ask.title ?? ask.prompt).replace(REVERSIBLE_MARK, "").trim().replace(/^Approve\s+/i, "").replace(/\?$/, ""));
+    const { label, why } = reasoned((ask.title ?? ask.prompt).replace(REVERSIBLE_MARK, "").trim().replace(/^Approve\s+/i, "").replace(/\?$/, ""));
     return {
-      line: `${what}.${reversible ? " It can be undone." : ""} Say approve or deny, or tap.`,
+      line: `${label}.${why ? ` ${sentence(why)}` : ""}${reversible ? " It can be undone." : ""} Say approve or deny, or tap.`,
       byVoice: true,
-      alert: { type: "alert", status: APPROVE_STATUS, message: reversible ? `Reversible: ${what}` : what, emotion: "thinking" },
+      alert: { type: "alert", status: APPROVE_STATUS, message: `${reversible ? "Reversible: " : ""}${label}${why ? `, ${why}` : ""}`, emotion: "thinking" },
     };
   }
   if (ask.type === "question" && ask.options.length > 0 && ask.options.length <= 4) {

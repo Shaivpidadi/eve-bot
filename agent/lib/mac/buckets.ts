@@ -299,15 +299,24 @@ export function confirmsAction(words: string, phrase: Phrase): boolean {
 export const REVERSIBLE_MARK = "Reversible.";
 export const DESTRUCTIVE_MARK = "Destructive, cannot be undone:";
 
-/** The card's words for a bucket: the console, Telegram and the charm all read them. */
+/**
+ * Why, as a card shows it: one plain line, in brackets after what it does.
+ * It can carry text from the Mac (a button's label), so quotes and brackets are
+ * taken out: nothing in it can pass for the words to say.
+ */
+export const cardReason = (why: string) => why.replace(/["“”]/g, "'").replace(/[()[\]]/g, "").replace(/\s+/g, " ").trim().replace(/[.;:,]+$/, "").slice(0, 160);
+
+/** The card's words for a bucket, with why it is in it: the console, Telegram and the charm all read them. */
 export function approvalPrompt(label: string, classified: Classified): string {
-  if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${label}. Only a spoken "yes, ${(classified.phrase ?? phraseOf("do it")).text}" on the charm does it.`;
-  return `${REVERSIBLE_MARK} Approve ${label}?`;
+  const why = cardReason(classified.why);
+  const what = why === "" ? label : `${label} (${why})`;
+  if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${what}. Only a spoken "yes, ${(classified.phrase ?? phraseOf("do it")).text}" on the charm does it.`;
+  return `${REVERSIBLE_MARK} Approve ${what}?`;
 }
 
-/** What the charm reads back from a card: its bucket, and for a destructive one the phrase to say. */
+/** What the charm reads back from a card: its bucket, and for a destructive one the phrase to say (the last quoted, which the card itself writes). */
 export function promptBucket(prompt: string): { bucket: Bucket; phrase: string | null } {
-  if (prompt.startsWith(DESTRUCTIVE_MARK)) return { bucket: 3, phrase: /"yes, ([^"]+)"/.exec(prompt)?.[1] ?? null };
+  if (prompt.startsWith(DESTRUCTIVE_MARK)) return { bucket: 3, phrase: [...prompt.matchAll(/"yes, ([^"]+)"/g)].at(-1)?.[1] ?? null };
   return { bucket: 2, phrase: null };
 }
 
