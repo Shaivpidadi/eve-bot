@@ -98,6 +98,12 @@ restarts if it crashes, and logs to `~/Library/Logs/eve-bot-companion.log`.
 npm run companion -- install     # npm run companion -- uninstall removes it
 ```
 
+It also puts eve in the menu bar (a laptop icon, built with the Command Line
+Tools' `swiftc`): whether eve can work on this Mac, is paused, or refuses
+everything and why; the last things it did; Pause and Resume; the allowlist
+(or the command that installs one); and the log. Approvals are not there:
+they stay on the charm. Quitting the menu leaves the companion running.
+
 It runs from a copy bundled into `~/Library/Application Support/eve-bot/`,
 because macOS keeps background jobs out of `~/Desktop`, `~/Documents` and
 `~/Downloads`. For the same reason, a repository in one of those folders
