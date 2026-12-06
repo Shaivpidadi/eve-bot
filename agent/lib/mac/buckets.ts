@@ -8,7 +8,7 @@ import type { Probed } from "./probe";
  *   1 safe         looks only: runs at once, no one is asked
  *   2 confirm      a change that can be undone: one tap, or a yes, on the charm
  *   3 destructive  cannot be undone (deletes, overwrites, force pushes, a form
- *                  sent): only a spoken yes that names the action (`confirmsAction`)
+ *                  sent): always asked, the card says so; a tap or a yes approves it
  *
  * Whatever is unknown or unclear lands in the stricter bucket. The allowlist
  * can place commands in buckets (`buckets` rules), but never below the floors
@@ -181,7 +181,7 @@ function matchesRule(rule: BucketRule, argv: readonly string[]): boolean {
 }
 
 /**
- * Where keys and passwords live: anything that names them, a read too, needs the owner's spoken yes,
+ * Where keys and passwords live: anything that names them, a read too, is destructive (always asked),
  * since what a read returns goes to the model.
  */
 const SECRETS = /(^|\/)(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.docker|\.kube|\.config\/gh|keychains|cookies|login data|\.env(\.[\w.-]+)?)(\/|$)/i;
@@ -333,7 +333,7 @@ export const cardReason = (why: string) => why.replace(/["“”]/g, "'").replac
 export function approvalPrompt(label: string, classified: Classified): string {
   const why = cardReason(classified.why);
   const what = why === "" ? label : `${label} (${why})`;
-  if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${what}. Only a spoken "yes, ${(classified.phrase ?? phraseOf("do it")).text}" on the charm does it.`;
+  if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${what}. Approve?`;
   return `${REVERSIBLE_MARK} Approve ${what}?`;
 }
 

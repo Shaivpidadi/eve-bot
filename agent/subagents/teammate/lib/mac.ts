@@ -6,7 +6,7 @@ import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../l
 import { allowed, guardOwnFiles, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
 import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, type Bucket, type Classified, type Phrase } from "../../../lib/mac/buckets";
 import { probeable } from "../../../lib/mac/probe";
-import { cardOf, noteCard, readCard, readSpoken } from "../../../lib/mac/cards";
+import { cardOf, noteCard, readCard } from "../../../lib/mac/cards";
 import { callMac, onlineMac, type MacAnswer, type MacComputer } from "../../../lib/mac/hands";
 import { guardSideEffect, type RunContext } from "../../../lib/run-guard";
 import { operator } from "../../../lib/session";
@@ -80,8 +80,8 @@ export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion
 
 /**
  * eve's approval policy for a mac_* tool: refused outside the allowlist; then by bucket. Safe runs at
- * once; confirm makes a card any one tap or yes answers; destructive makes a card only a spoken yes
- * that names the action answers (`confirmsAction`), checked here when the answer arrives.
+ * once; confirm and destructive make a card a tap or a yes answers, a destructive one marked as
+ * such, so what cannot be undone is always asked.
  */
 export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan, label: (input: I) => string) {
   return {
@@ -108,16 +108,10 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       if (classified.bucket === 1) return "not-applicable";
       return "user-approval";
     },
-    // A destructive action needs the spoken words that name it; then who said yes is remembered, for the ledger.
+    // Who approved is remembered, for the ledger. What cannot be undone was always asked; a tap or a yes approves it.
     response: async ({ response, request, session }: { response: { decision?: string; principal: { principalId: string } }; request: { callId: string; interactionId?: string }; session: { id: string } }) => {
-      if (response.decision !== "deny") {
-        const card = await readCard(session.id, request.callId);
-        if (card === null || card.bucket === 3) {
-          const spoken = request.interactionId ? await readSpoken(request.interactionId) : null;
-          if (card?.phrase === undefined || spoken === null || !confirmsAction(spoken, card.phrase)) {
-            return { status: "rejected" as const, reason: `This cannot be undone, so a tap or a bare yes does not approve it. Say "yes, ${card?.phrase?.text ?? "and what it does"}" on the charm.` };
-          }
-        }
+      if (response.decision !== "deny" && (await readCard(session.id, request.callId)) === null) {
+        return { status: "rejected" as const, reason: "This approval's card is gone, so what it would do is unknown. Ask again." };
       }
       await noteApproval(session.id, request.callId, response.principal.principalId);
       return { status: "allowed" as const };

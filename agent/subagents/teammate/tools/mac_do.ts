@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { macApproval, onMac, UNTRUSTED_MAC, type MacPlan } from "../lib/mac";
 
-/** One action in an app on the owner's Mac (docs/mac.md): always a person's approval first, a spoken one when it cannot be undone. */
+/** One action in an app on the owner's Mac (docs/mac.md): a person's approval first for a change; what cannot be undone is always asked, and says so. */
 const inputSchema = z.object({
   jobId: z.string(),
   app: z.string().min(1).max(120).describe("The app it happens in, by name, as the allowlist names it."),
@@ -24,7 +24,7 @@ const label = ({ app, action, text, url, path }: Input) => `On the Mac, ${app}: 
 
 export default defineTool({
   description:
-    "Do one thing in an app on the owner's Mac: launch or quit it, open a folder in it (open_folder: Terminal opens a window in that folder), click or type into a control (a ref from mac_look), press keys, or open a web address. Launching and opening run at once. A change waits for one tap; what cannot be undone (pressing what sends or deletes, typing or pressing return in a terminal) waits for a spoken yes that names it.",
+    "Do one thing in an app on the owner's Mac: launch or quit it, open a folder in it (open_folder: Terminal opens a window in that folder), click or type into a control (a ref from mac_look), press keys, or open a web address. Launching and opening run at once. A change waits for the owner's approval (a tap or a yes); what cannot be undone (pressing what sends or deletes, typing or pressing return in a terminal) is always asked, and the card says it cannot be undone.",
   inputSchema,
   approval: macApproval(plan, label),
   label: { start: label },

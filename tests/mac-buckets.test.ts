@@ -115,13 +115,13 @@ describe("the spoken yes for a destructive action", () => {
 
   it("cannot be changed by text from the Mac in why: quotes and brackets are taken out", () => {
     const card = approvalPrompt("On the Mac: click @e4", { bucket: 3, why: 'it presses "yes, cancel" (now)', phrase: phraseOf("submit") });
-    expect(card).toBe(`Destructive, cannot be undone: On the Mac: click @e4 (it presses 'yes, cancel' now). Only a spoken "yes, submit" on the charm does it.`);
-    expect(promptBucket(card)).toEqual({ bucket: 3, phrase: "submit" });
+    expect(card).toBe("Destructive, cannot be undone: On the Mac: click @e4 (it presses 'yes, cancel' now). Approve?");
+    expect(promptBucket(card).bucket).toBe(3);
   });
 
-  it("is what the card asks for, and the charm reads it back", () => {
+  it("the charm reads the bucket back from the card", () => {
     const card = approvalPrompt("On the Mac, in notes: rm todo.md", { bucket: 3, why: "", phrase });
-    expect(promptBucket(card)).toEqual({ bucket: 3, phrase: "delete todo" });
+    expect(promptBucket(card).bucket).toBe(3);
     expect(promptBucket(approvalPrompt("On the Mac, in notes: git commit", { bucket: 2, why: "" }))).toEqual({ bucket: 2, phrase: null });
   });
 });
@@ -133,22 +133,22 @@ const card = (bucket: 2 | 3): CharmAsk => {
 };
 
 describe("a destructive action on the charm", () => {
-  it("shows the bucket on the card: reversible with buttons, destructive with the words to say and none", () => {
+  it("shows the bucket on the card, both with Approve and Deny buttons", () => {
     expect(planAsk(card(2))).toMatchObject({ line: "On the Mac, in notes: rm todo.md. It can be undone. Say approve or deny, or tap.", alert: { status: "Approve?", message: "Reversible: On the Mac, in notes: rm todo.md" } });
     const plan = planAsk(card(3));
-    expect(plan.line).toBe("On the Mac, in notes: rm todo.md. This cannot be undone. To do it, say: yes, delete todo. Or say deny.");
-    expect(plan.alert).toMatchObject({ status: "Say it to approve", message: 'Cannot be undone: On the Mac, in notes: rm todo.md. Say "yes, delete todo"' });
+    expect(plan.line).toBe("On the Mac, in notes: rm todo.md. This cannot be undone. Say approve or deny, or tap.");
+    expect(plan.alert).toMatchObject({ status: "Approve?", message: "Cannot be undone: On the Mac, in notes: rm todo.md" });
     // With why, as the Mac found it: said as its own sentence, and shown after the action.
     const why = planAsk({ ...card(3), prompt: approvalPrompt("On the Mac, in notes: git push", { bucket: 3, why: "it sends 3 commits to origin/main", phrase: phraseOf("push", "main") }) });
-    expect(why.line).toBe("On the Mac, in notes: git push. It sends 3 commits to origin/main. This cannot be undone. To do it, say: yes, push main. Or say deny.");
-    expect(why.alert).toMatchObject({ message: 'Cannot be undone: On the Mac, in notes: git push, it sends 3 commits to origin/main. Say "yes, push main"' });
+    expect(why.line).toBe("On the Mac, in notes: git push. It sends 3 commits to origin/main. This cannot be undone. Say approve or deny, or tap.");
+    expect(why.alert).toMatchObject({ message: "Cannot be undone: On the Mac, in notes: git push, it sends 3 commits to origin/main" });
   });
 
-  it("is approved only by a yes that names it; a no denies it", () => {
-    expect(matchAnswer("yes", card(3))).toBeNull();
-    expect(matchAnswer("approve", card(3))).toBeNull();
-    expect(matchAnswer("yes, delete todo", card(3))).toEqual({ optionId: "approve" });
+  it("is approved by a yes, denied by a no, and asked again when it is neither", () => {
+    expect(matchAnswer("yes", card(3))).toEqual({ optionId: "approve" });
+    expect(matchAnswer("Yes, running terminal.", card(3))).toEqual({ optionId: "approve" });
     expect(matchAnswer("no", card(3))).toEqual({ optionId: "deny" });
+    expect(matchAnswer("on my Mac", card(3))).toBeNull();
     expect(matchAnswer("yes", card(2))).toEqual({ optionId: "approve" });
   });
 
@@ -187,22 +187,21 @@ describe("a destructive action on the charm", () => {
       return { tap, press, answers, spoken };
     }
 
-    it("never takes a tap on Approve for it, and says what to say instead", async () => {
-      const r = rig(card(3), []);
-      await r.tap("approve");
-      expect(r.answers).toEqual([]);
-      expect(r.spoken.at(-1)).toContain("say: yes, delete todo");
-    });
-
-    it("takes a tap on Deny, and a spoken yes that names it, with the words for the hub to check", async () => {
+    it("takes a tap on Approve or Deny for it", async () => {
+      const approved = rig(card(3), []);
+      await approved.tap("approve");
+      expect(approved.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
       const denied = rig(card(3), []);
       await denied.tap("deny");
       expect(denied.answers).toEqual([{ requestId: "m1", optionId: "deny" }]);
-      const r = rig(card(3), ["yes", "yes, delete todo"]);
+    });
+
+    it("takes a spoken yes, and asks again for words that answer nothing", async () => {
+      const r = rig(card(3), ["on my Mac", "yes"]);
       await r.press();
       expect(r.answers).toEqual([]);
       await r.press();
-      expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve", spoken: "yes, delete todo" }]);
+      expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
     });
 
     it("still takes one tap for a change that can be undone", async () => {
@@ -259,21 +258,16 @@ describe("the hub's approval, by bucket", () => {
     expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("user-approval");
     expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x (a change)?");
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
-    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe('Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Only a spoken "yes, delete todo" on the charm does it.');
+    expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe("Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Approve?");
   });
 
-  it("lets a tap approve confirm, but never destructive: that needs the spoken words that name it", async () => {
-    const { approval, respond, cards } = await rigHub();
+  it("lets a tap approve confirm and destructive alike, once each was asked", async () => {
+    const { approval, respond } = await rigHub();
     await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" });
     expect(await respond("c1", "i1")).toEqual({ status: "allowed" });
-
     await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" });
-    expect(await respond("c2", "i2")).toMatchObject({ status: "rejected", reason: expect.stringContaining('"yes, delete todo"') });
-    await cards.noteSpoken("i2", "yes");
-    expect(await respond("c2", "i2")).toMatchObject({ status: "rejected" });
-    await cards.noteSpoken("i2", "yes, delete todo");
     expect(await respond("c2", "i2")).toEqual({ status: "allowed" });
-    // Deny is always allowed, and a call with no card is treated as destructive.
+    // Deny is always allowed; an approval for a call that was never asked (no card) is not.
     expect(await respond("c9", "i9", "deny")).toEqual({ status: "allowed" });
     expect(await respond("c9", "i9")).toMatchObject({ status: "rejected" });
   });
@@ -329,15 +323,10 @@ describe("the hub's card, from what the Mac found it would do", () => {
     expect(await respond("d1", "i1")).toEqual({ status: "allowed" });
   });
 
-  it("never lets a tap approve what the Mac found destructive", async () => {
-    const { approval, respond, cards } = await hub(mac({ "todo.md": "file" }));
-    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" });
-    expect(approval.prompt({ callId: "d2", input: { argv: ["rm", "todo.md"] } })).toContain("(it deletes todo.md, which exists)");
-    expect(await respond("d2", "i2")).toMatchObject({ status: "rejected" });
-    await cards.noteSpoken("i2", "yes");
-    expect(await respond("d2", "i2")).toMatchObject({ status: "rejected" });
-    await cards.noteSpoken("i2", "yes, delete todo");
-    expect(await respond("d2", "i2")).toEqual({ status: "allowed" });
+  it("says on the card what the Mac found destructive, and why", async () => {
+    const { approval } = await hub(mac({ "todo.md": "file" }));
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "d2", input: { argv: ["rm", "todo.md"] } })).toBe("Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Approve?");
   });
 
   it("makes it destructive when the Mac cannot say, or answers with something that is not a bucket", async () => {
@@ -345,8 +334,8 @@ describe("the hub's card, from what the Mac found it would do", () => {
       const { approval, respond } = await hub(mac({}), (call) => (call.tool === "classify" ? reply : undefined));
       const id = `u${Math.random()}`;
       expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: id })).toBe("user-approval");
-      expect(approval.prompt({ callId: id, input: { argv: ["rm", "gone.md"] } })).toMatch(/^Destructive, cannot be undone: rm gone\.md \(the Mac could not say what it would do.*"yes, delete gone"/);
-      expect(await respond(id, "i3")).toMatchObject({ status: "rejected" });
+      expect(approval.prompt({ callId: id, input: { argv: ["rm", "gone.md"] } })).toMatch(/^Destructive, cannot be undone: rm gone\.md \(the Mac could not say what it would do.*\)\. Approve\?$/);
+      void respond;
       stop?.();
     }
   });

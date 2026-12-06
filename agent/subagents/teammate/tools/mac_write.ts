@@ -15,7 +15,7 @@ const plan = (input: Input): MacPlan => ({ tool: "write", args: { path: input?.p
 const label = ({ path }: Input) => `Write ${path.split("/").slice(-2).join(" in ").replace(/^(.*) in (.*)$/, "$2 in $1")} on the Mac`;
 
 export default defineTool({
-  description: "Write a text file on the owner's Mac, replacing it if it exists. Only inside folders its allowlist allows, and only after a person approves: one tap for a new file or one git can restore; replacing a file git cannot bring back needs the owner to say yes and name it, on the charm.",
+  description: "Write a text file on the owner's Mac, replacing it if it exists. Anywhere on an open Mac (only its allowlist's folders when it has one), after a person approves: one tap for a new file or one git can restore; replacing a file git cannot bring back is always asked, the card saying it cannot be undone.",
   inputSchema,
   approval: macApproval(plan, label),
   label: { start: label },

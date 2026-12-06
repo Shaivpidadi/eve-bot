@@ -3,7 +3,7 @@
 The Bots work on the team's computer. With the companion running on your Mac,
 they can also work on **your Mac**: in a git repository there, in an app, on a
 file. Reading and opening run at once; every change waits for your approval:
-one tap for what can be undone, your spoken words for what cannot.
+a tap or a yes, and what cannot be undone is always asked and says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
 | What a Bot can do on the Mac | Tool | Bucket |
@@ -117,21 +117,12 @@ is made and again by the companion before it runs
 1. **Safe** (reads only): runs at once, no one is asked.
 2. **Confirm** (a change that can be undone): one tap on Approve, or a yes.
    The card says "Reversible".
-3. **Destructive** (cannot be undone): blocked until you **say** yes and
-   name the action, on the charm. The card reads
-   `Destructive, cannot be undone: … Only a spoken "yes, delete todo" on the charm does it.`
+3. **Destructive** (cannot be undone): always asked, and the card says so:
+   `Destructive, cannot be undone: rm todo.md (it deletes todo.md). Approve?`
 
-**The spoken rule.** For a destructive action the words must hold a yes
-(yes, confirm, approve, go ahead, do it), no "no" (no, not, don't, cancel,
-stop, wait), and every word of the phrase on the card: its verb (delete may
-be said as remove, erase or trash; submit as send, pay, post, buy or order)
-and what it acts on (the file's name without its extension, the branch).
-Spaces and punctuation do not count, so "to do" says "todo". "Yes",
-"approve" or "yes, delete it" do not approve "delete todo"; "yes, delete
-todo.md" does. A tap never does: the charm shows no buttons for it and
-ignores Approve if one comes, and the hub rejects any approval that did not
-arrive with matching spoken words, so neither the console, Telegram nor a
-tap can approve it. "No" or Deny denies it, as anything does.
+**Always asked.** A destructive action is never run without you: the card
+says "Destructive, cannot be undone" and why, and a tap on Approve or a yes
+(on the charm, the console or Telegram) does it; a no or Deny does not.
 
 **Unknown or unclear is stricter.** A tool or action the hub does not know
 is destructive. A command listed under `commands` is never safe. A read
@@ -238,11 +229,9 @@ in the notes repo, add call mom to the to-do list and commit it." HQ hands it
 to a Bot, which reads at once (`git status`, `git diff`) and asks you before
 each change. **Approve on the charm**: it reads the change out, shows
 "Approve?" with Approve and Deny buttons, and takes "yes" or "no" (or a
-tap). For what cannot be undone it says so, shows "Say it to approve" with
-the words, no buttons, and waits for you to say them ("yes, delete todo"). An approval that comes up after the charm has gone quiet is offered
+tap). For what cannot be undone it says so first, with the same buttons. An approval that comes up after the charm has gone quiet is offered
 the next time you talk to it or tap a button, before anything new, so a
-request never waits behind it. The console and Telegram can approve too, except a destructive action, which only your
-spoken words on the charm approve.
+request never waits behind it. The console and Telegram can approve too.
 Anyone near the charm can answer, as anyone holding it can: that is the
 owner's choice.
 

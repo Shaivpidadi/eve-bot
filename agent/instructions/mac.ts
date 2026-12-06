@@ -26,7 +26,7 @@ export default defineDynamic(async (ctx) => {
     return [
       "## The owner's Mac",
       "",
-      `The owner's own Mac is paired and online. It is not the team's computer. You have no tools for it; your Bots do (mac_run, mac_look, mac_do, mac_write, mac_browse), through its companion. Work on that Mac (its files, its git repositories, its apps) is always a job: assign it to a Bot and run it, naming the folder or app in the brief. Never tell the owner you cannot reach their Mac while it is listed here. Reading and opening run at once; every change waits for the owner's approval, and what cannot be undone for their spoken yes.`,
+      `The owner's own Mac is paired and online. It is not the team's computer. You have no tools for it; your Bots do (mac_run, mac_look, mac_do, mac_write, mac_browse), through its companion. Work on that Mac (its files, its git repositories, its apps) is always a job: assign it to a Bot and run it, naming the folder or app in the brief. Never tell the owner you cannot reach their Mac while it is listed here. Reading and opening run at once; every change waits for the owner's approval (a tap or a yes), and what cannot be undone is always asked.`,
       describeMac(mac),
     ].join("\n");
   });
