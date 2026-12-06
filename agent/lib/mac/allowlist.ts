@@ -1,5 +1,7 @@
 import { posix } from "node:path";
 
+import { isRefusedCommand, parseBucketRules, type BucketRule } from "./buckets";
+
 /**
  * What a paired Mac lets a Bot do (plan M2.3). The companion enforces it from
  * a root-owned file the companion's user cannot change; the hub checks the
@@ -19,6 +21,11 @@ export interface Allowlist {
   readonly reads?: readonly (readonly string[])[];
   /** Absolute folders a command may run in besides `writeFolders`, for reads only. */
   readonly readFolders?: readonly string[];
+  /**
+   * Which bucket a command lands in (./buckets): safe, confirm or destructive. Unlisted, `reads` are safe and
+   * `commands` confirm; built-in floors (rm, a force push, a hard reset…) are never lowered. Places, never allows.
+   */
+  readonly buckets?: readonly BucketRule[];
 }
 
 export type MacRequest =
@@ -60,9 +67,9 @@ export function parseAllowlist(raw: unknown): Allowlist | null {
   const strings = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === "string") ? (v as string[]) : null);
   const argvs = (v: unknown) => (v === undefined ? [] : Array.isArray(v) && v.every((x) => strings(x) !== null) ? (v as string[][]) : null);
   const apps = strings(value.apps ?? []), hosts = strings(value.hosts ?? []), writeFolders = strings(value.writeFolders ?? []), readFolders = strings(value.readFolders ?? []);
-  const commands = argvs(value.commands), reads = argvs(value.reads);
-  if (apps === null || hosts === null || writeFolders === null || readFolders === null || commands === null || reads === null) return null;
-  return { apps, hosts, commands, writeFolders, reads, readFolders };
+  const commands = argvs(value.commands), reads = argvs(value.reads), buckets = parseBucketRules(value.buckets);
+  if (apps === null || hosts === null || writeFolders === null || readFolders === null || commands === null || reads === null || buckets === null) return null;
+  return { apps, hosts, commands, writeFolders, reads, readFolders, ...(buckets.length > 0 ? { buckets } : {}) };
 }
 
 /**
@@ -135,6 +142,7 @@ export function allowed(list: Allowlist, request: MacRequest): Verdict {
     case "command": {
       const argv = request.argv;
       if (argv.length === 0 || argv.some((part) => part.includes("\0"))) return no("That is not a command.");
+      if (isRefusedCommand(argv)) return no("sudo (and su, doas) never runs on this Mac, whatever the allowlist says.");
       const listed = (prefixes: readonly (readonly string[])[]) => prefixes.some((prefix) => prefix.length > 0 && prefix.length <= argv.length && prefix.every((part, i) => part === argv[i]));
       const read = listed(list.reads ?? []);
       if (!read && !listed(list.commands)) return no(`"${argv.slice(0, 3).join(" ")}" is not on this Mac's allowlist of commands.`);
