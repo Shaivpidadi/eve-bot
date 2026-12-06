@@ -68,6 +68,15 @@ describe("the companion", () => {
     expect(ran.filter((call) => call.startsWith("snapshot"))).toEqual(["snapshot --window-id w-1 -i --compact", "snapshot --window-id w-2 -i --compact"]);
   });
 
+  it("finds a folder by how its name sounds, only under the folders it may read, and never in hidden or app data", async () => {
+    const tree: Record<string, string[]> = { "/Users/me/Code": ["app", "eve-bot", ".ssh", "node_modules"], "/Users/me/Code/app": ["src"], "/Users/me/Other": ["eve-bot"] };
+    const { machine } = fake();
+    const looking = { ...machine, folders: async (path: string) => tree[path] ?? [] };
+    const found = (await runCall({ ...list, readFolders: ["/Users/me/Other"] }, "find", { name: "the ive bot folder" }, looking)) as { folders: { path: string }[] };
+    expect(found.folders.map((folder) => folder.path)).toEqual(["/Users/me/Code/eve-bot", "/Users/me/Other/eve-bot"]);
+    expect(((await runCall(list, "find", { name: "ssh" }, looking)) as { folders: unknown[] }).folders).toEqual([]);
+  });
+
   it("browses allowed sites in its own Chrome profile, and returns nothing from a page it was led off to", async () => {
     let at = "https://example.com/";
     const ran: string[] = [];

@@ -7,7 +7,7 @@ import { operator } from "../lib/session";
 
 /**
  * The owner's paired Mac (docs/mac.md), when it is online. HQ has no Mac
- * tools of its own: the Bots do (mac_run, mac_look, mac_do, mac_write). So
+ * tools of its own: the Bots do (mac_find, mac_run, mac_look, mac_do…). So
  * HQ hands Mac work to a Bot as a job, rather than telling the owner it
  * cannot reach their Mac. Resolved per turn: a Mac comes and goes.
  */
@@ -26,7 +26,7 @@ export default defineDynamic(async (ctx) => {
     return [
       "## The owner's Mac",
       "",
-      `The owner's own Mac is paired and online. It is not the team's computer. You have no tools for it; your Bots do (mac_run, mac_look, mac_do, mac_write, mac_browse), through its companion. Work on that Mac (its files, its git repositories, its apps) is always a job: assign it to a Bot and run it, naming the folder or app in the brief. Never tell the owner you cannot reach their Mac while it is listed here. Reading and opening run at once; every change waits for the owner's approval (a tap or a yes), and what cannot be undone is always asked.`,
+      `The owner's own Mac is paired and online. It is not the team's computer. You have no tools for it; your Bots do (mac_find, mac_run, mac_look, mac_do, mac_write, mac_browse), through its companion. Work on that Mac (its files, its git repositories, its apps) is always a job: assign it to a Bot and run it, naming the folder or app in the brief. Never tell the owner you cannot reach their Mac while it is listed here. Reading and opening run at once; every change waits for the owner's approval (a tap or a yes), and what cannot be undone is always asked. A spoken request often mishears a folder's name ("ive bot" for eve-bot): do not ask the owner which folder they meant; make the job with the words as heard, and the Bot finds the folder by sound (mac_find).`,
       describeMac(mac),
     ].join("\n");
   });

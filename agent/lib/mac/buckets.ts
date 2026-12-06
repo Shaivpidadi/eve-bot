@@ -276,6 +276,8 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
       return classifyCommand(list, Array.isArray(args.argv) ? args.argv.map(String) : []);
     case "look":
       return { bucket: 1, why: "an app snapshot" };
+    case "find":
+      return { bucket: 1, why: "finding a folder by its name" };
     case "write":
       if (touchesSecrets([text(args, "path")])) return { bucket: 3, why: "it changes keys or passwords", phrase: phraseOf("overwrite", text(args, "path")) };
       return { bucket: 2, why: "a file edit in an allowed folder (the Mac checks it does not overwrite what git cannot restore)" };

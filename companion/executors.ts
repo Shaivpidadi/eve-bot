@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstat, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 
 import { allowed, guardOwnFiles, within, type Allowlist } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buckets";
+import { rankFolders } from "../agent/lib/mac/sounds";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
 
 /**
@@ -23,6 +24,8 @@ export interface Machine {
   readonly kind?: (path: string) => Promise<"missing" | "file" | "dir" | "link" | "other">;
   /** A fingerprint of a file's content. Without it, its resolved path. */
   readonly fingerprint?: (path: string) => Promise<string>;
+  /** The folders directly inside a folder, by name, links not followed. Without it, none. */
+  readonly folders?: (path: string) => Promise<string[]>;
 }
 
 export const realMachine: Machine = {
@@ -46,7 +49,28 @@ export const realMachine: Machine = {
     if (info.size > 16 * 1024 * 1024) return `${info.size}:${info.mtimeMs}`;
     return createHash("sha256").update(await readFile(path)).digest("hex").slice(0, 16);
   },
+  folders: (path) => readdir(path, { withFileTypes: true }).then((entries) => entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name), () => []),
 };
+
+/** Never looked through for a folder: hidden ones, app data, installed packages. */
+const SKIP = /^(\.|Library$|node_modules$|Applications$)/;
+
+/** The folders under some roots, a few levels down, for mac_find to rank by name; bounded in count and time. */
+async function foldersUnder(machine: Machine, roots: readonly string[], depth = 4, most = 20_000, ms = 5_000): Promise<string[]> {
+  const found: string[] = [];
+  const until = Date.now() + ms;
+  let level = roots.map((root) => root.replace(/\/+$/, ""));
+  for (let down = 0; down < depth && level.length > 0 && found.length < most && Date.now() < until; down += 1) {
+    const next: string[] = [];
+    for (const folder of level) {
+      if (found.length >= most || Date.now() >= until) break;
+      for (const name of (await machine.folders?.(folder)) ?? []) if (!SKIP.test(name)) next.push(`${folder}/${name}`);
+    }
+    found.push(...next);
+    level = next;
+  }
+  return found.slice(0, most);
+}
 
 const cap = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}\n… (${text.length - max} more characters)` : text);
 
@@ -176,6 +200,12 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       if (found.noop === true) return { exitCode: 0, stdout: "", stderr: "", notRun: `Not run: ${found.why}.` };
       const out = await machine.exec(argv[0]!, argv.slice(1), { cwd, timeoutMs: 60_000 });
       return { exitCode: out.code, stdout: cap(out.stdout, 20_000), stderr: cap(out.stderr, 6_000) };
+    }
+    case "find": {
+      // A folder by what it sounds like (speech to text hears "eve-bot" as "ive bot"): only where this Mac lets eve read.
+      if (text("name").trim() === "") throw new Refused("Say what the folder is called.");
+      const roots = list.open ? [process.env.HOME ?? ""] : [...list.writeFolders, ...(list.readFolders ?? [])];
+      return { heard: text("name"), folders: rankFolders(text("name"), await foldersUnder(machine, roots.filter(isAbsolute))) };
     }
     case "look": {
       check(list, { kind: "app", name: text("app") });

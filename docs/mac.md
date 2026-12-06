@@ -11,6 +11,7 @@ The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | Run a command listed under `reads` (`git status`, `ls`) | `mac_run` | Safe |
 | Run a command listed under `commands` (`git add`, `git commit`) | `mac_run` | Confirm |
 | `rm`, `git push --force`, `git reset --hard`, `git branch -D`, anything that overwrites | `mac_run` | Destructive |
+| Find a folder by how its name sounds ("ive bot" finds `eve-bot`), where eve may read | `mac_find` | Safe |
 | See an allowed app's window, as text | `mac_look` | Safe |
 | Launch an app, open a site, open a folder in an app (Terminal opens there) | `mac_do` | Safe |
 | Quit, click, type, press keys | `mac_do` | Confirm |
