@@ -68,14 +68,14 @@ export class CharmSession {
     } else if (this.state === "hello") {
       return;
     } else if (message.type === "abort") {
-      this.abort();
+      this.abort("the charm sent abort");
     } else if (message.type === "listen" && message.state === "detect" && (message.text === "approve" || message.text === "deny")) {
       // Approve or Deny tapped on the screen: the board says it as a wake word, then starts listening.
       this.tapped = true;
       void this.answer([], message.text);
     } else if (message.type === "listen" && message.state === "start") {
       if (this.tapped) return;
-      this.abort();
+      this.abort("the charm listened again");
       // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
       this.listen(message.mode, this.replied ? 5_000 : 8_000);
       this.replied = false;
@@ -98,6 +98,8 @@ export class CharmSession {
 
   /** The socket went away: stop everything. A turn already sent goes on in eve. */
   onClose(): void {
+    // A turn cut here still goes on in eve; its reply waits for the next connection's news.
+    if (this.turn !== null) this.report(new Error(`Turn cut while ${this.state}: the charm disconnected.`));
     this.meter?.close();
     this.meter = null;
     this.turn?.abort();
@@ -207,9 +209,11 @@ export class CharmSession {
     this.send(message);
   }
 
-  private abort(): void {
+  /** Stops the turn under way, saying why in the log: a cut turn is otherwise silent on both ends. */
+  private abort(why: string): void {
     const turn = this.turn;
     if (turn === null) return;
+    this.report(new Error(`Turn cut while ${this.state}: ${why}.`));
     this.turn = null;
     turn.abort();
     this.speaker.stop();
