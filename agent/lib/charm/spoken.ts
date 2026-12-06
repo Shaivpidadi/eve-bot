@@ -22,6 +22,8 @@ export function toSpoken(markdown: string): string {
     .replace(/^\s*\|?\s*:?-{3,}.*$/gm, "")
     .replace(/^[ \t]*\|(.*)\|[ \t]*$/gm, (_, row: string) => `${row.split("|").map((cell) => cell.trim()).filter(Boolean).join(", ")}.`)
     .replace(/(\*\*|__|\*|_|~~)(?=\S)([\s\S]*?\S)\1/g, "$2")
+    // The charm's font has no dashes, and a comma is how a dash is said.
+    .replace(/\s*[\u2014\u2013]\s*/g, ", ")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -39,7 +41,9 @@ function sentenceEnd(text: string): number {
     while (end < text.length && /[.!?"')\]]/.test(text[end]!)) end += 1;
     // Not over until we see what follows: "3.5", "example.com" and "e.g." go on.
     if (end >= text.length) return -1;
-    if (!/\s/.test(text[end]!)) {
+    // Two messages run together ("…clock order.Which folder…"): a word, the stop, then a capitalised word ends it.
+    const joined = /[a-z]/.test(text[i - 1] ?? "") && /^[A-Z][a-z]/.test(text.slice(end, end + 2));
+    if (!/\s/.test(text[end]!) && !joined) {
       i = end - 1;
       continue;
     }

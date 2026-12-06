@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..b9d8686 100644
+index 88b2d83..edc6270 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -209,7 +209,7 @@ index 88b2d83..b9d8686 100644
      }
  };
  
-@@ -125,6 +160,695 @@ public:
+@@ -125,6 +160,703 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -410,7 +410,15 @@ index 88b2d83..b9d8686 100644
 +        if (user && content != nullptr && content[0] != '\0') ShowApprove(false);   // answered by voice
 +        // Only what is said in a conversation is kept: not the hint at boot.
 +        if (user || speaking_) panels_.chat.Record(role, content);
-+        if (chat_message_label_ != nullptr) lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(user ? 0x8C8A99 : 0xD8D2FF), 0);
++        if (chat_message_label_ != nullptr) {
++            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(user ? 0x8C8A99 : 0xD8D2FF), 0);
++            // At most five lines, ending in dots: a long sentence never reaches up over the character.
++            int lines5 = 5 * lv_font_get_line_height(lv_obj_get_style_text_font(chat_message_label_, LV_PART_MAIN));
++            if (lv_obj_get_style_max_height(chat_message_label_, LV_PART_MAIN) != lines5) {
++                lv_obj_set_style_max_height(chat_message_label_, lines5, 0);
++                lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_MODE_DOTS);
++            }
++        }
 +        // The words heard: the mic is done, and the answer is being thought
 +        // of. The character moves up, as for the answer, so they clear it.
 +        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
@@ -905,7 +913,7 @@ index 88b2d83..b9d8686 100644
      }
  };
  
-@@ -157,52 +881,29 @@ private:
+@@ -157,52 +889,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -970,7 +978,7 @@ index 88b2d83..b9d8686 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1059,12 @@ private:
+@@ -358,7 +1067,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -984,7 +992,7 @@ index 88b2d83..b9d8686 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1092,11 @@ public:
+@@ -386,6 +1100,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -996,7 +1004,7 @@ index 88b2d83..b9d8686 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1124,7 @@ public:
+@@ -413,7 +1132,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();

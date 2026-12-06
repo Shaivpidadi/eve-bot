@@ -38,6 +38,11 @@ describe("SentenceStream", () => {
     expect(stream.flush()).toEqual(["Next"]);
   });
 
+  it("splits two messages run together with no space, and says a dash as a comma", () => {
+    const text = "Starting that on your Mac now \u2014 opening Terminal.Which folder do you mean? And example.com stays. ";
+    expect(all(text, 3)).toEqual(["Starting that on your Mac now, opening Terminal.", "Which folder do you mean?", "And example.com stays."]);
+  });
+
   it("splits list items and paragraphs, and skips code in the middle of an answer", () => {
     const text = "Done:\n\n- wrote the file\n- ran the tests\n\n```ts\nconst x = 1. // not a sentence.\n```\nAll green.";
     expect(all(text, 4)).toEqual(["Done:", "wrote the file", "ran the tests", "All green."]);
