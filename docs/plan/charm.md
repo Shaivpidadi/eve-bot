@@ -127,7 +127,8 @@ Commits are local only, under 200 lines each, and pass `npm run gate`.
    - Only kinds the owner allowed in Settings qualify (default: messages to
      known people).
    - Deletes, purchases and any change on the Mac need the console or
-     Telegram.
+     Telegram. (Superseded Dec 5 by C7.3: Mac changes are approved on the
+     charm, and what cannot be undone only by saying it.)
    - A misheard answer asks again. The ledger records `via: "charm"`.
 
 | | Vercel | Local |
@@ -281,6 +282,15 @@ settings, with Haiku by default.
   - approvals through `mac.action`;
   - Mail, Finder and Chrome on the test user.
   - Four commits or more.
+- **C7.3** Three kinds of Mac action (docs/mac.md):
+  - safe runs at once; confirm takes one tap or a yes; destructive only a
+    spoken yes that names the action, never a tap or a bare yes; sudo never;
+  - classified on the hub before the card and again by the companion, which
+    alone reads what a click presses and whether a write overwrites; unknown
+    or unclear is stricter;
+  - `buckets` in the allowlist places commands, never below built-in floors;
+  - the bucket on the charm's card and in the menu bar's log;
+  - tests for each bucket, the fallback, the spoken rule and the tap.
 
 ## Order
 
@@ -307,6 +317,7 @@ Setup: [../charm.md](../charm.md).
 | C6 | Done on the AMOLED 1.8 (firmware/charm): your own character, Muse's face, sheets and apps, the QA console | Screens checked from the board's own screenshots |
 | C7.1 | Not started: Postgres as default for new setups | |
 | C7.2 | Done (docs/mac.md): a headless Node companion run by a LaunchAgent (no menu-bar app); agent-desktop for apps, agent-browser for the web in its own Chrome profile; approvals on the charm by voice or a tap | End to end on a real Mac: git, Calculator, a web page, approvals by voice and by tap |
+| C7.3 | Done (docs/mac.md, "Three kinds of action"): safe, confirm, destructive; the hub's response policy rejects a destructive approval without matching spoken words; the companion refuses a call riskier than approved | Unit and session tests only; not yet run on the board or a real Mac |
 
 Known: one QA run in five, right after a reset with a job still running,
 heard the question and got no reply for 60 s; not reproduced since. The

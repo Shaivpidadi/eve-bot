@@ -158,7 +158,10 @@ and the companion checks every call against it; the hub's copy only spares
 people approval cards for what would be refused. Reads run at once; every
 change waits for a person's approval and is a `mac.action` in the ledger.
 Approvals are taken on the charm, by voice or a tap on Approve or Deny,
-by the owner's choice: anyone near it can answer, so keep it with you. A
+by the owner's choice: anyone near it can answer, so keep it with you.
+What cannot be undone (deleting, overwriting, a force push, a form sent) is
+approved only by spoken words that name it, never a tap, a bare yes or the
+console, and sudo never runs ([mac.md](mac.md), "Three kinds of action"). A
 budget, or a question without options, stays in the console. The
 companion's client holds only
 `hands:mac`, its secret is in the Mac's Keychain, and revoking it
