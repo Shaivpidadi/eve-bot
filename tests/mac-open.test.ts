@@ -23,7 +23,8 @@ describe("an open Mac", () => {
     expect(run(["cat", "README.md"])).toBe(1);
     expect(classifyCall(OPEN_LIST, "do", { app: "Terminal", action: "open_folder", path: "/Users/me/Code" }).bucket).toBe(1);
     expect(run(["git", "commit", "-m", "x"])).toBe(2);
-    expect(run(["mkdir", "notes"])).toBe(2);
+    expect(run(["mkdir", "notes"])).toBe(1);
+    expect(run(["command", "-v", "claude"])).toBe(1);
     expect(classifyCall(OPEN_LIST, "write", { path: "/Users/me/a.md", content: "x" }).bucket).toBe(2);
     expect(run(["rm", "a.md"])).toBe(3);
     expect(run(["git", "push", "--force"])).toBe(3);

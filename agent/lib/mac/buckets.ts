@@ -212,7 +212,7 @@ export function classifyCommand(list: Allowlist, argv: readonly string[], probed
   const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : list.open && !known(argv) ? 3 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? "a command eve does not know can do anything" : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? "eve does not know this command" : "a change";
   const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }

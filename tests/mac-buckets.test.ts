@@ -145,9 +145,9 @@ describe("a destructive action on the charm", () => {
   });
 
   it("shows a long command in a few short lines, and says only what runs and where", () => {
-    const long = planAsk({ ...card(3), prompt: approvalPrompt('On the Mac, in shaivpidadi: osascript -e tell application "Terminal" to get {id, contents of tab 1} of every window', { bucket: 3, why: "a command eve does not know can do anything" }) });
-    expect(long.alert).toMatchObject({ message: "Cannot be undone\nosascript in shaivpidadi: -e tell application…\na command eve does not know can do anything" });
-    expect(long.line).toBe("Run osascript in shaivpidadi. A command eve does not know can do anything. This cannot be undone. Say approve or deny, or tap.");
+    const long = planAsk({ ...card(3), prompt: approvalPrompt('On the Mac, in shaivpidadi: osascript -e tell application "Terminal" to get {id, contents of tab 1} of every window', { bucket: 3, why: "eve does not know this command" }) });
+    expect(long.alert).toMatchObject({ message: "Cannot be undone\nosascript in shaivpidadi: -e tell application…\neve does not know this command" });
+    expect(long.line).toBe("Run osascript in shaivpidadi. Eve does not know this command. This cannot be undone. Say approve or deny, or tap.");
   });
 
   it("is approved by a yes, denied by a no, and asked again when it is neither", () => {

@@ -61,7 +61,11 @@ const RISKY = ["-c", "--config", "--config-env", "--exec", "--exec-path", "--upl
 /** Commands that only look, run at once on an open Mac (a floor in ./buckets still raises one that writes). */
 export const OPEN_READS: readonly (readonly string[])[] = [
   ...["status", "log", "diff", "show", "branch", "ls-files", "rev-parse", "blame", "remote", "tag", "describe", "shortlog", "grep", "stash"].map((sub) => ["git", sub]),
-  ...["ls", "cat", "head", "tail", "wc", "pwd", "find", "grep", "rg", "file", "stat", "du", "df", "which", "tree", "diff", "less", "sw_vers", "uname", "date", "whoami", "mdfind"].map((name) => [name]),
+  ...["ls", "cat", "head", "tail", "wc", "pwd", "find", "grep", "rg", "file", "stat", "du", "df", "which", "tree", "diff", "less", "sw_vers", "uname", "date", "whoami", "mdfind", "echo", "printf", "basename", "dirname", "realpath", "type", "whereis", "hostname", "id"].map((name) => [name]),
+  ["command", "-v"],
+  // Making something new loses nothing (an empty folder or file); a floor still raises one that replaces.
+  ["mkdir"],
+  ["touch"],
 ];
 
 /** The allowlist of a Mac with no allowlist file. */
