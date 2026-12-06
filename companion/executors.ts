@@ -85,8 +85,9 @@ export function readOnly(machine: Machine): Inspect {
       only(isReadOnlyGit(args) && isAbsolute(cwd), `git ${args.slice(0, 2).join(" ")}`);
       return machine.exec("git", [...SAFE_GIT, "-C", cwd, ...args], { timeoutMs: 10_000 });
     },
-    kind: (path) => (machine.kind ? machine.kind(path) : machine.realpath(path).then(() => "file" as const, () => "missing" as const)),
-    fingerprint: (path) => (machine.fingerprint ? machine.fingerprint(path) : machine.realpath(path)),
+    // A Mac that cannot look at a path cannot say it is missing: the probe cannot tell, so the stricter bucket.
+    kind: async (path) => (machine.kind ? machine.kind(path) : Promise.reject(new Unclear("this Mac cannot see what is at a path"))),
+    fingerprint: async (path) => (machine.fingerprint ? machine.fingerprint(path) : Promise.reject(new Unclear("this Mac cannot read a file's content"))),
     realpath: (path) => machine.realpath(path).catch(() => null),
     browser: async (args) => (only(args[0] === "get", `agent-browser ${args[0]}`), browser(machine, args)),
     desktop: async (args) => (only(args[0] === "get", `agent-desktop ${args[0]}`), desktop(machine, args)),

@@ -313,12 +313,14 @@ describe("the companion's check of the bucket", () => {
   it("treats replacing a file git cannot restore as destructive, and a new file as confirm", async () => {
     const { machine: m } = machine();
     // The file exists, and git does not hold it.
-    const untracked: Machine = { ...m, exec: async () => ({ code: 1, stdout: "", stderr: "not tracked" }) };
+    const untracked: Machine = { ...m, kind: async () => "file", fingerprint: async () => "f1", exec: async () => ({ code: 1, stdout: "", stderr: "not tracked" }) };
     expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, untracked)).toMatchObject({ bucket: 3, phrase: { text: "overwrite a" } });
-    const fresh: Machine = { ...m, realpath: async (path) => (path.endsWith(".md") ? Promise.reject(new Error("ENOENT")) : path) };
+    const fresh: Machine = { ...m, kind: async () => "missing" };
     expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, fresh)).toMatchObject({ bucket: 2 });
+    // A Mac that cannot see what is at the path cannot say it is new: destructive.
+    expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, m)).toMatchObject({ bucket: 3 });
     // Tracked and unchanged: git can bring it back.
-    const clean: Machine = { ...m, exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
+    const clean: Machine = { ...m, kind: async () => "file", fingerprint: async () => "f1", exec: async () => ({ code: 0, stdout: "", stderr: "" }) };
     expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, clean)).toMatchObject({ bucket: 2 });
   });
 });

@@ -83,6 +83,9 @@ function commandShape(argv: readonly string[]): "push" | "checkout" | "rm" | "mv
     const before = argv.slice(1, end === -1 ? undefined : end);
     const after = end === -1 ? [] : argv.slice(end + 1);
     if (!before.filter((arg) => arg.startsWith("-")).every((arg) => allowedFlags.test(arg))) return null;
+    // macOS stops reading options at the first path: `rm a -rf` also deletes a file named -rf. Options first, or the floor stands.
+    const first = before.findIndex((arg) => !arg.startsWith("-"));
+    if (first !== -1 && before.slice(first).some((arg) => arg.startsWith("-"))) return null;
     return [...before.filter((arg) => !arg.startsWith("-")), ...after];
   };
   if (name === "rm") return (split(/^-[fiRrvdP]+$/)?.length ?? 0) >= 1 ? "rm" : null;
@@ -210,6 +213,8 @@ async function probeFiles(io: Inspect, list: Allowlist, cwd: string, argv: reado
     const dstKind = await io.kind(dst);
     if (dstKind === "link") return { bucket: 3, why: `${baseName(dst)} is a link, and ${verb} would write where it points`, phrase: phraseOf("overwrite", dst), effect: `${verb} link ${dst}` };
     const sources = paths.slice(0, -1);
+    // mv takes its sources away from where they are: they too must be where the Mac allows changes.
+    if (verb === "mv" && !(await Promise.all(sources.map((source) => place(io, list, cwd, source)))).every((at) => at.inside)) return null;
     if (dstKind === "dir") {
       if (sources.some((source) => source.endsWith("/"))) return null;   // cp -R dir/ copies what is inside: the floor stands
       targets = sources.map((source) => posix.join(dst, baseName(source)));
