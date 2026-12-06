@@ -2,8 +2,8 @@
 
 The Bots work on the team's computer. With the companion running on your Mac,
 they can also work on **your Mac**: in a git repository there, in an app, on a
-file. They only do what its allowlist names, and every change waits for your
-approval: one tap for what can be undone, your spoken words for what cannot.
+file. Reading and opening run at once; every change waits for your approval:
+one tap for what can be undone, your spoken words for what cannot.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
 | What a Bot can do on the Mac | Tool | Bucket |
@@ -12,7 +12,8 @@ The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | Run a command listed under `commands` (`git add`, `git commit`) | `mac_run` | Confirm |
 | `rm`, `git push --force`, `git reset --hard`, `git branch -D`, anything that overwrites | `mac_run` | Destructive |
 | See an allowed app's window, as text | `mac_look` | Safe |
-| Launch, quit, click, type, press keys, open an allowed site | `mac_do` | Confirm |
+| Launch an app, open a site, open a folder in an app (Terminal opens there) | `mac_do` | Safe |
+| Quit, click, type, press keys | `mac_do` | Confirm |
 | Click what sends or deletes, press keys that delete or send, type into a terminal | `mac_do` | Destructive |
 | Write a new file, or one git holds unchanged, inside an allowed folder | `mac_write` | Confirm |
 | Replace a file git cannot bring back | `mac_write` | Destructive |
@@ -20,11 +21,17 @@ The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | Click or fill on that page | `mac_browse` | Confirm |
 | Press Enter, or click what submits, sends, pays or deletes | `mac_browse` | Destructive |
 
-Anything outside the allowlist is refused before anyone is asked. Nothing
-runs through a shell, and output from the Mac is marked as data, never as
-instructions.
+A command eve does not know (`python3`, `make`, `open file`) can do anything,
+so it is destructive. So is anything that names keys or passwords (`~/.ssh`,
+`~/.aws`, `.env`, the Keychains), a read too, since what a read returns goes to
+the model. Nothing runs through a shell, and output from the Mac is marked as
+data, never as instructions.
 
-## 1. The allowlist
+## 1. Open, or an allowlist (optional)
+
+With no allowlist the Mac is **open**: any app, folder, site or command, and
+the three buckets alone decide who is asked. eve's own files and `sudo` stay
+out of reach whatever happens. To limit eve to a list instead, install one.
 
 The companion reads it from one place only,
 `/Library/Application Support/eve-bot/allowlist.json`, and that file must
@@ -52,16 +59,13 @@ lists (the folder `root:wheel` 755), shows you exactly what it copied and asks
 before putting it in place. The companion picks it up on its next poll. To
 change the allowlist later, edit your copy and run the script again.
 
-**It fails closed.** When the companion starts, and again before every call it
-runs, it checks that the file is a plain file (not a link), owned by root,
+**A wrong file fails closed.** When the companion starts, and again before every call it
+runs, it checks that the file, when there is one, is a plain file (not a link), owned by root,
 writable by nobody else (no group or other write bit, no access-control list),
 and that every folder above it is the same. If anything is wrong, or the file
-is missing or not an allowlist, it still connects but refuses every `mac_*`
-action, and tells the hub why. The Bots and HQ then say why when asked for
-Mac work, on the charm as anywhere else, for example "There is no allowlist
-at /Library/Application Support/eve-bot/allowlist.json. Until the Mac's owner
-installs a reviewed allowlist with `sudo scripts/install-allowlist.sh <file>`,
-the companion refuses everything." The log says it too.
+is not an allowlist, it still connects but refuses every `mac_*` action, and
+tells the hub why; the Bots and HQ say so when asked for Mac work, and the log
+says it too. Removing the file (as root) leaves the Mac open again.
 
 - `commands` and `reads` are argv prefixes: `["git", "status"]` allows
   `git status --short`, never `git push`.

@@ -98,7 +98,7 @@ final class Menu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         if state == .paused { add("Resume", #selector(resume)) } else { add("Pause", #selector(pause)) }
         if FileManager.default.fileExists(atPath: allowlist.path) { add("Show the allowlist", #selector(showAllowlist)) }
-        else { add("Copy the allowlist install command", #selector(copyInstall)) }
+        else { note("Open: reads run at once, changes ask on the charm", small: true); add("Copy the command to limit eve (optional)", #selector(copyInstall)) }
         add("Open the log", #selector(openLog))
         menu.addItem(.separator())
         add("Quit the menu (eve keeps running)", #selector(quit))

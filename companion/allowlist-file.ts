@@ -2,18 +2,20 @@ import { execFileSync } from "node:child_process";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { posix } from "node:path";
 
-import { parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
+import { OPEN_LIST, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
 
 /**
- * The companion's allowlist file (docs/mac.md): one place only, owned by root,
- * so neither the account the companion runs as nor a Bot acting through it can
- * widen it. There is no fallback: anything wrong with the file, or with a
- * folder above it, and the companion refuses everything and says why. It is
- * checked when the companion starts and again before every call it runs.
+ * The companion's allowlist file (docs/mac.md), optional: one place only, owned
+ * by root, so neither the account the companion runs as nor a Bot acting
+ * through it can widen it. With no file the Mac is open (OPEN_LIST) and the
+ * buckets alone decide who is asked. A file that is there but wrong (not
+ * root's, a link, not an allowlist), or a folder above it that is, and the
+ * companion refuses everything and says why. It is checked when the companion
+ * starts and again before every call it runs.
  */
 export const ALLOWLIST_PATH = "/Library/Application Support/eve-bot/allowlist.json";
 
-const INSTALL = "Until the Mac's owner installs a reviewed allowlist with `sudo scripts/install-allowlist.sh <file>` (docs/mac.md), the companion refuses everything.";
+const INSTALL = "Until the Mac's owner fixes it (`sudo scripts/install-allowlist.sh <file>`, or removes it as root to leave the Mac open; docs/mac.md), the companion refuses everything.";
 
 export interface Owner {
   readonly uid: number;
@@ -64,7 +66,8 @@ export const realProbe: FileProbe = {
 };
 
 export type AllowlistState =
-  | { readonly ok: true; readonly path: string; readonly list: Allowlist }
+  /** `open`: there is no file, so the Mac is open. */
+  | { readonly ok: true; readonly path: string; readonly list: Allowlist; readonly open?: boolean }
   | { readonly ok: false; readonly path: string; readonly reason: string };
 
 /** Root owns it, and nobody else may write it: not its group, not others, not through an ACL. */
@@ -86,6 +89,7 @@ function unsafe(path: string, owner: Owner, want: "file" | "directory", probe: F
 /** The allowlist, or why the companion refuses everything. Never throws. */
 export function loadAllowlist(probe: FileProbe = realProbe, path: string = ALLOWLIST_PATH): AllowlistState {
   const refuse = (reason: string): AllowlistState => ({ ok: false, path, reason: `${reason} ${INSTALL}` });
+  const open: AllowlistState = { ok: true, path, list: OPEN_LIST, open: true };
   try {
     if (!posix.isAbsolute(path) || posix.normalize(path) !== path) return refuse(`${path} is not a plain absolute path.`);
     // Every folder above it too: whoever can write a folder can swap the file inside it.
@@ -96,12 +100,13 @@ export function loadAllowlist(probe: FileProbe = realProbe, path: string = ALLOW
     }
     for (const dir of folders) {
       const owner = probe.lstat(dir);
-      if (owner === null) return refuse(`There is no allowlist: ${dir} does not exist.`);
+      // No folder, so no file: open. Only root can make it, under folders root owns (checked above it).
+      if (owner === null) return open;
       const why = unsafe(dir, owner, "directory", probe);
       if (why !== null) return refuse(why);
     }
     const before = probe.lstat(path);
-    if (before === null) return refuse(`There is no allowlist at ${path}.`);
+    if (before === null) return open;
     if (before.kind === "link") return refuse(`${path} is a link, which could point anywhere.`);
     const { owner, text } = probe.read(path);
     const why = unsafe(path, owner, "file", probe);

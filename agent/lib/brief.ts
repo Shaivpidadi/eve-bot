@@ -9,6 +9,9 @@ import type { Bot, Job } from "./types";
 export function describeMac(mac: MacComputer): string {
   const list = (items: readonly (readonly string[])[]) => items.map((argv) => argv.join(" ")).join("; ") || "none";
   if (mac.blocked) return `mac: "${mac.name}", the owner's own Mac, is online but its companion refuses every Mac action: ${mac.blocked} If the job needs the Mac, tell the owner exactly that instead of trying.`;
+  if (mac.allowlist.open) {
+    return `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Any app, folder, site or command. Reading and opening (an app, a page, a folder: mac_do open_folder opens Terminal there) run at once; a change that can be undone waits for one tap; what cannot be undone, a command eve does not know, typing into a terminal, or anything near keys and passwords waits for the owner's spoken yes on the charm.`;
+  }
   const folders = [...mac.allowlist.writeFolders, ...(mac.allowlist.readFolders ?? [])];
   return [
     `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Only what its allowlist names; a change waits for a person's approval.`,

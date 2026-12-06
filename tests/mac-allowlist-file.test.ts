@@ -37,9 +37,13 @@ describe("the allowlist file's ownership check", () => {
     expect(loadAllowlist(probe())).toMatchObject({ ok: true, path: ALLOWLIST_PATH, list: { apps: ["Notes", "Finder"] } });
   });
 
-  it("fails closed, saying why and how to fix it, when the file is missing", () => {
-    const state = loadAllowlist(probe({ nodes: { [ALLOWLIST_PATH]: null } }));
-    expect(state).toMatchObject({ ok: false, reason: expect.stringContaining("There is no allowlist") });
+  it("leaves the Mac open when there is no file, or no folder for one", () => {
+    expect(loadAllowlist(probe({ nodes: { [ALLOWLIST_PATH]: null } }))).toMatchObject({ ok: true, open: true, list: { open: true } });
+    expect(loadAllowlist(probe({ nodes: { "/Library/Application Support/eve-bot": null } }))).toMatchObject({ ok: true, open: true });
+  });
+
+  it("fails closed, saying how to fix it, when a file is there but not root's", () => {
+    const state = loadAllowlist(probe({ nodes: { [ALLOWLIST_PATH]: file({ uid: 501 }) } }));
     expect(state.ok ? "" : state.reason).toContain("sudo scripts/install-allowlist.sh");
   });
 
