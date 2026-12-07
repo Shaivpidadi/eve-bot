@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { engineLabel, followReply, HAND_OFF_LINE } from "../agent/lib/charm/reply";
+import { engineLabel, firstBreath, followReply, HAND_OFF_LINE } from "../agent/lib/charm/reply";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** Following a turn and saying it (plan C1.4, C3.2). */
@@ -91,5 +91,13 @@ describe("engineLabel", () => {
     expect(engineLabel("openai/gpt-4o-mini")).toBe("GPT");
     expect(engineLabel("Claude")).toBe("Claude");
     expect(engineLabel("4o")).toBe("4o");
+  });
+});
+
+describe("firstBreath", () => {
+  it("says a long first sentence in two at its first comma, and leaves short ones whole", () => {
+    expect(firstBreath("Lake Tahoe looks cold and dry this weekend, with highs in the upper thirties.")).toEqual(["Lake Tahoe looks cold and dry this weekend,", "with highs in the upper thirties."]);
+    expect(firstBreath("Yes, done.")).toEqual(["Yes, done."]);
+    expect(firstBreath("Your packing list is written in your Notes folder on your Mac, done.")).toEqual(["Your packing list is written in your Notes folder on your Mac, done."]);
   });
 });

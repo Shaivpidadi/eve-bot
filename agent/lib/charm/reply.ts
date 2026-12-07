@@ -21,6 +21,17 @@ export function engineLabel(name: string): string {
 }
 
 /**
+ * A long first sentence as two, at its first comma, when both halves are a fair length:
+ * a voice made on this machine takes about a second plus a little per letter, so the
+ * shorter first half starts playing sooner, and the rest is made while it plays.
+ */
+export function firstBreath(sentence: string): string[] {
+  if (sentence.length < 60) return [sentence];
+  const comma = sentence.indexOf(", ", 20);
+  return comma < 0 || sentence.length - comma < 20 ? [sentence] : [sentence.slice(0, comma + 1), sentence.slice(comma + 2)];
+}
+
+/**
  * Follows one turn and says it a sentence at a time as it streams (plan C1.4,
  * C3.2). The first subtitle names the engine. Following stops at the
  * hand-off even while the hub is silent (a long tool run); eve finishes the
@@ -43,9 +54,12 @@ export async function followReply(input: {
   const handOff = input.timers.setTimeout(stopFollowing, LIMITS.handOffMs);
   const sayAll = async (sentences: string[]) => {
     for (const sentence of sentences) {
-      if (follow.signal.aborted) return;
-      await input.say(sentence, first && engine !== null ? `${engine} · ${sentence}` : sentence);
-      first = false;
+      // The reply's first sentence is said in two at its first comma: its voice is ready sooner.
+      for (const part of first ? firstBreath(sentence) : [sentence]) {
+        if (follow.signal.aborted) return;
+        await input.say(part, first && engine !== null ? `${engine} · ${part}` : part);
+        first = false;
+      }
     }
   };
   try {

@@ -224,6 +224,8 @@ export class CharmSession {
         });
       }
     } finally {
+      // The last sentence plays out before the turn ends (a cut turn has already stopped it).
+      if (this.turn === turn && !this.again && !turn.signal.aborted) await this.speaker.finish();
       this.timed(marks, tap !== undefined ? "a tap" : `${packets.length} packets`);
       if (this.turn === turn && this.again) {
         this.again = false;
