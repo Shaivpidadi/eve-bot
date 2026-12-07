@@ -79,9 +79,9 @@ const noMac = "No Mac is paired and online. Tell the person to start eve's compa
 export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion on "${mac.name}" is refusing every Mac action: ${mac.blocked} Tell the owner this, word for word; do not retry.` : null);
 
 /**
- * eve's approval policy for a mac_* tool: refused outside the allowlist; then by bucket. Safe runs at
- * once; confirm and destructive make a card a tap or a yes answers, a destructive one marked as
- * such, so what cannot be undone is always asked.
+ * eve's approval policy for a mac_* tool: refused outside the allowlist; then by bucket. Safe and
+ * confirm (a change that can be undone) run at once; destructive makes a card a tap or a yes
+ * answers, marked as such, so what cannot be undone is always asked and nothing else is.
  */
 export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan, label: (input: I) => string) {
   return {
@@ -105,7 +105,9 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       const classified = await classifyPlan(mac.workspaceId, mac, step);
       // Kept even when no one is asked: a no-op carries what was found, and the Mac checks it is still nothing.
       await noteCard(session.id, callId ?? "", classified);
-      if (classified.bucket === 1) return "not-applicable";
+      // Only what cannot be undone asks the owner; a read or a change that can be undone just runs (the Mac still
+      // checks it, and the ledger records it). An owner who wants one asked raises it with a `buckets` rule.
+      if (classified.bucket <= 2) return "not-applicable";
       return "user-approval";
     },
     // Who approved is remembered, for the ledger. What cannot be undone was always asked; a tap or a yes approves it.

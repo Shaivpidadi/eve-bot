@@ -2,8 +2,8 @@
 
 The Bots work on the team's computer. With the companion running on your Mac,
 they can also work on **your Mac**: in a git repository there, in an app, on a
-file. Reading and opening run at once; every change waits for your approval:
-a tap or a yes, and what cannot be undone is always asked and says so.
+file. Reading, opening and changes that can be undone run at once; only what
+cannot be undone waits for you (a tap or a yes), and the card says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
 | What a Bot can do on the Mac | Tool | Bucket |
@@ -116,8 +116,10 @@ is made and again by the companion before it runs
 ([agent/lib/mac/buckets.ts](../agent/lib/mac/buckets.ts)):
 
 1. **Safe** (reads only): runs at once, no one is asked.
-2. **Confirm** (a change that can be undone): one tap on Approve, or a yes.
-   The card says "Reversible".
+2. **Confirm** (a change that can be undone): runs at once, no one is asked;
+   the companion still probes it right before it runs, and refuses it if it
+   finds it would now be destructive. To be asked for one, place it in
+   `destructive` with a `buckets` rule.
 3. **Destructive** (cannot be undone): always asked, and the card says so:
    `Destructive, cannot be undone: rm todo.md (it deletes todo.md). Approve?`
 

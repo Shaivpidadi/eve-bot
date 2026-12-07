@@ -22,7 +22,7 @@ const label = ({ action, url, text }: Input) => `On the Mac's browser: ${action}
 
 export default defineTool({
   description:
-    "Use a browser on the owner's Mac (its own Chrome profile there, where sign-ins stay): open a page (any site on an open Mac, else one its allowlist names), look at it (elements with refs like @e5) or read its text, at once; click, fill or press keys there after a person's one-tap approval. Clicking something that submits, sends, pays or deletes, or pressing Enter, cannot be undone: it is always asked, the card saying it cannot be undone. A page on a site the Mac does not allow is never returned.",
+    "Use a browser on the owner's Mac (its own Chrome profile there, where sign-ins stay): open a page (any site on an open Mac, else one its allowlist names), look at it (elements with refs like @e5) or read its text, at once; click, fill or press keys there at once. Clicking something that submits, sends, pays or deletes, or pressing Enter, cannot be undone: it is always asked, the card saying it cannot be undone. A page on a site the Mac does not allow is never returned.",
   inputSchema,
   approval: macApproval(plan, label),
   label: { start: label },

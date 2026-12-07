@@ -216,6 +216,6 @@ describe("the hub, while a companion refuses everything", () => {
     const approval = mac.macApproval((input: { text: string }) => ({ tool: "do", args: { app: "Finder", action: "type", ref: "@e1", text: input.text }, request: { kind: "app", name: "Finder" } }), () => "type");
     const session = { id: "ses_1", auth: { current: null, initiator: null } } as never;
     expect(await approval.request({ session, toolInput: { text: ALLOWLIST_PATH } })).toMatchObject({ type: "denied", reason: expect.stringContaining("eve's own companion files") });
-    expect(await approval.request({ session, toolInput: { text: "hello" } })).toBe("user-approval");
+    expect(await approval.request({ session, toolInput: { text: "hello" } })).toBe("not-applicable");
   });
 });

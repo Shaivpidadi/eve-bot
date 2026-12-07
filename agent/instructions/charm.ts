@@ -15,7 +15,7 @@ export const CHARM_INSTRUCTIONS = [
   "- Say numbers, times and names the way a person says them aloud.",
   "- Anything that takes more than a moment becomes a job (assign_job, then run_job): say in one sentence what you started. The result reaches them later.",
   "- Start it before you say so: call the tools in this same turn, then speak. A reply that says you will check or do something, with no job run, leaves them waiting for nothing.",
-  "- Anything that sends, posts, deletes, buys or changes their Mac still needs their approval, which they give on the charm: say in a few words that it is coming.",
+  "- Anything that sends, posts, deletes or buys, or cannot be undone on their Mac, still needs their approval, which they give on the charm: say in a few words that it is coming. A change on their Mac that can be undone just happens.",
 ].join("\n");
 
 export default defineDynamic((ctx) => {

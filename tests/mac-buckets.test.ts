@@ -258,10 +258,11 @@ describe("the hub's approval, by bucket", () => {
     return { approval, respond, cards };
   }
 
-  it("runs safe at once, and asks for confirm and destructive with the bucket on the card", async () => {
+  it("runs safe and confirm at once, and asks only for destructive, with the bucket on the card", async () => {
     const { approval } = await rigHub();
     expect(await approval.request({ session, toolInput: { argv: ["git", "status"] }, callId: "c0" })).toBe("not-applicable");
-    expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("user-approval");
+    // A change that can be undone is not asked: the owner is not interrupted for what they can take back.
+    expect(await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" })).toBe("not-applicable");
     expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x (a change)?");
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
     expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe("Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Approve?");
@@ -322,9 +323,9 @@ describe("the hub's card, from what the Mac found it would do", () => {
     fingerprint: async () => "f1",
   });
 
-  it("puts a delete of what is not there in confirm, with why on the card, and a tap approves it", async () => {
+  it("puts a delete of what is not there in confirm, with why on the card, and runs it unasked", async () => {
     const { approval, respond } = await hub(mac({}));
-    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "d1" })).toBe("user-approval");
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "d1" })).toBe("not-applicable");
     expect(approval.prompt({ callId: "d1", input: { argv: ["rm", "gone.md"] } })).toBe("Reversible. Approve rm gone.md (gone.md does not exist, so nothing is deleted)?");
     expect(await respond("d1", "i1")).toEqual({ status: "allowed" });
   });
@@ -364,15 +365,14 @@ describe("the hub's card, from what the Mac found it would do", () => {
     expect(calls).toEqual([]);
   });
 
-  it("refuses at run time what got worse after the tap, so the person is asked again", async () => {
+  it("refuses at run time what got worse after it was found reversible, so the person is asked", async () => {
     vi.doMock("../agent/lib/run-guard", () => ({ guardSideEffect: async () => ({ ok: true, job: { lease: { token: "t" }, requestedBy: null } }) }));
     const kinds: Record<string, "file" | "missing"> = {};
     const ran: string[] = [];
     const machine: Machine = { ...mac(kinds), kind: async (path) => kinds[path.split("/").pop()!] ?? "missing", exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) };
     const { approval, respond, mac: tools } = await hub(machine);
-    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "w1" })).toBe("user-approval");
-    expect(await respond("w1", "i9")).toEqual({ status: "allowed" });
-    kinds["gone.md"] = "file";   // it appeared between the tap and the run
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "gone.md"] }, callId: "w1" })).toBe("not-applicable");
+    kinds["gone.md"] = "file";   // it appeared between the check and the run
     const ctx = { session: { id: "ses_2", auth: { current: null, initiator: null } }, callId: "w1", abortSignal: new AbortController().signal } as never;
     const plan = (input: { argv: string[] }) => ({ tool: "run", args: { argv: input.argv, cwd: "/Users/me/Code" }, request: { kind: "command" as const, argv: input.argv, cwd: "/Users/me/Code" } });
     const answer = await tools.onMac(ctx, "job_1", { argv: ["rm", "gone.md"] }, plan);

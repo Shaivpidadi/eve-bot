@@ -41,7 +41,7 @@ const label = (given: Input) => {
 
 export default defineTool({
   description:
-    "Run a command on the owner's own Mac, which is not the team's computer: any command when the Mac is open, or only what its allowlist names when it has one. Commands that only look (like git status) run at once; a change that can be undone (git add, git commit) waits for a person's one-tap approval; one that cannot (rm, git push --force, git reset --hard, deleting a branch) is always asked, the card saying it cannot be undone; so is a command eve does not know. sudo never runs. When the Mac refuses something: say so, do not look for a way around it.",
+    "Run a command on the owner's own Mac, which is not the team's computer: any command when the Mac is open, or only what its allowlist names when it has one. Commands that only look (like git status) run at once; a change that can be undone (git add, git commit) runs at once too; one that cannot (rm, git push --force, git reset --hard, deleting a branch) is always asked, the card saying it cannot be undone; so is a command eve does not know. sudo never runs. When the Mac refuses something: say so, do not look for a way around it.",
   inputSchema,
   approval: macApproval(plan, label),
   label: { start: label },

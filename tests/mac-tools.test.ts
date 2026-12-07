@@ -23,11 +23,11 @@ describe("the mac tools' approval", () => {
     expect(await ask(["git", "status"])).toMatchObject({ type: "denied", reason: expect.stringContaining("No Mac is paired") });
   });
 
-  it("runs a read at once, asks a person for a change, and refuses the unlisted without a card", async () => {
+  it("runs a read and a change that can be undone at once, and refuses the unlisted without a card", async () => {
     const { hello, ask } = await tools();
     await hello("default", "default.cli_a", { name: "Studio", allowlist });
     expect(await ask(["git", "status", "--short"])).toBe("not-applicable");
-    expect(await ask(["git", "commit", "-m", "Fix"])).toBe("user-approval");
+    expect(await ask(["git", "commit", "-m", "Fix"])).toBe("not-applicable");
     expect(await ask(["git", "push"])).toMatchObject({ type: "denied", reason: expect.stringContaining("not on this Mac's allowlist") });
     expect(await ask(["git", "commit", "-m", "x"], "/Users/me/.ssh")).toMatchObject({ type: "denied" });
   });
