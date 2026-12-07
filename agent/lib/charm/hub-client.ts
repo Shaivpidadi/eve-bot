@@ -116,6 +116,19 @@ export function httpHub(options: HubClientOptions): CharmHub {
     }
     if (!signal.aborted) throw new Error(mine ? "The hub's stream ended before the reply did." : "The hub's stream never showed this turn.");
   }
+  /** What still waits on a person in the room, as the hub records it. */
+  async function waiting(signal: AbortSignal): Promise<CharmAsk[]> {
+    const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown; options?: unknown }[] };
+    // A question's own choices when the hub kept them (a job's sign-off: Approve, Send back); an approval's are Approve and Deny.
+    const choices = (p: { kind?: unknown; options?: unknown }) => {
+      const kept = Array.isArray(p.options) ? p.options.filter((o): o is { id: string; label: string } => typeof o?.id === "string" && typeof o?.label === "string") : [];
+      return kept.length > 0 ? kept : p.kind === "approval" ? [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] : [];
+    };
+    return (body.pending ?? []).flatMap((p) =>
+      typeof p.requestId === "string" && typeof p.prompt === "string" ? [{ requestId: p.requestId, type: String(p.kind ?? "question"), prompt: p.prompt, options: choices(p) }] : [],
+    );
+  }
+
   return {
     async *turn(words, signal): AsyncGenerator<HubEvent> {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };
@@ -160,20 +173,18 @@ export function httpHub(options: HubClientOptions): CharmHub {
       if (!judged.ok || ((await judged.json()) as { promised?: unknown }).promised !== true) return;
       await call("/messages", { method: "POST", body: JSON.stringify({ message: followThroughMessage(reply) }) });
     },
-    async waiting(signal) {
-      const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown; options?: unknown }[] };
-      // A question's own choices when the hub kept them (a job's sign-off: Approve, Send back); an approval's are Approve and Deny.
-      const choices = (p: { kind?: unknown; options?: unknown }) => {
-        const kept = Array.isArray(p.options) ? p.options.filter((o): o is { id: string; label: string } => typeof o?.id === "string" && typeof o?.label === "string") : [];
-        return kept.length > 0 ? kept : p.kind === "approval" ? [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] : [];
-      };
-      return (body.pending ?? []).flatMap((p) =>
-        typeof p.requestId === "string" && typeof p.prompt === "string" ? [{ requestId: p.requestId, type: String(p.kind ?? "question"), prompt: p.prompt, options: choices(p) }] : [],
-      );
-    },
+    waiting,
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
       const from = cursor;
       await call("/respond", { method: "POST", body: JSON.stringify({ responses: [{ requestId, ...response }] }), signal });
+      // Approvals asked together settle together: while another still waits, this one does not settle,
+      // and following it would hang. The next one is asked instead; the last answer follows the turn.
+      const next = (await waiting(signal).catch(() => [] as CharmAsk[])).find((ask) => ask.requestId !== requestId);
+      if (next !== undefined) {
+        yield { kind: "ask", ask: next };
+        yield { kind: "done" };
+        return;
+      }
       // The turn carries on once eve has the answer.
       yield* follow(from, (event) => event.type === "interaction.settled" && event.data?.interactionId === requestId, signal);
     },

@@ -147,7 +147,27 @@ describe("httpHub", () => {
       { kind: "done" },
     ]);
     expect(await collect(client.answer("ask-1", { optionId: "w" }, new AbortController().signal))).toEqual([{ kind: "text", delta: "Work it is." }, { kind: "done" }]);
-    expect(calls.slice(-2)).toEqual(['POST /respond {"responses":[{"requestId":"ask-1","optionId":"w"}]}', "GET /stream?startIndex=11"]);
+    // Nothing else waits (the hub's list is empty), so it follows the turn on.
+    expect(calls.slice(-3)).toEqual(['POST /respond {"responses":[{"requestId":"ask-1","optionId":"w"}]}', "GET /length", "GET /stream?startIndex=11"]);
+  });
+
+  it("asks the next approval when several were asked together, instead of waiting on one that settles only with the rest", async () => {
+    const pending = [
+      { requestId: "a1", kind: "approval", prompt: "Not known to eve: pmset -g. Approve?" },
+      { requestId: "a2", kind: "approval", prompt: "Not known to eve: pmset -g custom. Approve?" },
+    ];
+    const calls: string[] = [];
+    const fetcher = (async (url: string, init: RequestInit = {}) => {
+      const path = url.replace("http://hub/bot/v1/rooms/charm", "");
+      calls.push(`${init.method ?? "GET"} ${path}`);
+      if (path === "/respond") pending.splice(pending.findIndex((p) => init.body && String(init.body).includes(p.requestId)), 1);
+      if (path === "/length") return Response.json({ length: 8, pending });
+      return Response.json({});
+    }) as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    const events = await collect(client.answer("a1", { optionId: "approve" }, new AbortController().signal));
+    expect(events).toEqual([{ kind: "ask", ask: { requestId: "a2", type: "approval", prompt: "Not known to eve: pmset -g custom. Approve?", options: [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] } }, { kind: "done" }]);
+    expect(calls.some((call) => call.startsWith("GET /stream"))).toBe(false);
   });
 
   it("names engines as people say them", () => {
