@@ -37,8 +37,9 @@ itself. whisper.cpp's server can hear for the charm if started **with
 charm's socket server on :4275; the charm needs to reach both.
 
 - On the same Wi-Fi, use the Mac's address, for example `192.168.1.20`.
-- Away from home, use Tailscale and the Mac's Tailscale name. Never forward
-  ports to the internet.
+- Away from home, the charm needs an address it can reach from any network,
+  and Tailscale is not one: the board cannot join a tailnet. Use the Vercel
+  deployment for that. Never forward ports to the internet.
 - macOS may ask whether Node can accept connections; say yes.
 - With `npm run dev` instead, also run `npm run charm -- --hub http://127.0.0.1:3000`.
 
@@ -54,7 +55,11 @@ on its next press.
    Building it yourself: ESP-IDF 6, board folder
    `main/boards/waveshare/esp32-s3-touch-amoled-1.8`.
 2. On first start it opens a Wi-Fi network named `Xiaozhi-XXXX`. Join it
-   from your phone; the setup page opens at `http://192.168.4.1`.
+   from your phone; the setup page opens at `http://192.168.4.1`. (The build
+   in [firmware/charm](../firmware/charm/README.md) shows a QR code for it:
+   scan it with the phone's camera and the page opens by itself. To add a
+   network later, such as your phone's hotspot, open Apps → Wi-Fi → Join a
+   network; the charm keeps several and joins whichever is in range.)
 3. Choose your Wi-Fi. Under the advanced **OTA** settings, set **Custom OTA
    URL** to:
    - Mac: `http://<your Mac's address>:3000/bot/v1/charm/ota`
