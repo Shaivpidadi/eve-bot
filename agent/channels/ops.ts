@@ -557,6 +557,13 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
      * for every 30 seconds by this project's own Vercel Daemon, or by the server.
      */
+    /** Whether any charm is paired, for `npm start`, which starts the charm's socket server only then. Internal only. */
+    POST("/bot/v1/internal/charm", async (request) => {
+      if (!(await isInternal(request))) return json({ error: "not found" }, 404);
+      const { anyCharmPaired } = await import("../lib/charm/devices");
+      return json({ paired: await anyCharmPaired().catch(() => false) });
+    }),
+
     POST("/bot/v1/internal/tick", async (request, { attachSession, from, to }) => {
       if (!(await isProjectWorker(request)) && !(await isInternal(request))) return json({ error: "not found" }, 404);
       // The daemon takes its pace from the answer, so Settings change it without a redeploy.

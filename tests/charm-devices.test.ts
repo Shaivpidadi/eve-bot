@@ -17,6 +17,16 @@ async function paired() {
 }
 
 describe("charm devices", () => {
+  it("say whether any charm is paired, so npm start opens the charm's port only then", async () => {
+    const before = await import("../agent/lib/charm/devices");
+    expect(await before.anyCharmPaired()).toBe(false);
+    const { devices, added } = await paired();
+    expect(await devices.anyCharmPaired()).toBe(true);
+    await devices.revokeDevice("acme", added.id);
+    expect(await devices.anyCharmPaired()).toBe(false);
+  });
+
+
   it("hand the token back to the same board on every check, never to another Client-Id", async () => {
     const { devices, added } = await paired();
     const first = await devices.deviceForBoard(MAC, CLIENT);

@@ -107,6 +107,15 @@ export async function noteHeard(workspaceId: string, id: string, cursor: number)
   return next?.heard ?? null;
 }
 
+/** Whether any workspace has a charm paired and not revoked: `npm start` runs the charm's socket server only then. */
+export async function anyCharmPaired(): Promise<boolean> {
+  for (const index of await listDocs<{ workspaceId: string; id: string }>("charm/boards/")) {
+    const record = (await readDoc<DeviceRecord>(recordKey(index.workspaceId, index.id)))?.value;
+    if (record !== undefined && record !== null && !record.revoked) return true;
+  }
+  return false;
+}
+
 /** The board's language, as its boot check reports it ("en-US"): its primary part, or nothing when it is not one. */
 export function languageOf(code: unknown): string | null {
   const match = typeof code === "string" ? /^([a-z]{2,3})(?:[-_][A-Za-z0-9]{2,8})*$/.exec(code.trim()) : null;

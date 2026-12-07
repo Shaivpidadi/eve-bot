@@ -22,6 +22,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/internal/flush": "public",
   "POST /bot/v1/engine/mcp": "public",
   "POST /bot/v1/internal/tick": "public",
+  "POST /bot/v1/internal/charm": "public",
   "POST /bot/v1/hooks/connect": "public",
   "GET /bot/v1/oauth/callback": "public",
   "POST /bot/v1/auth/token": "public",
