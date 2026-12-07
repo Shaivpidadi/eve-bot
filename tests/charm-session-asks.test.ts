@@ -53,6 +53,18 @@ function rig(ask: CharmAsk, heard: string[], open: CharmAsk[] = []) {
 }
 
 describe("asks in a charm session", () => {
+  it("says Okay when an answered sign-off brings back nothing to say, so the board leaves its turn", async () => {
+    const signOff: CharmAsk = { requestId: "s1", type: "question", prompt: "HQ finished it but needs you.", options: [{ id: "approve", label: "Approve" }, { id: "revise", label: "Send back" }] };
+    const r = rig(QUESTION, ["Approve."], [signOff]);
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.answer = async function* () {
+      yield { kind: "done" } as HubEvent;
+    };
+    await r.press();
+    expect(r.spoken).toEqual(["Okay."]);
+    expect(r.texts.filter((t) => t.type === "tts").map((t) => t.state)).toEqual(["start", "sentence_start", "stop"]);
+  });
+
+
   it("never takes the wake word alone as the answer: a pause after it, then the yes, approves", async () => {
     const r = rig(QUESTION, ["Hi, E.S.P.", "Hi ESP, approve."], [MAC]);
     r.session.onText('{"type":"listen","state":"detect","text":"Hi,ESP"}');

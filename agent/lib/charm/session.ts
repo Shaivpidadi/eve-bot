@@ -9,6 +9,8 @@ import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimer
 export const APOLOGY = "Sorry, something went wrong. Try again?";
 /** Said when Approve or Deny is tapped and nothing waits any more. */
 export const NOTHING_WAITING = "Nothing is waiting for your OK now.";
+/** Said when a turn heard words and ended with nothing to say (an answered sign-off): the board leaves its turn only when speech stops. */
+export const OKAY = "Okay.";
 
 /**
  * What was heard, without the wake word the board says it woke on ("Hi, ESP. Approve." is "Approve.").
@@ -236,6 +238,8 @@ export class CharmSession {
         this.pending = plan.byVoice ? reply.ask : null;
         await say(plan.line, plan.line);
       }
+      // Nothing was said: without speech that starts and stops, the board stays in its turn, deaf to its wake word.
+      if (marks.sentence === undefined && !turn.signal.aborted && reply.end === "done") await say(OKAY, OKAY);
     } catch (error) {
       this.report(error);
       if (!turn.signal.aborted) {
