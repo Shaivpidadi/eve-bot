@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..865f221 100644
+index 88b2d83..8f173c8 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -223,7 +223,7 @@ index 88b2d83..865f221 100644
      }
  };
  
-@@ -125,6 +170,901 @@ public:
+@@ -125,6 +170,930 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -251,7 +251,7 @@ index 88b2d83..865f221 100644
 +        SpiLcdDisplay::SetStatus(idle ? "Ready" : (listening || speaking) ? "" : status);
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
-+        if (!idle) panels_.Close();
++        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
 +        // An approval waits: Approve and Deny stay up through what is said, until a tap, an answer, or another alert.
 +        bool approve = strcmp(status, "Approve?") == 0;
 +        ShowWifiQr(strcmp(status, Lang::Strings::WIFI_CONFIG_MODE) == 0);
@@ -360,6 +360,31 @@ index 88b2d83..865f221 100644
 +        }
 +    }
 +
++    // A finger for the QA console: pressed a little before the middle, it moves 180 px in 9 reads, then lifts.
++    struct Swipe { lv_indev_t* indev = nullptr; int step = -1, dx = 0, dy = 0; lv_point_t at = {0, 0}; };
++    Swipe swipe_;
++    void Finger(int dx, int dy) {
++        if (swipe_.indev == nullptr) {
++            swipe_.indev = lv_indev_create();
++            lv_indev_set_type(swipe_.indev, LV_INDEV_TYPE_POINTER);
++            lv_indev_set_display(swipe_.indev, lv_display_get_default());
++            lv_indev_set_user_data(swipe_.indev, &swipe_);
++            lv_indev_set_read_cb(swipe_.indev, [](lv_indev_t* indev, lv_indev_data_t* data) {
++                auto* f = static_cast<Swipe*>(lv_indev_get_user_data(indev));
++                if (f->step >= 0 && f->step <= 9) {
++                    f->at.x = LV_HOR_RES / 2 + f->dx * (f->step * 20 - 90);
++                    f->at.y = LV_VER_RES / 2 + f->dy * (f->step * 20 - 90);
++                }
++                data->point = f->at;
++                data->state = f->step >= 0 && f->step <= 9 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
++                if (f->step >= 0) f->step = f->step < 10 ? f->step + 1 : -1;
++            });
++        }
++        swipe_.dx = dx;
++        swipe_.dy = dy;
++        swipe_.step = 0;
++    }
++
 +    std::string Qa(const std::string& line) {
 +        auto space = line.find(' ');
 +        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
@@ -413,6 +438,10 @@ index 88b2d83..865f221 100644
 +            return "ok";
 +        }
 +        if (verb == "show" && panels_.Qa(rest)) return "ok";
++        if (verb == "swipe" && (rest == "up" || rest == "down" || rest == "left" || rest == "right")) {   // as a finger would, through LVGL's own gestures
++            Finger(rest == "right" ? 1 : rest == "left" ? -1 : 0, rest == "down" ? 1 : rest == "up" ? -1 : 0);
++            return "ok";
++        }
 +        if (verb == "tap" && (rest == "approve" || rest == "deny")) {   // as a finger on the button would
 +            ShowApprove(false);
 +            Application::GetInstance().SendTappedWord(rest);
@@ -422,8 +451,8 @@ index 88b2d83..865f221 100644
 +    }
 +
 +    virtual void SetChatMessage(const char* role, const char* content) override {
++        DisplayLockGuard lock(this);   // held across the base's (it is recursive): no frame shows the words it shows and this hides
 +        SpiLcdDisplay::SetChatMessage(role, content);
-+        DisplayLockGuard lock(this);
 +        bool user = strcmp(role, "user") == 0;
 +        // A conversation is not written on the face (swipe down for the chat); the charm's own notes are.
 +        said_ = strcmp(role, "system") == 0 && content != nullptr && content[0] != '\0';
@@ -1125,7 +1154,7 @@ index 88b2d83..865f221 100644
      }
  };
  
-@@ -157,52 +1097,29 @@ private:
+@@ -157,52 +1126,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1190,7 +1219,7 @@ index 88b2d83..865f221 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1275,12 @@ private:
+@@ -358,7 +1304,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1204,7 +1233,7 @@ index 88b2d83..865f221 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1308,11 @@ public:
+@@ -386,6 +1337,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1216,7 +1245,7 @@ index 88b2d83..865f221 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1340,7 @@ public:
+@@ -413,7 +1369,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1382,10 +1411,10 @@ index 0000000..c3f2757
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
 new file mode 100644
-index 0000000..0c140a6
+index 0000000..7d5a37b
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,87 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -1405,14 +1434,22 @@ index 0000000..0c140a6
 +        if (content == nullptr || content[0] == '\0') return;
 +        bool user = strcmp(role, "user") == 0;
 +        if (!user && strcmp(role, "assistant") != 0) return;
++        if (list_ != nullptr && history_.empty()) lv_obj_clean(list_);   // "Nothing said yet."
 +        if (!user && !turn_ && !history_.empty() && !history_.back().user) {
 +            history_.back().text += " ";
 +            history_.back().text += content;
++            uint32_t n = list_ != nullptr ? lv_obj_get_child_count(list_) : 0;
++            if (n > 0) lv_label_set_text(lv_obj_get_child(list_, n - 1), history_.back().text.c_str());
 +        } else if (history_.empty() || history_.back().user != user || history_.back().text != content) {
 +            history_.push_back({user, content});
 +            while (history_.size() > 20) history_.pop_front();
++            if (list_ != nullptr) Line(list_, content, user ? kDim : kReply, user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
 +        }
 +        turn_ = false;
++        if (list_ != nullptr) {   // open while it talks: the newest stays in view
++            lv_obj_update_layout(list_);
++            lv_obj_scroll_to_y(list_, LV_COORD_MAX, LV_ANIM_OFF);
++        }
 +    }
 +
 +    // A new turn: the next reply gets its own line.
@@ -1435,6 +1472,8 @@ index 0000000..0c140a6
 +        for (auto& m : history_) Line(list, m.text.c_str(), m.user ? kDim : kReply, m.user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
 +        lv_obj_update_layout(list);
 +        lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF);
++        list_ = list;
++        lv_obj_add_event_cb(list, [](lv_event_t* e) { static_cast<Chat*>(lv_event_get_user_data(e))->list_ = nullptr; }, LV_EVENT_DELETE, this);
 +
 +        lv_obj_t* pill = lv_obj_create(p);
 +        lv_obj_remove_style_all(pill);
@@ -1449,6 +1488,7 @@ index 0000000..0c140a6
 +private:
 +    struct Message { bool user; std::string text; };
 +    std::deque<Message> history_;
++    lv_obj_t* list_ = nullptr;   // the open sheet's list, filled as it talks
 +    bool turn_ = true;
 +
 +    static void Line(lv_obj_t* list, const char* text, uint32_t color, lv_text_align_t align) {
@@ -1554,10 +1594,10 @@ index 0000000..e19aa48
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..c567865
+index 0000000..fc47848
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,177 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -1660,6 +1700,9 @@ index 0000000..c567865
 +    void Show(lv_obj_t* p, bool apps) {
 +        sheet_ = p;
 +        apps_ = apps;
++        // LVGL gives a swipe to the first object up the tree that does not bubble it: without this
++        // that was the top layer, never the sheet, and no sheet could be swiped away.
++        lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +        lv_obj_add_event_cb(p, OnGesture, LV_EVENT_GESTURE, this);
 +        lv_obj_add_event_cb(p, [](lv_event_t* e) {
 +            Quiet quiet;

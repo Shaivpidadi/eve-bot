@@ -23,7 +23,9 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
 
 The conversation is not written on the face: swipe down for the chat, which
-keeps it. The charm's own notes (an alert, set-up hints) still show.
+keeps it and fills in as it talks. The charm's own notes (an alert, set-up
+hints) still show. The QA console's `swipe up|down|left|right` drags a finger
+through LVGL's own gestures, so swipes are tested as a hand makes them.
 
 **Smoothness: 60 fps, not 120.** The CO5300 panel refreshes itself at about
 60 Hz. This board does not wire its TE (tearing) line to the chip, so the rate
