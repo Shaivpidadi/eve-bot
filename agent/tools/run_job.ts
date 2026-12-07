@@ -305,8 +305,12 @@ async function runCycle(
           // back, in the same session, a few times at most: only then is a result assembled from what it left.
           for (let again = 0; again < UNFINISHED_TRIES; again += 1) {
             if (!last.ok || stop.signal.aborted || (await resultRecordedSince(workspaceId, jobId, claim.token, claim.resultAtClaim, claim.startedAt)) !== null) break;
+            await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} ended its turn without finish_job; sent back to finish (${again + 1} of ${UNFINISHED_TRIES}).`);
             const next = await turn(UNFINISHED);
-            if (!next.ok) break;
+            if (!next.ok) {
+              await noteSentBack(workspaceId, jobId, claim.botId ?? null, `Sending ${claim.botName} back failed: ${next.error.slice(0, 300)}`);
+              break;
+            }
             last = next;
           }
           return last;
@@ -806,6 +810,12 @@ async function resultRecordedSince(
   const job = await getJob(workspaceId, jobId);
   if (job === null || job.lease?.token !== token || job.result === null) return null;
   return resultIsFromRun(job.result, { token, startedAt, resultAtClaim: atClaim }) ? job.result : null;
+}
+
+/** A line in the job's feed when its Bot is sent back to finish, or that failed: never silent. */
+async function noteSentBack(workspaceId: string, jobId: string, botId: string | null, text: string): Promise<void> {
+  "use step";
+  await record({ workspaceId, kind: "job.progress", jobId, text, ...(botId !== null ? { botId } : {}) });
 }
 
 async function newWaitToken(): Promise<string> {
