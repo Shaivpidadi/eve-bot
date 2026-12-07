@@ -5,7 +5,9 @@
  * its Macs and the folders Bots worked in there, read from the store, so no
  * one's names are written into eve.
  */
-export const EVE_WORDS = "Ask HQ to do it on my Mac. Approve. Deny. Yes, go ahead.";
+import { EVE_WORDS } from "./index";
+
+export { EVE_WORDS };
 
 /** Whisper reads about 224 tokens of prompt; this keeps well under. */
 const MOST_CHARS = 600;

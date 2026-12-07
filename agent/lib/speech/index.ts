@@ -7,7 +7,8 @@
  * whisper.cpp server or Speaches also speak. Hosted and local differ by
  * address and key, set in Settings (Voice).
  */
-import { EVE_WORDS } from "./vocabulary";
+/** eve's own words, for a transcription model that takes a prompt; ./vocabulary adds the workspace's names. */
+export const EVE_WORDS = "Ask HQ to do it on my Mac. Approve. Deny. Yes, go ahead.";
 
 export interface Speech {
   readonly name: string;
