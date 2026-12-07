@@ -1270,8 +1270,10 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const audio = new Uint8Array(await request.arrayBuffer());
       // A caller that knows the language says so (the charm: ?language=en); otherwise the provider guesses.
       const language = new URL(request.url).searchParams.get("language") ?? "";
+      // Told this workspace's names (its Bots, Macs, the folders worked in), so "eve-bot" is not heard as "eBot".
+      const prompt = await (await import("../lib/speech/vocabulary")).vocabularyFor(gate.access.workspaceId);
       try {
-        return json(await (await speechFor(config)).transcribe(audio, request.headers.get("content-type") ?? mime, /^[a-z]{2,3}$/.test(language) ? { language } : {}));
+        return json(await (await speechFor(config)).transcribe(audio, request.headers.get("content-type") ?? mime, { prompt, ...(/^[a-z]{2,3}$/.test(language) ? { language } : {}) }));
       } catch (error) {
         return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not transcribe that." }, 502);
       }

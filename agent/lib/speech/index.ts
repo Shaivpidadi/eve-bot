@@ -7,12 +7,11 @@
  * whisper.cpp server or Speaches also speak. Hosted and local differ by
  * address and key, set in Settings (Voice).
  */
-/** Words people say to eve, for a transcription model that takes a prompt (OpenAI-compatible servers). */
-export const VOCABULARY = "Ask HQ to do it on my Mac, in the notes repo. Approve. Deny. Yes, go ahead.";
+import { EVE_WORDS } from "./vocabulary";
 
 export interface Speech {
   readonly name: string;
-  transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string }): Promise<{ readonly text: string }>;
+  transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string; readonly prompt?: string }): Promise<{ readonly text: string }>;
   /** MP3 by default; `opus` is Ogg Opus, which the charm splits into packets. */
   speak(text: string, options?: { readonly voice?: string; readonly format?: SpeechFormat }): Promise<{ readonly audio: Uint8Array; readonly mime: string }>;
 }
@@ -108,7 +107,7 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
       if (options.language) form.append("language", options.language);
       // Whisper reads this as what came before: it spells eve's own words ("Mac", not "map";
       // "approve", not "a proof") and holds it to the language people speak to it in.
-      form.append("prompt", VOCABULARY);
+      form.append("prompt", options.prompt ?? EVE_WORDS);
       const response = await send("/audio/transcriptions", { method: "POST", body: form });
       if (!response.ok) throw await failure(response, "transcribe it");
       const body = (await response.json().catch(() => null)) as { text?: unknown } | null;

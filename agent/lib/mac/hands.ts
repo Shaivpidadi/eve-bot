@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { readDoc, updateDoc, writeDoc, listDocs } from "../store";
 import { parseAllowlist, type Allowlist } from "./allowlist";
 import { applyCall, queueCall, readCall, type MacCall } from "./calls";
+import { notePlace } from "./places";
 
 /**
  * A paired Mac from the hub's side (plan M1.2, M3.2.b; decision 0004). The
@@ -107,6 +108,7 @@ export type MacAnswer = { readonly ok: true; readonly result: unknown } | { read
 export async function callMac(input: { workspaceId: string; mac: MacComputer; tool: string; args: unknown; change: boolean; actionId?: string | null; timeoutMs?: number; signal?: AbortSignal }): Promise<MacAnswer> {
   const timeoutMs = input.timeoutMs ?? 90_000;
   const call = await queueCall({ workspaceId: input.workspaceId, computerId: input.mac.id, tool: input.tool, args: input.args, change: input.change, actionId: input.actionId ?? null, timeoutMs });
+  await notePlace(input.workspaceId, input.tool, input.args);
   await updateDoc<{ ids: string[] }>(pendingKey(input.workspaceId, input.mac.id), (current) => ({ ids: [...(current?.ids ?? []), call.id] }));
   let wait = 250;
   while (!input.signal?.aborted) {
