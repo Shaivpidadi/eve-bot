@@ -42,7 +42,11 @@ export function renderBrief(
     `You are ${bot.name} ${bot.emoji}, ${bot.role}.`,
     bot.persona.trim(),
     bot.playbook.length > 0
-      ? ["## How this team likes things done", ...bot.playbook.map((note) => `- ${note}`)].join("\n")
+      ? [
+          "## How this team likes things done",
+          "These were learned from earlier jobs. Where the job below asks for something one of them rules out, the rule wins: do not try it, and say so in your result.",
+          ...bot.playbook.map((note) => `- ${note}`),
+        ].join("\n")
       : null,
     [
       "## Job",
