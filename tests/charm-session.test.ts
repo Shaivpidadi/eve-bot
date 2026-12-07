@@ -168,4 +168,18 @@ describe("CharmSession", () => {
     expect(reports.length).toBe(2);
     expect(session.state).toBe("idle");
   });
+
+  it("logs one line per turn on where its time went: hearing, HQ's first sentence, the voice", async () => {
+    const lines: string[] = [];
+    const slow = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const voice = { transcribe: async () => (await slow(4_000), "hello"), speak: async () => (await slow(500), [new Uint8Array([0xf8])]) };
+    const hub: CharmHub = { ...replying([]), async *turn() { await slow(1_500); yield { kind: "text", delta: "Hi." }; yield { kind: "done" }; } };
+    const session = new CharmSession({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, hub, realTimers, "s", undefined, undefined, undefined, (line) => lines.push(line));
+    session.onText('{"type":"hello"}');
+    session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    session.onBinary(new Uint8Array([0xf8]));
+    session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lines).toEqual(["turn (1 packets): heard 4.0s, first sentence 5.5s, voice 6.0s, done 6.0s"]);
+  });
 });

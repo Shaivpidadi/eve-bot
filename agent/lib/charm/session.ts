@@ -38,6 +38,8 @@ export class CharmSession {
   /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
   private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
+  /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
+  private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
 
   constructor(
     private readonly socket: CharmSocket,
@@ -51,6 +53,8 @@ export class CharmSession {
     private readonly afterTurn: () => void = () => undefined,
     /** What still waits for a person's approval in the room: answered before a new request, which would only queue behind it. */
     private readonly waiting: () => Promise<readonly CharmAsk[]> = async () => [],
+    /** One line per turn on where its time went, to tell a slow transcription from a slow HQ or a slow voice. */
+    private readonly trace: (line: string) => void = () => undefined,
   ) {
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
     this.arm(LIMITS.helloMs, "no hello");
@@ -140,12 +144,16 @@ export class CharmSession {
     this.endpointer = null;
     const turn = new AbortController();
     this.turn = turn;
+    const marks: { start: number; heard?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
+    this.marks = marks;
     const say = (sentence: string, subtitle: string) => {
+      marks.sentence ??= this.timers.now();
       this.state = "speaking";
       return this.speaker.say(sentence, turn.signal, subtitle);
     };
     try {
       const words = tap ?? (packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim());
+      marks.heard = this.timers.now();
       if (turn.signal.aborted) return;
       if (words === "") {
         // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
@@ -189,6 +197,7 @@ export class CharmSession {
         });
       }
     } finally {
+      this.timed(marks, tap !== undefined ? "a tap" : `${packets.length} packets`);
       if (this.turn === turn && this.again) {
         this.again = false;
         this.turn = null;
@@ -202,6 +211,12 @@ export class CharmSession {
         this.afterTurn();
       }
     }
+  }
+
+  private timed(marks: { start: number; heard?: number; sentence?: number; voice?: number }, what: string): void {
+    if (this.marks === marks) this.marks = null;
+    const at = (mark: number | undefined) => (mark === undefined ? "-" : `${((mark - marks.start) / 1000).toFixed(1)}s`);
+    this.trace(`turn (${what}): heard ${at(marks.heard)}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}`);
   }
 
   /** Shows something on the device: an alert with news from while it was away. */
@@ -240,6 +255,7 @@ export class CharmSession {
   }
 
   private send(message: ServerMessage): void {
+    if (this.marks !== null && message.type === "tts" && message.state === "sentence_start") this.marks.voice ??= this.timers.now();
     if (this.state !== "closed") this.socket.sendText(encodeServerMessage(message, this.sessionId));
   }
 }
