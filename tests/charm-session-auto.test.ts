@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { CharmSession } from "../agent/lib/charm/session";
+import { CharmSession, LISTEN_GRACE_MS } from "../agent/lib/charm/session";
 import { realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** A charm session in the firmware's auto mode: the server hears when the person is done (plan C0.5). */
@@ -48,6 +48,22 @@ describe("auto mode", () => {
     // Up to the end of speech plus 1.2 s, not the trailing noise.
     expect(r.heard[0]).toBeGreaterThan(100);
     expect(r.heard[0]).toBeLessThan(116);
+  });
+
+  it("ends a listen the board sends no audio for, so the charm is never left deaf to its wake word", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    await vi.advanceTimersByTimeAsync(8_000 + LISTEN_GRACE_MS + 1);
+    expect(r.closed).toEqual(["no speech"]);
+  });
+
+  it("never cuts a turn short with that clock, however long the answer takes", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    for (const packet of PACKETS) r.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(8_000 + LISTEN_GRACE_MS + 1);
+    expect(r.turns).toEqual(["capital of Japan"]);
+    expect(r.closed).toEqual([]);
   });
 
   it("closes when nothing is said, so the device can sleep", async () => {

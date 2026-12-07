@@ -40,6 +40,9 @@ export function withoutWake(words: string, wake: string | null): string {
 export const FOLLOW_UP_NO_SPEECH = 0.4;
 export const FOLLOW_UP_LOGPROB = -1.0;
 
+/** How long past its wait a listen the server ends may run when the board sends no audio at all. */
+export const LISTEN_GRACE_MS = 10_000;
+
 export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
 
 /**
@@ -169,6 +172,9 @@ export class CharmSession {
     this.mode = mode;
     this.endpointer = mode === "auto" || mode === "realtime" ? new Endpointer(60, END_PAUSE_MS, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
     this.disarm();
+    // The endpointer counts the board's audio, so a board that sends none (it took the turn as over) would
+    // leave this listen open for good, and the charm deaf to its wake word. A clock ends it too.
+    if (this.endpointer !== null) this.arm(wait + LISTEN_GRACE_MS, "no speech");
   }
 
   /** Offers an approval found waiting when the charm connects: the next words or tap answer it. */
@@ -181,6 +187,7 @@ export class CharmSession {
   private async answer(packets: readonly Uint8Array[], tap?: string): Promise<void> {
     this.state = "thinking";
     this.endpointer = null;
+    this.disarm();   // the listen's clock: a turn takes as long as it takes, and ends in toIdle's timer
     const turn = new AbortController();
     this.turn = turn;
     const marks: { start: number; heard?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
