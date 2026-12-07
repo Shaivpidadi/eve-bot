@@ -23,7 +23,7 @@ describe("httpVoice", () => {
   it("sends a press as Ogg Opus and returns the words", async () => {
     const { client, calls } = voice(() => Response.json({ text: "What's next" }));
     expect(await client.transcribe(new Uint8Array([1, 2]))).toBe("What's next");
-    expect(calls[0]).toMatchObject({ path: "/transcribe", type: "audio/ogg", auth: "Bearer tok" });
+    expect(calls[0]).toMatchObject({ path: "/transcribe?language=en", type: "audio/ogg", auth: "Bearer tok" });
   });
 
   it("asks for Opus and returns the device's raw packets", async () => {

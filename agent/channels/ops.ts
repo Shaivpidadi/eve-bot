@@ -1268,8 +1268,10 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (!(AUDIO_TYPES as readonly string[]).includes(mime)) return json({ error: `Send a recording (${AUDIO_TYPES.join(", ")}).` }, 400);
       if (Number(request.headers.get("content-length") ?? 0) > LIMITS.audioBytes) return json({ error: "That recording is too long; keep it under two minutes." }, 413);
       const audio = new Uint8Array(await request.arrayBuffer());
+      // A caller that knows the language says so (the charm: ?language=en); otherwise the provider guesses.
+      const language = new URL(request.url).searchParams.get("language") ?? "";
       try {
-        return json(await (await speechFor(config)).transcribe(audio, request.headers.get("content-type") ?? mime));
+        return json(await (await speechFor(config)).transcribe(audio, request.headers.get("content-type") ?? mime, /^[a-z]{2,3}$/.test(language) ? { language } : {}));
       } catch (error) {
         return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not transcribe that." }, 502);
       }

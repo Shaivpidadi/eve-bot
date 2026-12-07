@@ -2,6 +2,13 @@ import { packetsFromOgg } from "./ogg";
 import type { CharmVoice } from "./types";
 
 /**
+ * The language the charm is spoken to in. Its firmware is built in English, and
+ * Whisper left to guess per press heard "Hey, again" as Portuguese, then HQ
+ * answered in Portuguese.
+ */
+export const CHARM_LANGUAGE = "en";
+
+/**
  * The charm's voice through eve (docs/plan/charm.md, C3.1): the provider and
  * its key stay in eve's Settings, so the gateway only ever holds the device's
  * short-lived API token. Listening sends the press as Ogg Opus; speaking asks
@@ -16,7 +23,7 @@ export function httpVoice(options: { readonly baseUrl: string; readonly token: (
   };
   return {
     async transcribe(ogg) {
-      const response = await fetcher(`${base}/transcribe`, {
+      const response = await fetcher(`${base}/transcribe?language=${CHARM_LANGUAGE}`, {
         method: "POST",
         headers: { authorization: `Bearer ${await options.token()}`, "content-type": "audio/ogg" },
         body: ogg.slice(),
