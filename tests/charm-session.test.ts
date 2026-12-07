@@ -153,7 +153,7 @@ describe("CharmSession", () => {
     expect(r.session.state).toBe("idle");
   });
 
-  it("shows the apology and ends the turn when speech itself fails, so the device is not left waiting", async () => {
+  it("shows the answer as text and ends the turn when speech itself fails, so neither the answer nor the device is left waiting", async () => {
     const r = rig();
     const reports: unknown[] = [];
     const voice = { transcribe: async () => "hello", speak: async () => Promise.reject(new Error("422 no opus")) };
@@ -164,8 +164,8 @@ describe("CharmSession", () => {
     session.onText('{"type":"listen","state":"stop"}');
     await vi.advanceTimersByTimeAsync(1_000);
     const tts = r.texts.filter((t) => t.type === "tts").map((t) => `${t.state}${t.text ? `:${t.text}` : ""}`);
-    expect(tts).toEqual(["start", `sentence_start:${APOLOGY}`, "stop"]);
-    expect(reports.length).toBe(2);
+    expect(tts).toEqual(["start", "sentence_start:Hi.", "stop"]);
+    expect(reports.length).toBe(1);
     expect(session.state).toBe("idle");
   });
 

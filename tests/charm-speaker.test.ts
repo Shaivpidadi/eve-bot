@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Speaker } from "../agent/lib/charm/speaker";
-import { realTimers } from "../agent/lib/charm/types";
+import { LIMITS, realTimers } from "../agent/lib/charm/types";
 
 /** Paced speech to the charm (plan C1.4). */
 beforeEach(() => {
@@ -78,5 +78,25 @@ describe("Speaker", () => {
     await done;
     expect(before).toBeGreaterThan(3);
     expect(r.binary.length).toBe(before);
+  });
+
+  it("gives up on a sentence whose voice stalls, shows it, and shows the rest of the turn without waiting again", async () => {
+    const texts: Record<string, unknown>[] = [];
+    let asked = 0;
+    const voice = { transcribe: async () => "", speak: (_text: string, signal: AbortSignal) => (asked++, new Promise<Uint8Array[]>((_, reject) => signal.addEventListener("abort", () => reject(new Error("stalled"))))) };
+    const reports: unknown[] = [];
+    const speaker = new Speaker({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, realTimers, (m) => texts.push(m as Record<string, unknown>), (e) => reports.push(e));
+    const signal = new AbortController().signal;
+    const first = speaker.say("Rome.", signal);
+    await vi.advanceTimersByTimeAsync(LIMITS.voiceMs + 1);
+    await first;
+    await speaker.say("It is the capital.", signal);
+    expect(texts).toEqual([
+      { type: "tts", state: "start" },
+      { type: "tts", state: "sentence_start", text: "Rome." },
+      { type: "tts", state: "sentence_start", text: "It is the capital." },
+    ]);
+    expect(asked).toBe(1);
+    expect(reports).toHaveLength(1);
   });
 });

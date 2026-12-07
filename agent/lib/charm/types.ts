@@ -83,4 +83,9 @@ export const LIMITS = {
   prebuffer: 3,
   /** About a minute of 60 ms packets; a longer press is cut there. */
   maxPackets: 1_000,
+  /**
+   * The longest one sentence's voice may take to make. A local voice makes one in well under
+   * a second natively, a few seconds in Docker; a stalled one took 60 s, and the reply waited.
+   */
+  voiceMs: 15_000,
 } as const;

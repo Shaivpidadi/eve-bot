@@ -97,7 +97,7 @@ export class CharmSession {
     /** One line per turn on where its time went, to tell a slow transcription from a slow HQ or a slow voice. */
     private readonly trace: (line: string) => void = () => undefined,
   ) {
-    this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
+    this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message), (error) => this.report(error));
     this.arm(LIMITS.helloMs, "no hello");
   }
 

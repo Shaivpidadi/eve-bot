@@ -11,16 +11,23 @@ import { LIMITS, type CharmSocket, type CharmTimers, type CharmVoice } from "./t
  * plays: `say` returns once its sentence starts playing, and `finish` waits
  * for the last to end. A local voice takes about as long to make a sentence
  * as to play it, so made one after another every sentence waited again.
+ *
+ * A sentence whose voice fails or takes longer than `LIMITS.voiceMs` is shown
+ * as text instead, and so is the rest of that turn: the answer is never lost
+ * to a stalled voice, and the person is not left waiting on it.
  */
 export class Speaker {
   private started = false;
   private playing: Promise<void> = Promise.resolve();
+  /** The voice failed this turn: what is left is shown, not said. */
+  private voiceDown = false;
 
   constructor(
     private readonly socket: CharmSocket,
     private readonly voice: CharmVoice,
     private readonly timers: CharmTimers,
     private readonly send: (message: ServerMessage) => void,
+    private readonly report: (error: unknown) => void = () => undefined,
   ) {}
 
   get speaking(): boolean {
@@ -28,10 +35,24 @@ export class Speaker {
   }
 
   async say(sentence: string, signal: AbortSignal, subtitle = sentence): Promise<void> {
-    const made = this.voice.speak(sentence, signal);
+    if (this.voiceDown) {
+      await this.playing;
+      if (!signal.aborted) this.show(subtitle);
+      return;
+    }
+    const made = this.voiced(sentence, signal);
     made.catch(() => undefined);   // awaited below; this keeps a failure while the one before plays from going unhandled
     await this.playing;
-    const packets = await made;
+    let packets: readonly Uint8Array[];
+    try {
+      packets = await made;
+    } catch (error) {
+      if (signal.aborted) return;
+      this.report(error);
+      this.voiceDown = true;
+      this.show(subtitle);
+      return;
+    }
     if (signal.aborted) return;
     if (!this.started) {
       this.started = true;
@@ -39,6 +60,23 @@ export class Speaker {
     }
     this.send({ type: "tts", state: "sentence_start", text: subtitle });
     this.playing = this.play(packets, signal);
+  }
+
+  /** A sentence's voice, given up on after `LIMITS.voiceMs`. */
+  private async voiced(sentence: string, signal: AbortSignal): Promise<readonly Uint8Array[]> {
+    const limit = new AbortController();
+    const stopLimit = () => limit.abort();
+    signal.addEventListener("abort", stopLimit, { once: true });
+    const timer = this.timers.setTimeout(() => limit.abort(new Error(`The voice took longer than ${LIMITS.voiceMs / 1000} s for one sentence.`)), LIMITS.voiceMs);
+    try {
+      return await Promise.race([
+        this.voice.speak(sentence, limit.signal),
+        new Promise<never>((_, reject) => limit.signal.addEventListener("abort", () => reject(limit.signal.reason ?? new Error("Stopped.")), { once: true })),
+      ]);
+    } finally {
+      this.timers.clearTimeout(timer);
+      signal.removeEventListener("abort", stopLimit);
+    }
   }
 
   /** Waits until everything said has been sent at its pace. */
@@ -69,6 +107,7 @@ export class Speaker {
 
   /** Ends speech, if any was started. */
   stop(): void {
+    this.voiceDown = false;
     if (!this.started) return;
     this.started = false;
     this.send({ type: "tts", state: "stop" });
