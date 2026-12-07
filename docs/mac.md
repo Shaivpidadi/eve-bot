@@ -123,6 +123,15 @@ is made and again by the companion before it runs
 3. **Destructive** (cannot be undone): always asked, and the card says so:
    `Destructive, cannot be undone: rm todo.md (it deletes todo.md). Approve?`
 
+**A command eve does not know** (on an open Mac, anything without a rule,
+such as `dscacheutil -statistics`) is asked as plainly as that: `Not known to
+eve: dscacheutil -statistics. Once you approve it, this exact command runs
+again without asking. Approve?` Approve it once and the same command line,
+exactly, runs without a card from then on, still sent at the level you
+approved, so the companion checks it as before. A denial remembers nothing,
+and nothing eve knows to be destructive, near keys or passwords, or `sudo` is
+ever remembered.
+
 **Always asked.** A destructive action is never run without you: the card
 says "Destructive, cannot be undone" and why, and a tap on Approve or a yes
 (on the charm, the console or Telegram) does it; a no or Deny does not.

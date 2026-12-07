@@ -212,7 +212,7 @@ export function classifyCommand(list: Allowlist, argv: readonly string[], probed
   const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : list.open && !known(argv) ? 3 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? "eve does not know this command" : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? UNKNOWN_COMMAND : "a change";
   const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }
@@ -322,6 +322,9 @@ export function confirmsAction(words: string, phrase: Phrase): boolean {
 // ---- The approval card ----
 
 export const REVERSIBLE_MARK = "Reversible.";
+/** A command eve has no rule for: asked, as what cannot be undone is, but said plainly. */
+export const UNKNOWN_MARK = "Not known to eve:";
+export const UNKNOWN_COMMAND = "eve does not know this command";
 export const DESTRUCTIVE_MARK = "Destructive, cannot be undone:";
 
 /**
@@ -333,6 +336,8 @@ export const cardReason = (why: string) => why.replace(/["“”]/g, "'").replac
 
 /** The card's words for a bucket, with why it is in it: the console, Telegram and the charm all read them. */
 export function approvalPrompt(label: string, classified: Classified): string {
+  // Not known is not known to be destructive: the card says which, and what approving it does.
+  if (classified.bucket === 3 && classified.why === UNKNOWN_COMMAND) return `${UNKNOWN_MARK} ${label}. Once you approve it, this exact command runs again without asking. Approve?`;
   const why = cardReason(classified.why);
   const what = why === "" ? label : `${label} (${why})`;
   if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${what}. Approve?`;
@@ -341,6 +346,7 @@ export function approvalPrompt(label: string, classified: Classified): string {
 
 /** What the charm reads back from a card: its bucket, and for a destructive one the phrase to say (the last quoted, which the card itself writes). */
 export function promptBucket(prompt: string): { bucket: Bucket; phrase: string | null } {
+  if (prompt.startsWith(UNKNOWN_MARK)) return { bucket: 3, phrase: null };
   if (prompt.startsWith(DESTRUCTIVE_MARK)) return { bucket: 3, phrase: [...prompt.matchAll(/"yes, ([^"]+)"/g)].at(-1)?.[1] ?? null };
   return { bucket: 2, phrase: null };
 }

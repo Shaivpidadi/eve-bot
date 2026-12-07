@@ -146,8 +146,9 @@ describe("a destructive action on the charm", () => {
 
   it("shows a long command in a few short lines, and says only what runs and where", () => {
     const long = planAsk({ ...card(3), prompt: approvalPrompt('On the Mac, in me: osascript -e tell application "Terminal" to get {id, contents of tab 1} of every window', { bucket: 3, why: "eve does not know this command" }) });
-    expect(long.alert).toMatchObject({ message: "Cannot be undone\nosascript in me: -e tell application \"Terminal\"…\neve does not know this command" });
-    expect(long.line).toBe("Run osascript in me. Eve does not know this command. This cannot be undone. Say approve or deny, or tap.");
+    // Not known is said as not known, not as "cannot be undone", with what approving it does.
+    expect(long.alert).toMatchObject({ message: "Not known to eve\nosascript in me: -e tell application \"Terminal\"…" });
+    expect(long.line).toBe("Run osascript in me. Eve does not know this command; once you approve it, it runs again without asking. Say approve or deny, or tap.");
   });
 
   it("is approved by a yes, denied by a no, and asked again when it is neither", () => {
@@ -266,6 +267,27 @@ describe("the hub's approval, by bucket", () => {
     expect(approval.prompt({ callId: "c1", input: { argv: ["git", "commit", "-m", "x"] } })).toBe("Reversible. Approve git commit -m x (a change)?");
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "c2" })).toBe("user-approval");
     expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe("Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Approve?");
+  });
+
+  it("asks once about a command eve does not know, says so plainly, and remembers the owner's yes for that exact command", async () => {
+    const { approval, respond } = await rigHub();
+    const { hello } = await import("../agent/lib/mac/hands");
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: OPEN_LIST });
+    const stats = ["dscacheutil", "-statistics"];
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "u1", input: { argv: stats } })).toBe("Not known to eve: dscacheutil -statistics. Once you approve it, this exact command runs again without asking. Approve?");
+    // Denied: nothing is remembered.
+    await respond("u1", "i1", "deny");
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u2" })).toBe("user-approval");
+    // Approved: the same command line runs without asking; another still asks.
+    expect(await respond("u2", "i2")).toEqual({ status: "allowed" });
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u3" })).toBe("not-applicable");
+    expect(await approval.request({ session, toolInput: { argv: ["dscacheutil", "-flushcache"] }, callId: "u4" })).toBe("user-approval");
+    // A command eve knows to be destructive is never remembered, however often it is approved.
+    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d1" });
+    await respond("d1", "i3");
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" })).toBe("user-approval");
   });
 
   it("lets a tap approve confirm and destructive alike, once each was asked", async () => {

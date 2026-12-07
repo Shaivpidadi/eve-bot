@@ -1,4 +1,4 @@
-import { promptBucket, REVERSIBLE_MARK } from "../mac/buckets";
+import { promptBucket, REVERSIBLE_MARK, UNKNOWN_MARK } from "../mac/buckets";
 import type { ServerMessage } from "./frames";
 import type { CharmAsk } from "./types";
 
@@ -65,6 +65,15 @@ export function spokenPhrase(ask: CharmAsk): string | null {
 }
 
 export function planAsk(ask: CharmAsk): AskPlan {
+  const card = ask.title ?? ask.prompt;
+  if (approveDeny(ask) !== null && card.startsWith(UNKNOWN_MARK)) {
+    const { screen, spoken } = briefly(card.slice(UNKNOWN_MARK.length).trim().replace(/\.\s*Once you approve[\s\S]*$/, ""));
+    return {
+      line: `${spoken}. Eve does not know this command; once you approve it, it runs again without asking. Say approve or deny, or tap.`,
+      byVoice: true,
+      alert: { type: "alert", status: APPROVE_STATUS, message: `Not known to eve\n${screen}`, emotion: "thinking" },
+    };
+  }
   const phrase = spokenPhrase(ask);
   if (approveDeny(ask) !== null && phrase !== null) {
     // It always asks, and says it cannot be undone; a yes or a tap on Approve does it, as for any approval.
