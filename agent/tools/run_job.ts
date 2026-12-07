@@ -238,7 +238,11 @@ async function runCycle(
     await sleep(new Date(claim.retryAt));
     claim = await claimForRun(workspaceId, jobId, { waitToken, takeOverWait: false, deferrals });
   }
-  if (!claim.ok) return answer({ jobId, ran: false, reason: claim.reason });
+  if (!claim.ok) {
+    // Asked to do it again: a finished job never runs twice, so it is a new job (the model would otherwise stop here and tell the owner it cannot).
+    const again = /already finished|cancelled/.test(claim.reason) ? " To do it again, assign_job a new job with the same brief and run that." : "";
+    return answer({ jobId, ran: false, reason: claim.reason + again });
+  }
 
   // A cancel that landed between the claim and here: the bot never starts.
   const beforeWork = await standing(workspaceId, jobId, claim.token);
