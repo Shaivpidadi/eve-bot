@@ -42,5 +42,5 @@ describe("one database per process", () => {
     const b = lazyPostgresKv({ driver: "pglite", dir: null }, inMemoryKv());
     await a.put("k.json", "{}");
     expect(await b.get("k.json")).toBeNull();
-  });
+  }, 20_000);   // two PGlite databases boot one after the other: over 5 s on a busy CI runner
 });

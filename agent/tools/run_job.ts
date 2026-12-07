@@ -238,7 +238,11 @@ async function runCycle(
     await sleep(new Date(claim.retryAt));
     claim = await claimForRun(workspaceId, jobId, { waitToken, takeOverWait: false, deferrals });
   }
-  if (!claim.ok) return answer({ jobId, ran: false, reason: claim.reason });
+  if (!claim.ok) {
+    // Asked to do it again: a finished job never runs twice, so it is a new job (the model would otherwise stop here and tell the owner it cannot).
+    const again = /already finished|cancelled/.test(claim.reason) ? " To do it again, assign_job a new job with the same brief and run that." : "";
+    return answer({ jobId, ran: false, reason: claim.reason + again });
+  }
 
   // A cancel that landed between the claim and here: the bot never starts.
   const beforeWork = await standing(workspaceId, jobId, claim.token);
@@ -285,15 +289,42 @@ async function runCycle(
       ? settledEarly !== null
         ? Promise.resolve(settledEarly)
         : new Promise<Settled>(() => undefined)
-      : ctx
-          .agent("teammate")
-          .send(claim.brief, { signal: stop.signal })
-          .then((response) => response.result())
-          .then(
-            (result): Settled =>
-              result.status === "failed" ? { ok: false, error: result.error?.message ?? "The bot's turn failed." } : { ok: true, raw: result.data ?? result.reply ?? null },
-            (error: unknown): Settled => ({ ok: false, error: describeError(error) }),
-          );
+      : (async (): Promise<Settled> => {
+          const teammate = ctx.agent("teammate");
+          const turn = (message: string): Promise<Settled> =>
+            teammate
+              .send(message, { signal: stop.signal })
+              .then((response) => response.result())
+              .then(
+                (result): Settled =>
+                  result.status === "failed" ? { ok: false, error: result.error?.message ?? "The bot's turn failed." } : { ok: true, raw: result.data ?? result.reply ?? null },
+                (error: unknown): Settled => ({ ok: false, error: describeError(error) }),
+              );
+          let last = await turn(claim.brief);
+          let before: Settled = last;
+          // A Bot that ends its turn without finish_job (smaller models say "writing it now" and stop, a big job
+          // several times along the way) is sent back, in the same session, while it gets somewhere: a turn that
+          // says just what the one before said is stuck. Only then is a result assembled from what it left. The
+          // job's spending limit still holds every turn.
+          for (let again = 0; again < UNFINISHED_TRIES; again += 1) {
+            if (!last.ok || stop.signal.aborted || (await resultRecordedSince(workspaceId, jobId, claim.token, claim.resultAtClaim, claim.startedAt)) !== null) break;
+            if (again > 0 && sameReply(last, before)) {
+              await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} said the same again; not sent back any more.`);
+              break;
+            }
+            before = last;
+            await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} ended its turn without finish_job; sent back to finish (${again + 1} of ${UNFINISHED_TRIES}).`);
+            // Once a job: the Bot learns from stopping early, so the next job is finished in one go.
+            if (again === 0 && claim.botId) await learnStoppedEarly(workspaceId, claim.botId, jobId, claim.title, last.ok ? last.raw : null);
+            const next = await turn(UNFINISHED);
+            if (!next.ok) {
+              await noteSentBack(workspaceId, jobId, claim.botId ?? null, `Sending ${claim.botName} back failed: ${next.error.slice(0, 300)}`);
+              break;
+            }
+            last = next;
+          }
+          return last;
+        })();
 
   // Heartbeat: while the bot works, look at the job every 20 seconds and keep
   // the lease fresh, so the watchdog never mistakes a long job for a dead one
@@ -617,7 +648,7 @@ async function claimForRun(
   return {
     ok: true,
     token,
-    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
+    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model, mac: await (await import("../lib/mac/hands")).onlineMac(claimed.job.workspaceId ?? workspaceId).catch(() => null) }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
     engine,
     botId: bot.id,
     botName: bot.name,
@@ -629,6 +660,14 @@ async function claimForRun(
     startedAt: new Date().toISOString(),
   };
 }
+
+/** At most how many times a Bot whose turn ended without finish_job is sent back to finish. */
+const UNFINISHED_TRIES = 8;
+/** A turn that ended on what the one before ended on, word for word: no further along. */
+const sameReply = (a: Settled, b: Settled) => a.ok && b.ok && JSON.stringify(a.raw ?? null).trim() === JSON.stringify(b.raw ?? null).trim();
+/** Sent to a Bot whose turn ended without finish_job. */
+export const UNFINISHED =
+  "Your turn ended, but the job is not closed: finish_job was never called. Do not describe the next step: call its tool now. Carry on from where you stopped and do the remaining steps of the brief, then call finish_job with the result. If you cannot go on (something refused, a fact only the owner knows), call finish_job now with what you did and set needsHuman.";
 
 const SALVAGE_TEXT_CHARS = 8_000;
 const SALVAGE_ARTIFACT_CHARS = 6_000;
@@ -783,6 +822,20 @@ async function resultRecordedSince(
   const job = await getJob(workspaceId, jobId);
   if (job === null || job.lease?.token !== token || job.result === null) return null;
   return resultIsFromRun(job.result, { token, startedAt, resultAtClaim: atClaim }) ? job.result : null;
+}
+
+/** A Bot that ended its turn before closing its job learns from it (lib/lessons.ts); best effort. */
+async function learnStoppedEarly(workspaceId: string, botId: string, jobId: string, title: string, raw: unknown): Promise<void> {
+  "use step";
+  const { learnFromMistake } = await import("../lib/lessons");
+  const words = typeof raw === "string" ? raw : JSON.stringify(raw ?? "");
+  await learnFromMistake(workspaceId, { botId, jobId }, `Working on the job "${title}", you ended your turn without calling finish_job, so the job was not closed and you had to be sent back. Your last words were: "${words.trim().slice(0, 500)}".`);
+}
+
+/** A line in the job's feed when its Bot is sent back to finish, or that failed: never silent. */
+async function noteSentBack(workspaceId: string, jobId: string, botId: string | null, text: string): Promise<void> {
+  "use step";
+  await record({ workspaceId, kind: "job.progress", jobId, text, ...(botId !== null ? { botId } : {}) });
 }
 
 async function newWaitToken(): Promise<string> {

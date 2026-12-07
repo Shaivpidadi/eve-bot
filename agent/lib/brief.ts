@@ -2,7 +2,22 @@ import { currentKind, describeKind } from "./hands/kinds";
 import { journalOf, renderJournal } from "./journal";
 import { DEFAULT_EFFORT, modelLine } from "./models";
 import { describeSchedule } from "./schedule";
+import type { MacComputer } from "./mac/hands";
 import type { Bot, Job } from "./types";
+
+/** One line for a brief: the owner's own Mac, beside the team's computer, and what it allows. */
+export function describeMac(mac: MacComputer): string {
+  const list = (items: readonly (readonly string[])[]) => items.map((argv) => argv.join(" ")).join("; ") || "none";
+  if (mac.blocked) return `mac: "${mac.name}", the owner's own Mac, is online but its companion refuses every Mac action: ${mac.blocked} If the job needs the Mac, tell the owner exactly that instead of trying.`;
+  if (mac.allowlist.open) {
+    return `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Any app, folder, site or command. Reading and opening (an app, a page, a folder: mac_do open_folder opens Terminal there) run at once; a change that can be undone runs at once too; what cannot be undone, a command eve does not know, typing into a terminal, or anything near keys and passwords is always asked, marked as cannot be undone (a tap or a yes approves either).`;
+  }
+  const folders = [...mac.allowlist.writeFolders, ...(mac.allowlist.readFolders ?? [])];
+  return [
+    `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Only what its allowlist names; only a change that cannot be undone waits for a person's approval.`,
+    `  commands that only look: ${list(mac.allowlist.reads ?? [])}; that change: ${list(mac.allowlist.commands)}; folders: ${folders.join(", ") || "none"}; apps: ${mac.allowlist.apps.join(", ") || "none"}; sites: ${mac.allowlist.hosts.join(", ") || "none"}`,
+  ].join("\n");
+}
 
 /**
  * Everything a teammate needs, in one message.
@@ -16,7 +31,12 @@ import type { Bot, Job } from "./types";
 export function renderBrief(
   bot: Bot,
   job: Job,
-  run: { readonly token: string; readonly model?: { readonly id: string; readonly context?: number | null; readonly reasoning?: boolean | null } | null },
+  run: {
+    readonly token: string;
+    readonly model?: { readonly id: string; readonly context?: number | null; readonly reasoning?: boolean | null } | null;
+    /** The owner's paired Mac, when one is online (docs/mac.md): a second computer, not the team's. */
+    readonly mac?: MacComputer | null;
+  },
 ): string {
   const sections = [
     `You are ${bot.name} ${bot.emoji}, ${bot.role}.`,
@@ -41,6 +61,7 @@ export function renderBrief(
       ...(run.model ? [modelLine(run.model)] : []),
       job.requiresSignoff ? "sign-off: a human must approve the deliverable" : "sign-off: not required",
       describeKind(currentKind()),
+      ...(run.mac ? [describeMac(run.mac)] : []),
       "",
       job.brief.trim(),
     ].join("\n"),

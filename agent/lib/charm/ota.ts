@@ -1,0 +1,52 @@
+import { deviceForBoard } from "./devices";
+import { startPairing } from "./pairing";
+
+/**
+ * The answer to the charm's check-version request at boot
+ * (docs/research/charm-spikes.md, C0.3): its socket and token when it is
+ * paired, otherwise a code to show. Never `mqtt`, which the firmware would
+ * prefer, and no `firmware`, so it never offers an update.
+ */
+export const CHARM_PATH = "/charm/v1/ws";
+/** The local socket server's port (scripts/start.mjs, `npm run charm`): the agent's 4274, plus one. */
+export const CHARM_LOCAL_PORT = 4275;
+
+export interface BoardHeaders {
+  readonly deviceId: string;
+  readonly clientId: string;
+}
+
+/** The board's identity headers, or null when either is missing or odd. */
+export function boardHeaders(headers: Headers): BoardHeaders | null {
+  const deviceId = headers.get("device-id")?.trim() ?? "";
+  const clientId = headers.get("client-id")?.trim() ?? "";
+  if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(deviceId) || !/^[\w-]{8,64}$/.test(clientId)) return null;
+  return { deviceId, clientId };
+}
+
+/** Where the board opens its socket: this host on Vercel, the local socket server's port otherwise. */
+export function socketUrl(request: Request, env: Readonly<Record<string, string | undefined>> = process.env): string {
+  const url = new URL(request.url);
+  const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host") || url.host;
+  const secure = (request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || url.protocol.replace(":", "")) === "https";
+  if (env.VERCEL === "1") return `wss://${host}${CHARM_PATH}`;
+  const hostname = new URL(`http://${host}`).hostname;
+  const bracketed = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+  return `${secure ? "wss" : "ws"}://${bracketed}:${CHARM_LOCAL_PORT}${CHARM_PATH}`;
+}
+
+export async function otaAnswer(board: BoardHeaders, socket: string, now = Date.now()): Promise<Record<string, unknown>> {
+  const serverTime = { timestamp: now, timezone_offset: 0 };
+  const paired = await deviceForBoard(board.deviceId, board.clientId);
+  if (paired !== null) return { server_time: serverTime, websocket: { url: socket, token: paired.token, version: 1 } };
+  const pending = await startPairing(board.deviceId, board.clientId, now);
+  return {
+    server_time: serverTime,
+    activation: {
+      code: pending.code,
+      message: `eve-bot: enter ${pending.code} in Settings, Devices`,
+      challenge: pending.challenge,
+      timeout_ms: Math.max(0, pending.expiresAt - now),
+    },
+  };
+}

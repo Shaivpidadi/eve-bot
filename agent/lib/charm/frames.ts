@@ -1,0 +1,101 @@
+/**
+ * xiaozhi-esp32's WebSocket protocol, version 1 (docs/plan/charm.md, C1.1):
+ * JSON in text frames, raw Opus packets in binary frames. Only what the
+ * device sends is parsed; anything else is ignored, never fatal, because
+ * firmware adds message types over time.
+ */
+
+export interface AudioParams {
+  readonly format: "opus";
+  readonly sample_rate: number;
+  readonly channels: number;
+  readonly frame_duration: number;
+}
+
+export type ListenMode = "auto" | "manual" | "realtime";
+
+/** What the device sends. */
+export type DeviceMessage =
+  | { readonly type: "hello"; readonly version: number; readonly audio: AudioParams; readonly mcp: boolean }
+  | { readonly type: "listen"; readonly state: "start" | "stop" | "detect"; readonly mode: ListenMode | null; readonly text: string | null }
+  | { readonly type: "abort"; readonly reason: string | null }
+  | { readonly type: "mcp"; readonly payload: unknown };
+
+/** The audio the device records: 16 kHz mono, 60 ms Opus (it says so in `hello`). */
+export const DEVICE_AUDIO: AudioParams = { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 };
+
+/**
+ * What we play to it: 20 ms packets, decoded at 24 kHz. ElevenLabs only
+ * speaks 48 kHz Opus, and an Opus decoder plays any packet at the rate it was
+ * opened with (docs/research/charm-spikes.md, C0.2).
+ */
+export const SERVER_AUDIO: AudioParams = { format: "opus", sample_rate: 24000, channels: 1, frame_duration: 20 };
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const positive = (value: unknown, fallback: number) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : fallback);
+
+function audioParams(value: unknown): AudioParams {
+  const raw = isRecord(value) ? value : {};
+  return {
+    format: "opus",
+    sample_rate: positive(raw.sample_rate, DEVICE_AUDIO.sample_rate),
+    channels: positive(raw.channels, DEVICE_AUDIO.channels),
+    frame_duration: positive(raw.frame_duration, DEVICE_AUDIO.frame_duration),
+  };
+}
+
+/** A text frame from the device, or null for anything we do not act on. */
+export function parseDeviceMessage(frame: string): DeviceMessage | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(frame);
+  } catch {
+    return null;
+  }
+  if (!isRecord(raw)) return null;
+  switch (raw.type) {
+    case "hello": {
+      if (raw.transport !== undefined && raw.transport !== "websocket") return null;
+      const features = isRecord(raw.features) ? raw.features : {};
+      return { type: "hello", version: positive(raw.version, 1), audio: audioParams(raw.audio_params), mcp: features.mcp === true };
+    }
+    case "listen": {
+      if (raw.state !== "start" && raw.state !== "stop" && raw.state !== "detect") return null;
+      const mode = raw.mode === "auto" || raw.mode === "manual" || raw.mode === "realtime" ? raw.mode : null;
+      return { type: "listen", state: raw.state, mode, text: text(raw.text) };
+    }
+    case "abort":
+      return { type: "abort", reason: text(raw.reason) };
+    case "mcp":
+      return { type: "mcp", payload: raw.payload };
+    default:
+      return null;
+  }
+}
+
+/** What we send; `session_id` is added by the session. */
+export type ServerMessage =
+  | { readonly type: "hello"; readonly transport: "websocket"; readonly audio_params: AudioParams }
+  | { readonly type: "stt"; readonly text: string }
+  | { readonly type: "tts"; readonly state: "start" | "stop" }
+  | { readonly type: "tts"; readonly state: "sentence_start"; readonly text: string }
+  | { readonly type: "llm"; readonly emotion: string; readonly text: string }
+  | { readonly type: "alert"; readonly status: string; readonly message: string; readonly emotion: string }
+  | { readonly type: "mcp"; readonly payload: unknown };
+
+/** The `llm` face for a mood: the emoji is what the firmware shows. */
+export const EMOTIONS = { neutral: "😶", happy: "🙂", thinking: "🤔", sad: "😔", surprised: "😲" } as const;
+export type Emotion = keyof typeof EMOTIONS;
+
+export const serverHello = (): ServerMessage => ({ type: "hello", transport: "websocket", audio_params: SERVER_AUDIO });
+/** Asks a board with MCP for its dark theme (`self.screen.set_theme`), which it keeps across restarts. */
+export const darkTheme = (): ServerMessage => ({
+  type: "mcp",
+  payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } },
+});
+export const emotion = (name: Emotion): ServerMessage => ({ type: "llm", emotion: name, text: EMOTIONS[name] });
+
+export function encodeServerMessage(message: ServerMessage, sessionId: string): string {
+  return JSON.stringify({ session_id: sessionId, ...message });
+}

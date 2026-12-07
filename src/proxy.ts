@@ -58,7 +58,7 @@ export function proxy(request: NextRequest): NextResponse {
 
 export const config = {
   matcher: [
-    // Everything except the console, eve, Next internals, well-known, and files with an extension.
-    "/((?!bot|eve|_next|\\.well-known|.*\\..*).*)",
+    // Everything except the console, eve, the charm's socket, Next internals, well-known, and files with an extension.
+    "/((?!bot|eve|charm|_next|\\.well-known|.*\\..*).*)",
   ],
 };

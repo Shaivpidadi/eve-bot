@@ -38,6 +38,7 @@
     "next-env.d.ts",
     "next.config.ts",
     "agent/**/*.ts",
+    "companion/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts",
     "src/**/*.ts",

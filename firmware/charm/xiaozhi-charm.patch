@@ -1,0 +1,2000 @@
+diff --git a/main/application.cc b/main/application.cc
+index 300a36c..bf84f0b 100644
+--- a/main/application.cc
++++ b/main/application.cc
+@@ -811,6 +811,29 @@ void Application::DismissAlert() {
+ 
+ void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
+ 
++void Application::SendTappedWord(const std::string& word) {
++    Schedule([this, word]() {
++        auto state = GetDeviceState();
++        if (protocol_ && protocol_->IsAudioChannelOpened() &&
++            (state == kDeviceStateIdle || state == kDeviceStateListening || state == kDeviceStateSpeaking)) {
++            if (state == kDeviceStateSpeaking) AbortSpeaking(kAbortReasonNone);
++            protocol_->SendWakeWordDetected(word);
++            return;
++        }
++        WakeWordInvoke(word);
++    });
++}
++
++void Application::CancelChat() {
++    Schedule([this]() {
++        auto state = GetDeviceState();
++        if (state == kDeviceStateNotifying) StopNotification();
++        if (state == kDeviceStateSpeaking) AbortSpeaking(kAbortReasonNone);
++        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->CloseAudioChannel();
++        else if (state == kDeviceStateConnecting || state == kDeviceStateListening) SetDeviceState(kDeviceStateIdle);
++    });
++}
++
+ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
+ 
+ void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+diff --git a/main/application.h b/main/application.h
+index 866c2a7..bce2790 100644
+--- a/main/application.h
++++ b/main/application.h
+@@ -97,6 +97,10 @@ public:
+      * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
+      */
+     void ToggleChatState();
++    // Stops what it is saying or hearing, and ends the conversation.
++    void CancelChat();
++    // A word tapped on the screen (Approve, Deny), sent as a wake word is: it opens the conversation if needed.
++    void SendTappedWord(const std::string& word);
+ 
+     /**
+      * Start listening (event-based, thread-safe)
+diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
+index 9d1ff25..e58dfea 100644
+--- a/main/boards/common/i2c_device.cc
++++ b/main/boards/common/i2c_device.cc
+@@ -1,11 +1,25 @@
+ #include "i2c_device.h"
+ 
+ #include <esp_log.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ #define TAG "I2cDevice"
+ 
++// A bus shared with a touch panel can be busy for a moment, just after a reset
++// above all: try three times before giving up (and aborting, as before).
++#define I2C_TRY(call)                                                   \
++    do {                                                                \
++        esp_err_t err_ = ESP_FAIL;                                      \
++        for (int try_ = 0; try_ < 3 && err_ != ESP_OK; try_++) {        \
++            if (try_ > 0) vTaskDelay(pdMS_TO_TICKS(5));                 \
++            err_ = (call);                                              \
++        }                                                               \
++        ESP_ERROR_CHECK(err_);                                          \
++    } while (0)
++
+ I2cDevice::I2cDevice(i2c_master_bus_handle_t i2c_bus, uint8_t addr)
+     : i2c_bus_(i2c_bus), device_address_(addr) {
+     i2c_device_config_t i2c_device_cfg = {
+@@ -24,7 +38,7 @@ I2cDevice::I2cDevice(i2c_master_bus_handle_t i2c_bus, uint8_t addr)
+ 
+ void I2cDevice::WriteReg(uint8_t reg, uint8_t value) {
+     uint8_t buffer[2] = {reg, value};
+-    ESP_ERROR_CHECK(i2c_master_transmit(i2c_device_, buffer, 2, 100));
++    I2C_TRY(i2c_master_transmit(i2c_device_, buffer, 2, 100));
+ }
+ 
+ void I2cDevice::WriteRegs(uint8_t reg, const uint8_t* buffer, size_t length) {
+@@ -34,18 +48,18 @@ void I2cDevice::WriteRegs(uint8_t reg, const uint8_t* buffer, size_t length) {
+     }
+     tx[0] = reg;
+     memcpy(tx + 1, buffer, length);
+-    ESP_ERROR_CHECK(i2c_master_transmit(i2c_device_, tx, length + 1, 100));
++    I2C_TRY(i2c_master_transmit(i2c_device_, tx, length + 1, 100));
+     free(tx);
+ }
+ 
+ uint8_t I2cDevice::ReadReg(uint8_t reg) {
+     uint8_t buffer[1];
+-    ESP_ERROR_CHECK(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, 1, 100));
++    I2C_TRY(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, 1, 100));
+     return buffer[0];
+ }
+ 
+ void I2cDevice::ReadRegs(uint8_t reg, uint8_t* buffer, size_t length) {
+-    ESP_ERROR_CHECK(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, length, 100));
++    I2C_TRY(i2c_master_transmit_receive(i2c_device_, &reg, 1, buffer, length, 100));
+ }
+ 
+ esp_err_t I2cDevice::ResetBus(const char* reason) {
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
+index 735d527..0ec3119 100644
+--- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
+@@ -6,7 +6,11 @@
+         {
+             "name": "esp32-s3-touch-amoled-1.8-v2",
+             "sdkconfig_append": [
+-                "CONFIG_USE_WECHAT_MESSAGE_STYLE=y"
++                "CONFIG_USE_DEFAULT_MESSAGE_STYLE=y",
++                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
++                "CONFIG_LV_DEF_REFR_PERIOD=14",
++                "CONFIG_FREERTOS_HZ=1000",
++                "CONFIG_COMPILER_OPTIMIZATION_PERF=y"
+             ]
+         }
+     ]
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
+index 88b2d83..cf185a8 100644
+--- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
+@@ -1,3 +1,5 @@
++#include <esp_timer.h>
++#include "src/display/lv_display_private.h"
+ #include "wifi_board.h"
+ #include "display/lcd_display.h"
+ #include "esp_lcd_co5300.h"
+@@ -17,14 +19,35 @@
+ #include <esp_ota_ops.h>
+ #include <esp_partition.h>
+ #include <esp_system.h>
++#include <esp_random.h>
++#include <esp_mac.h>
+ #include <driver/i2c_master.h>
+ #include <driver/spi_master.h>
+ #include "esp_io_expander_tca9554.h"
+ #include "settings.h"
++#include "assets/lang_config.h"
++
++#include <cstring>
++#include <map>
++#include <algorithm>
++#include <esp_heap_caps.h>
++#include "display/lvgl_display/lvgl_theme.h"
+ 
+ #include <esp_lcd_touch_cst816s.h>
+ #include <esp_lvgl_port.h>
+ #include <lvgl.h>
++#include "src/draw/lv_image_decoder_private.h"
++#include "muse_console.h"
++#include "muse_panels.h"
++#include <numeric>
++#include <wifi_manager.h>
++
++// Nayuki's qrcodegen, already linked in by esp_emote_gfx (LVGL's own copy would clash with it).
++extern "C" {
++bool qrcodegen_encodeText(const char* text, uint8_t temp[], uint8_t qrcode[], int ecl, int min_version, int max_version, int mask, bool boost_ecl);
++int qrcodegen_getSize(const uint8_t qrcode[]);
++bool qrcodegen_getModule(const uint8_t qrcode[], int x, int y);
++}
+ 
+ #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
+ 
+@@ -56,23 +79,46 @@ public:
+         WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
+     }
+ 
++    // A battery is connected (status register 0x00, bit 3).
++    bool HasBattery() { return (ReadReg(0x00) & 0x08) != 0; }
++
+     void EnablePowerButtonShortPressIrq() {
+         ClearIrqStatus();
+-        WriteReg(0x41, ReadReg(0x41) | 0x08); // Enable AXP2101 PWRON short press IRQ
++        // The bus can be busy just after a reset: try a few times, and go on without the IRQ rather than abort.
++        for (int attempt = 0; attempt < 5; attempt++) {
++            uint8_t reg = 0x41, value = 0;
++            if (i2c_master_transmit_receive(i2c_device_, &reg, 1, &value, 1, 100) == ESP_OK) {
++                uint8_t enable[2] = {0x41, (uint8_t)(value | 0x08)};   // PWRON short press IRQ
++                if (i2c_master_transmit(i2c_device_, enable, 2, 100) == ESP_OK) return;
++            }
++            vTaskDelay(pdMS_TO_TICKS(20));
++        }
++        ESP_LOGW("Pmic", "Power button IRQ not enabled: the bus did not answer");
+     }
+ 
+     bool ConsumePowerButtonShortPressIrq() {
+-        uint8_t status = ReadReg(0x49);
++        // Polled every 100 ms on a bus the touch panel shares: a read that
++        // times out is tried again next time, not a reboot (ReadReg aborts).
++        uint8_t reg = 0x49, status = 0;
++        if (i2c_master_transmit_receive(i2c_device_, &reg, 1, &status, 1, 100) != ESP_OK) {
++            return false;
++        }
+         if (status != 0) {
+-            WriteReg(0x49, status);
++            uint8_t clear[2] = {0x49, status};
++            i2c_master_transmit(i2c_device_, clear, 2, 100);
+         }
+         return (status & 0x08) != 0;
+     }
+ 
+     void ClearIrqStatus() {
+-        WriteReg(0x48, 0xff);
+-        WriteReg(0x49, 0xff);
+-        WriteReg(0x4a, 0xff);
++        // The chip sometimes refuses these writes just after a reset; stale
++        // IRQ bits are harmless, a reboot loop is not (WriteReg aborts).
++        for (uint8_t reg : {0x48, 0x49, 0x4a}) {
++            uint8_t clear[2] = {reg, 0xff};
++            for (int attempt = 0; attempt < 3 && i2c_master_transmit(i2c_device_, clear, 2, 100) != ESP_OK; attempt++) {
++                vTaskDelay(pdMS_TO_TICKS(10));
++            }
++        }
+     }
+ };
+ 
+@@ -125,6 +171,952 @@ public:
+         DisplayLockGuard lock(this);
+         lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
+         lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
++        // The panel's corners are rounded: bring the Wi-Fi and battery icons down and in.
++        if (top_bar_ != nullptr) {
++            lv_obj_set_style_pad_top(top_bar_, 22, 0);
++            lv_obj_set_style_pad_left(top_bar_, LV_HOR_RES * 0.12, 0);
++            lv_obj_set_style_pad_right(top_bar_, LV_HOR_RES * 0.12, 0);
++        }
++        lv_obj_set_style_pad_top(status_bar_, 22, 0);
++        SetupMuseFace();
++    }
++
++    // The face follows Muse's (Meta's muse-gadget-sdk): a red ring at the
++    // screen's edge while the mic is open, no "Listening" text; a breathing
++    // dot at the top while thinking (purple) and answering (green); while it
++    // answers, the character eases up and shrinks and the reply shows under it.
++    virtual void SetStatus(const char* status) override {
++        // The clock (HH:MM, each minute while idle, as it is while an approval waits) never takes the approval off the screen.
++        bool clock = strlen(status) == 5 && isdigit((unsigned char)status[0]) && status[2] == ':';
++        if (clock && approving_) return;
++        bool idle = strcmp(status, Lang::Strings::STANDBY) == 0;
++        bool listening = strcmp(status, Lang::Strings::LISTENING) == 0;
++        bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
++        SpiLcdDisplay::SetStatus(idle ? "Ready" : (listening || speaking) ? "" : status);
++        DisplayLockGuard lock(this);
++        if (ring_ == nullptr) return;
++        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
++        // An approval waits: Approve and Deny stay up through what is said, until a tap, an answer, or another alert.
++        bool approve = strcmp(status, "Approve?") == 0;
++        ShowWifiQr(strcmp(status, Lang::Strings::WIFI_CONFIG_MODE) == 0);
++        if (approve || (!idle && !listening && !speaking && strcmp(status, Lang::Strings::CONNECTING) != 0)) ShowApprove(approve);
++        if (idle || listening) panels_.chat.Turn();
++        speaking_ = speaking;
++        idle_ = idle || clock;   // the clock shows only while it waits
++        if (idle_) Behave(Act::Stand);
++        else if (listening || speaking || approve) Behave(Act::Home);
++        if (listening) {
++            Phase(true, 0, false);
++            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
++        } else if (speaking) {
++            Phase(false, 0x6FF0BF, false);
++        } else {
++            Phase(false, 0, approving_);   // an approval keeps the character up, clear of its words and buttons
++        }
++    }
++
++    bool Back() { return panels_.Back(); }
++
++    // The screen as the panel shows it, the top layer (sheets, the ring, the
++    // dot) blended over the face: raw RGB565, rows top to bottom.
++    bool Snapshot(std::string& out, uint32_t& w, uint32_t& h) {
++        DisplayLockGuard lock(this);
++        lv_draw_buf_t* face = lv_snapshot_take(lv_screen_active(), LV_COLOR_FORMAT_RGB565);
++        if (face == nullptr) return false;
++        w = face->header.w;
++        h = face->header.h;
++        out.resize(w * h * 2);
++        for (uint32_t y = 0; y < h; y++) memcpy(&out[y * w * 2], face->data + y * face->header.stride, w * 2);
++        lv_draw_buf_destroy(face);
++        lv_draw_buf_t* top = lv_snapshot_take(lv_layer_top(), LV_COLOR_FORMAT_ARGB8888);
++        if (top == nullptr) return true;
++        for (uint32_t y = 0; y < h && y < top->header.h; y++) {
++            for (uint32_t x = 0; x < w && x < top->header.w; x++) {
++                const uint8_t* t = top->data + y * top->header.stride + x * 4;   // B, G, R, A
++                if (t[3] == 0) continue;
++                uint16_t c;
++                memcpy(&c, &out[(y * w + x) * 2], 2);
++                uint32_t r = (c >> 11) * 255 / 31, g = ((c >> 5) & 63) * 255 / 63, b = (c & 31) * 255 / 31, a = t[3];
++                r = (t[2] * a + r * (255 - a)) / 255;
++                g = (t[1] * a + g * (255 - a)) / 255;
++                b = (t[0] * a + b * (255 - a)) / 255;
++                c = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
++                memcpy(&out[(y * w + x) * 2], &c, 2);
++            }
++        }
++        lv_draw_buf_destroy(top);
++        return true;
++    }
++
++    // The QA console's commands (muse_console.h): show <sheet>, status
++    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
++    // tap <approve|deny>.
++    // Frame pacing, for "perf" on the QA console: when each frame started rendering, and how long it took.
++    // The loop too: a timer at the refresh period runs beside the animations; how often it got its turn while
++    // anything animated is how often an animation could step (fps), counting frames that never came.
++    struct Perf { int64_t prev = 0, last = 0, began = 0, waitAt = 0, waited = 0, loopLast = 0, animUs = 0; uint16_t trace[40][3] = {}; uint32_t n = 0, px = 0; uint32_t flushes = 0, mostFlushes = 0, mostWait = 0, frames = 0, late = 0, gap = 0, slowest = 0, buckets[4] = {0, 0, 0, 0}, animLoops = 0, loopLate = 0, loopWorst = 0; int64_t since = 0; uint16_t lateAt[8][2] = {}; uint32_t resampleUs = 0; };
++    Perf perf_;
++    static void PerfTick(lv_timer_t* t) {
++        auto* p = static_cast<Perf*>(lv_timer_get_user_data(t));
++        int64_t now = esp_timer_get_time();
++        if (p->loopLast != 0 && lv_anim_count_running() > 0) {
++            int64_t us = now - p->loopLast;
++            p->animLoops++;
++            p->animUs += us;
++            if (us > 16700) {   // slower than 60 fps: when (ms into the window) and how long
++                if (p->loopLate < 8) { p->lateAt[p->loopLate][0] = (now - p->since) / 1000; p->lateAt[p->loopLate][1] = us / 1000; }
++                p->loopLate++;
++            }
++            if (us / 1000 > p->loopWorst) p->loopWorst = us / 1000;
++        }
++        p->loopLast = now;
++    }
++    static void PerfEvent(lv_event_t* e) {
++        auto* p = static_cast<Perf*>(lv_event_get_user_data(e));
++        int64_t now = esp_timer_get_time();
++        auto code = lv_event_get_code(e);
++        if (code == LV_EVENT_FLUSH_START) { p->flushes++; return; }
++        if (code == LV_EVENT_FLUSH_WAIT_START) { p->waitAt = now; return; }
++        if (code == LV_EVENT_FLUSH_WAIT_FINISH) { if (p->waitAt) p->waited += now - p->waitAt; p->waitAt = 0; return; }
++        if (code == LV_EVENT_RENDER_START) {
++            p->flushes = 0;
++            p->waited = 0;
++            auto* d = lv_display_get_default();
++            uint32_t px = 0;
++            for (uint32_t i = 0; i < d->inv_p; i++) if (!d->inv_area_joined[i]) px += lv_area_get_size(&d->inv_areas[i]);
++            p->px = px / 1000;
++            if (p->last != 0) {
++                uint32_t ms = (now - p->last) / 1000;
++                p->buckets[ms <= 18 ? 0 : ms <= 25 ? 1 : ms <= 40 ? 2 : 3]++;
++                if (ms > p->gap && ms < 200) p->gap = ms;   // longer is an idle screen, not a stall
++            }
++            p->prev = p->last;
++            p->last = p->began = now;
++            p->frames++;
++        } else if (p->began != 0) {
++            uint32_t ms = (now - p->began) / 1000;
++            if (ms > p->slowest) p->slowest = ms;
++            if (ms > 16) p->late++;
++            if (p->n < 40) { p->trace[p->n][0] = p->prev ? (p->began - p->prev) / 1000 : 0; p->trace[p->n][1] = ms; p->trace[p->n][2] = p->px; p->n++; }
++            if (p->flushes > p->mostFlushes) p->mostFlushes = p->flushes;
++            if (p->waited / 1000 > p->mostWait) p->mostWait = p->waited / 1000;
++            p->began = 0;
++        }
++    }
++
++    // A finger for the QA console: pressed a little before the middle, it moves 180 px in 9 reads, then lifts.
++    struct Swipe { lv_indev_t* indev = nullptr; int step = -1, dx = 0, dy = 0; lv_point_t at = {0, 0}; };
++    Swipe swipe_;
++    void Finger(int dx, int dy) {
++        if (swipe_.indev == nullptr) {
++            swipe_.indev = lv_indev_create();
++            lv_indev_set_type(swipe_.indev, LV_INDEV_TYPE_POINTER);
++            lv_indev_set_display(swipe_.indev, lv_display_get_default());
++            lv_indev_set_user_data(swipe_.indev, &swipe_);
++            lv_indev_set_read_cb(swipe_.indev, [](lv_indev_t* indev, lv_indev_data_t* data) {
++                auto* f = static_cast<Swipe*>(lv_indev_get_user_data(indev));
++                if (f->step >= 0 && f->step <= 9) {
++                    f->at.x = LV_HOR_RES / 2 + f->dx * (f->step * 20 - 90);
++                    f->at.y = LV_VER_RES / 2 + f->dy * (f->step * 20 - 90);
++                }
++                data->point = f->at;
++                data->state = f->step >= 0 && f->step <= 9 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
++                if (f->step >= 0) f->step = f->step < 10 ? f->step + 1 : -1;
++            });
++        }
++        swipe_.dx = dx;
++        swipe_.dy = dy;
++        swipe_.step = 0;
++    }
++
++    std::string Qa(const std::string& line) {
++        auto space = line.find(' ');
++        std::string verb = line.substr(0, space), rest = space == std::string::npos ? "" : line.substr(space + 1);
++        if (verb == "perf") {   // "perf" reports and starts again
++            DisplayLockGuard lock(this);
++            static bool hooked = false;
++            if (!hooked) {
++                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_START, &perf_);
++                lv_display_add_event_cb(lv_display_get_default(), PerfEvent, LV_EVENT_RENDER_READY, &perf_);
++                for (auto c : {LV_EVENT_FLUSH_START, LV_EVENT_FLUSH_WAIT_START, LV_EVENT_FLUSH_WAIT_FINISH}) lv_display_add_event_cb(lv_display_get_default(), PerfEvent, c, &perf_);
++                lv_timer_create(PerfTick, LV_DEF_REFR_PERIOD, &perf_);
++                hooked = true;
++            }
++            char out[420];
++            auto& p = perf_;
++            uint32_t fps10 = p.animUs > 0 ? (uint32_t)(p.animLoops * 10000000LL / p.animUs) : 0;
++            snprintf(out, sizeof out, "frames %lu  interval<=18 %lu  <=25 %lu  <=40 %lu  >40 %lu  worst-gap %lums  slowest-render %lums  over16 %lu  most-flushes %lu  most-wait %lums  psram-free %uK  faces-ready %u",
++                     (unsigned long)p.frames, (unsigned long)p.buckets[0], (unsigned long)p.buckets[1], (unsigned long)p.buckets[2], (unsigned long)p.buckets[3],
++                     (unsigned long)p.gap, (unsigned long)p.slowest, (unsigned long)p.late, (unsigned long)p.mostFlushes, (unsigned long)p.mostWait, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), (unsigned)flat_.size());
++            snprintf(out + strlen(out), sizeof out - strlen(out), "  fps %lu.%lu  loop-late %lu/%lu  loop-worst %lums  internal-free %uK",
++                     (unsigned long)(fps10 / 10), (unsigned long)(fps10 % 10), (unsigned long)p.loopLate, (unsigned long)p.animLoops, (unsigned long)p.loopWorst,
++                     (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
++            std::string all = out;
++            all += "  resample " + std::to_string(p.resampleUs) + "us  late-at";
++            for (uint32_t i = 0; i < p.loopLate && i < 8; i++) all += " " + std::to_string(p.lateAt[i][0]) + ":" + std::to_string(p.lateAt[i][1]);
++            for (uint32_t i = 0; i < p.n; i++) all += " | " + std::to_string(p.trace[i][0]) + "/" + std::to_string(p.trace[i][1]) + "/" + std::to_string(p.trace[i][2]);
++            perf_ = Perf{};
++            perf_.loopLast = perf_.since = esp_timer_get_time();
++            return all;
++        }
++        if (verb == "status") {
++            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
++            SetStatus(status);
++            return "ok";
++        }
++        if (verb == "chat") {
++            auto cut = rest.find(' ');
++            // "\n" in the line is a line break, as the hub sends an approval's lines.
++            std::string said = cut == std::string::npos ? "" : rest.substr(cut + 1);
++            for (size_t at; (at = said.find("\\n")) != std::string::npos;) said.replace(at, 2, "\n");
++            SetChatMessage(rest.substr(0, cut).c_str(), said.c_str());
++            return "ok";
++        }
++        if (verb == "emotion") {
++            SetEmotion(rest.c_str());
++            return "ok";
++        }
++        DisplayLockGuard lock(this);
++        if (verb == "wander" || verb == "blink") {   // now, not when it comes
++            (verb == "wander" ? wander_at_ : blink_at_) = 1;
++            return "ok";
++        }
++        if (verb == "show" && panels_.Qa(rest)) return "ok";
++        if (verb == "swipe" && (rest == "up" || rest == "down" || rest == "left" || rest == "right")) {   // as a finger would, through LVGL's own gestures
++            Finger(rest == "right" ? 1 : rest == "left" ? -1 : 0, rest == "down" ? 1 : rest == "up" ? -1 : 0);
++            return "ok";
++        }
++        if (verb == "tap" && (rest == "approve" || rest == "deny")) {   // as a finger on the button would
++            ShowApprove(false);
++            Application::GetInstance().SendTappedWord(rest);
++            return "ok";
++        }
++        return "unknown: " + line;
++    }
++
++    virtual void SetChatMessage(const char* role, const char* content) override {
++        DisplayLockGuard lock(this);   // held across the base's (it is recursive): no frame shows the words it shows and this hides
++        SpiLcdDisplay::SetChatMessage(role, content);
++        bool user = strcmp(role, "user") == 0;
++        // A conversation is not written on the face (swipe down for the chat); the charm's own notes are.
++        said_ = strcmp(role, "system") == 0 && content != nullptr && content[0] != '\0';
++        if (!said_ && bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
++        // An approval's words go on its card, not across the bottom of the screen.
++        if (approving_ && strcmp(role, "system") == 0 && content != nullptr) FillApproveCard(content);
++        // Whatever is said meanwhile stays off the card: the bottom bar comes back when it is answered.
++        if (approving_ && approve_steps_ == nullptr && bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
++        if (user && content != nullptr && content[0] != '\0') ShowApprove(false);   // answered by voice
++        // Only what is said in a conversation is kept: not the hint at boot.
++        if (user || speaking_) panels_.chat.Record(role, content);
++        if (chat_message_label_ != nullptr) {
++            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(user ? 0x8C8A99 : 0xD8D2FF), 0);
++            // At most five lines, ending in dots: a long sentence never reaches up over the character.
++            int lines5 = 5 * lv_font_get_line_height(lv_obj_get_style_text_font(chat_message_label_, LV_PART_MAIN));
++            if (lv_obj_get_style_max_height(chat_message_label_, LV_PART_MAIN) != lines5) {
++                lv_obj_set_style_max_height(chat_message_label_, lines5, 0);
++                lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_MODE_DOTS);
++            }
++        }
++        // The words heard: the mic is done, and the answer is being thought of.
++        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
++            Phase(false, 0xE07BFF, false);
++            Behave(Act::Pace);
++        }
++    }
++
++private:
++    lv_obj_t* ring_ = nullptr;
++    lv_obj_t* rings_[4] = {};
++    lv_obj_t* dot_ = nullptr;
++    lv_obj_t* approve_bar_ = nullptr;
++    bool approving_ = false;
++
++    // Approve and Deny for an approval waiting on the hub (the "Approve?" alert). A tap
++    // answers it as the words "approve" or "deny" would, and reconnects if it must.
++    void SetupApproveBar() {
++        approve_bar_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(approve_bar_);
++        lv_obj_set_size(approve_bar_, LV_HOR_RES * 84 / 100, 64);
++        lv_obj_align(approve_bar_, LV_ALIGN_BOTTOM_MID, 0, -30);
++        lv_obj_set_flex_flow(approve_bar_, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(approve_bar_, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_remove_flag(approve_bar_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(approve_bar_, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_set_style_text_font(approve_bar_, &font_noto_sans_basic_20_4, 0);
++        lv_obj_set_style_text_color(approve_bar_, lv_color_hex(muse::kText), 0);
++        int w = LV_HOR_RES * 41 / 100;
++        muse::Button(approve_bar_, MATERIAL_SYMBOLS_CLOSE, "Deny", w, 64, OnApproveTap, this);
++        lv_obj_t* yes = muse::Button(approve_bar_, MATERIAL_SYMBOLS_CHECK, "Approve", w, 64, OnApproveTap, this);
++        lv_obj_set_style_bg_color(yes, lv_color_hex(0x3A2F66), 0);
++        lv_obj_add_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++    static void OnApproveTap(lv_event_t* e) {
++        auto* self = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++        bool approve = lv_obj_get_index(lv_event_get_current_target_obj(e)) == 1;
++        self->ShowApprove(false);
++        Application::GetInstance().SendTappedWord(approve ? "approve" : "deny");
++    }
++
++    // The buttons, and the question moving up over them, each come in a frame of their own once
++    // the character has eased up: all three in one frame took 18-30 ms, a dropped frame.
++    lv_timer_t* approve_steps_ = nullptr;
++    void ShowApprove(bool on) {
++        if (approve_bar_ == nullptr) return;
++        if (approve_steps_ != nullptr) {
++            lv_timer_delete(approve_steps_);
++            approve_steps_ = nullptr;
++        }
++        approving_ = on;
++        if (!on || !lv_obj_has_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
++            lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
++            QuestionOnCard(on);
++            return;
++        }
++        // The buttons come in after the character has moved up, and the card one frame later: never all in one frame.
++        approve_steps_ = lv_timer_create([](lv_timer_t* t) {
++            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            if (lv_obj_has_flag(self->approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
++                lv_obj_remove_flag(self->approve_bar_, LV_OBJ_FLAG_HIDDEN);
++                lv_timer_set_period(t, LV_DEF_REFR_PERIOD);
++                return;
++            }
++            self->QuestionOnCard(true);
++            self->approve_steps_ = nullptr;
++            lv_timer_delete(t);
++        }, up_ ? 0 : 320, this);   // the ease up takes 300 ms
++    }
++
++    // The card holds the question while it waits; the subtitles come back after.
++    void QuestionOnCard(bool on) {
++        if (approve_card_ != nullptr) lv_obj_set_flag(approve_card_, LV_OBJ_FLAG_HIDDEN, !on);
++        if (bottom_bar_ != nullptr) lv_obj_set_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN, on || !said_);
++    }
++    bool said_ = false;   // the bottom line holds the charm's own note, not the conversation
++
++    // Its set-up hotspot as a QR code: a phone's camera joins it, and the
++    // phone opens the set-up page by itself (the hotspot answers every
++    // address with it), where you pick your Wi-Fi and type its password.
++    lv_obj_t* wifi_qr_ = nullptr;
++    lv_image_dsc_t qr_ = {};
++
++    // The code as an RGB565 image: black modules on white, 6 px each, with the
++    // four-module white margin a camera needs.
++    bool QrImage(const std::string& text) {
++        static uint8_t code[qr_bytes], temp[qr_bytes];
++        if (!qrcodegen_encodeText(text.c_str(), temp, code, 0, 1, 10, -1, true)) return false;
++        int n = qrcodegen_getSize(code), unit = 6, side = (n + 8) * unit;
++        heap_caps_free(const_cast<uint8_t*>(qr_.data));
++        auto* px = static_cast<uint16_t*>(heap_caps_malloc(side * side * 2, MALLOC_CAP_SPIRAM));
++        if (px == nullptr) return false;
++        for (int y = 0; y < side; y++) {
++            for (int x = 0; x < side; x++) {
++                int mx = x / unit - 4, my = y / unit - 4;
++                bool dark = mx >= 0 && my >= 0 && mx < n && my < n && qrcodegen_getModule(code, mx, my);
++                px[y * side + x] = dark ? 0x0000 : 0xFFFF;
++            }
++        }
++        lv_image_cache_drop(&qr_);
++        qr_ = lv_image_dsc_t{};
++        qr_.header.magic = LV_IMAGE_HEADER_MAGIC;
++        qr_.header.cf = LV_COLOR_FORMAT_RGB565;
++        qr_.header.w = side;
++        qr_.header.h = side;
++        qr_.header.stride = side * 2;
++        qr_.data_size = side * side * 2;
++        qr_.data = reinterpret_cast<const uint8_t*>(px);
++        return true;
++    }
++    static constexpr size_t qr_bytes = ((10 * 4 + 17) * (10 * 4 + 17) + 7) / 8 + 1;   // up to version 10
++    void ShowWifiQr(bool on) {
++        if (!on) {
++            if (wifi_qr_ != nullptr) lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++            return;
++        }
++        std::string ssid = WifiManager::GetInstance().GetApSsid();
++        if (ssid.empty()) {   // not started yet: the name it will have (WifiBoard's prefix and the MAC)
++            uint8_t mac[6] = {};
++            esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
++            char name[32];
++            snprintf(name, sizeof(name), "Xiaozhi-%02X%02X", mac[4], mac[5]);
++            ssid = name;
++        }
++        if (wifi_qr_ == nullptr) {
++            wifi_qr_ = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(wifi_qr_);
++            lv_obj_set_size(wifi_qr_, LV_HOR_RES, LV_VER_RES);
++            lv_obj_set_style_bg_color(wifi_qr_, lv_color_black(), 0);
++            lv_obj_set_style_bg_opa(wifi_qr_, LV_OPA_COVER, 0);
++            lv_obj_set_flex_flow(wifi_qr_, LV_FLEX_FLOW_COLUMN);
++            lv_obj_set_flex_align(wifi_qr_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_row(wifi_qr_, 14, 0);
++            lv_obj_t* title = lv_label_create(wifi_qr_);
++            lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_style_text_color(title, lv_color_white(), 0);
++            lv_label_set_text(title, "Set up Wi-Fi");
++            lv_image_create(wifi_qr_);
++            lv_obj_t* how = lv_label_create(wifi_qr_);
++            lv_obj_set_width(how, LV_HOR_RES * 8 / 10);
++            lv_obj_set_style_text_font(how, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_style_text_color(how, lv_color_hex(0xB8B5C8), 0);
++            lv_obj_set_style_text_align(how, LV_TEXT_ALIGN_CENTER, 0);
++            lv_label_set_long_mode(how, LV_LABEL_LONG_MODE_WRAP);
++        }
++        std::string join = "WIFI:T:nopass;S:" + ssid + ";;";
++        if (QrImage(join)) lv_image_set_src(lv_obj_get_child(wifi_qr_, 1), &qr_);
++        lv_label_set_text_fmt(lv_obj_get_child(wifi_qr_, 2), "Scan with your phone's camera, then pick your Wi-Fi.\nOr join %s", ssid.c_str());
++        lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
++    // when it cannot), what it does in white, and why, dimmer. The hub sends them as lines.
++    lv_obj_t* approve_card_ = nullptr;
++    lv_obj_t* approve_tag_ = nullptr;
++    lv_obj_t* approve_what_ = nullptr;
++    lv_obj_t* approve_why_ = nullptr;
++
++    void SetupApproveCard() {
++        approve_card_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(approve_card_);
++        lv_obj_set_size(approve_card_, LV_HOR_RES * 88 / 100, LV_SIZE_CONTENT);
++        lv_obj_align(approve_card_, LV_ALIGN_BOTTOM_MID, 0, -106);
++        lv_obj_set_flex_flow(approve_card_, LV_FLEX_FLOW_COLUMN);
++        lv_obj_set_flex_align(approve_card_, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_set_style_pad_row(approve_card_, 6, 0);
++        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_set_style_text_font(approve_card_, &font_noto_sans_basic_20_4, 0);
++        approve_tag_ = lv_label_create(approve_card_);
++        lv_obj_set_style_radius(approve_tag_, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(approve_tag_, LV_OPA_COVER, 0);
++        lv_obj_set_style_pad_hor(approve_tag_, 14, 0);
++        lv_obj_set_style_pad_ver(approve_tag_, 3, 0);
++        auto line = [&](uint32_t color, int lines) {
++            lv_obj_t* l = lv_label_create(approve_card_);
++            lv_obj_set_width(l, lv_pct(100));
++            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++            lv_obj_set_height(l, lines * lv_font_get_line_height(&font_noto_sans_basic_20_4));
++            lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
++            return l;
++        };
++        approve_what_ = line(muse::kText, 2);
++        approve_why_ = line(muse::kDim, 1);
++        lv_obj_add_flag(approve_card_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++    void FillApproveCard(const char* content) {
++        if (approve_card_ == nullptr) return;
++        std::string text(content), parts[3];
++        int n = 0;
++        for (size_t at = 0; n < 3; n++) {
++            size_t end = text.find('\n', at);
++            parts[n] = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
++            if (end == std::string::npos) { n++; break; }
++            at = end + 1;
++        }
++        bool tagged = parts[0] == "Cannot be undone" || parts[0] == "Can be undone";
++        bool undoable = parts[0] == "Can be undone";
++        lv_obj_set_flag(approve_tag_, LV_OBJ_FLAG_HIDDEN, !tagged);
++        if (tagged) {
++            lv_label_set_text(approve_tag_, parts[0].c_str());
++            lv_obj_set_style_text_color(approve_tag_, lv_color_hex(undoable ? 0x6FF0BF : 0xFFB547), 0);
++            lv_obj_set_style_bg_color(approve_tag_, lv_color_hex(undoable ? 0x12301F : 0x3A2610), 0);
++        }
++        const std::string& what = tagged ? parts[1] : parts[0];
++        const std::string& why = tagged ? parts[2] : parts[1];
++        lv_label_set_text(approve_what_, what.c_str());
++        lv_label_set_text(approve_why_, why.c_str());
++        lv_obj_set_flag(approve_why_, LV_OBJ_FLAG_HIDDEN, why.empty());
++    }
++    bool speaking_ = false;
++    bool idle_ = true;
++    bool up_ = false;
++    muse::Panels panels_;
++
++    void SetupMuseFace() {
++        DisplayLockGuard lock(this);
++        int edge = LV_HOR_RES * 22 / 1000;   // 2.2% of the short side, as Muse's ring
++        // Four windows along the edges onto one rounded border: shown or hidden, only they redraw
++        // (about 50K pixels), not the whole screen under one border (165K, 26 ms: a dropped frame).
++        int band = 48;   // the corner's radius (44), and a little
++        const lv_area_t windows[4] = {{0, 0, LV_HOR_RES, band}, {0, LV_VER_RES - band, LV_HOR_RES, band},
++                                      {0, band, edge, LV_VER_RES - 2 * band}, {LV_HOR_RES - edge, band, edge, LV_VER_RES - 2 * band}};   // x, y, w, h
++        ring_ = lv_obj_create(lv_layer_top());   // holds nothing: never shown, only the first window's place in the layer
++        lv_obj_remove_style_all(ring_);
++        lv_obj_set_size(ring_, 0, 0);
++        for (int i = 0; i < 4; i++) {
++            lv_obj_t* w = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(w);
++            lv_obj_set_pos(w, windows[i].x1, windows[i].y1);
++            lv_obj_set_size(w, windows[i].x2, windows[i].y2);
++            lv_obj_remove_flag(w, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
++            lv_obj_add_flag(w, LV_OBJ_FLAG_HIDDEN);
++            lv_obj_t* border = lv_obj_create(w);   // the whole screen's border, clipped to the window
++            lv_obj_remove_style_all(border);
++            lv_obj_set_size(border, LV_HOR_RES, LV_VER_RES);
++            lv_obj_set_pos(border, -windows[i].x1, -windows[i].y1);
++            lv_obj_set_style_radius(border, 44, 0);   // the panel's rounded corners
++            lv_obj_set_style_border_width(border, edge, 0);
++            lv_obj_set_style_border_color(border, lv_color_hex(0xE53935), 0);
++            lv_obj_set_style_border_opa(border, LV_OPA_COVER, 0);
++            lv_obj_remove_flag(border, LV_OBJ_FLAG_CLICKABLE);
++            rings_[i] = w;
++        }
++
++        dot_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(dot_);
++        lv_obj_set_size(dot_, 14, 14);
++        lv_obj_set_style_radius(dot_, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(dot_, LV_OPA_COVER, 0);
++        lv_obj_align(dot_, LV_ALIGN_TOP_MID, 0, 30);
++        lv_obj_add_flag(dot_, LV_OBJ_FLAG_HIDDEN);
++
++        // The reply reads on black, in Muse's caption colour, clear of the corners.
++        if (bottom_bar_ != nullptr) {
++            lv_obj_set_style_bg_opa(bottom_bar_, LV_OPA_TRANSP, 0);
++            lv_obj_set_style_pad_bottom(bottom_bar_, 36, 0);
++            lv_obj_set_style_pad_hor(bottom_bar_, LV_HOR_RES / 10, 0);
++        }
++        if (chat_message_label_ != nullptr) {
++            lv_obj_set_width(chat_message_label_, LV_HOR_RES * 8 / 10);
++            // Muse's captions are small (16 px): 20 px here, not the 30 px text font.
++            lv_obj_set_style_text_font(chat_message_label_, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_style_text_color(chat_message_label_, lv_color_hex(0xD8D2FF), 0);
++        }
++        // The state row, as Muse's: small, and between the corner icons ("Waiting for you"
++        // ran into the Wi-Fi icon at 30 px and 75% wide).
++        for (lv_obj_t* label : {status_label_, notification_label_}) {
++            if (label == nullptr) continue;
++            lv_obj_set_style_text_font(label, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_size(label, LV_HOR_RES / 2, lv_font_get_line_height(&font_noto_sans_basic_20_4));   // one line, or dots
++            lv_label_set_long_mode(label, LV_LABEL_LONG_MODE_DOTS);
++        }
++        // The character bobs past its box: nothing on the face scrolls, and
++        // no scrollbar flashes as it moves.
++        for (lv_obj_t* o : {lv_screen_active(), container_, emoji_box_, content_, bottom_bar_}) {
++            if (o == nullptr) continue;
++            if (o != bottom_bar_) lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE);
++            lv_obj_set_scrollbar_mode(o, LV_SCROLLBAR_MODE_OFF);
++        }
++        // Scaled only while it eases up or down (at rest it is a flattened copy at its own size):
++        // without smoothing that is several times cheaper, and nobody sees it in 300 ms of motion.
++        if (emoji_image_ != nullptr) lv_image_set_antialias(emoji_image_, false);
++        if (emoji_box_ != nullptr) lv_obj_set_width(emoji_box_, LV_HOR_RES);   // the screen's width: it walks off the sides, not out of its box
++        Cast();
++        life_ = lv_timer_create(Live, 40, this);
++        SetupApproveBar();
++        SetupApproveCard();
++        panels_.Setup();
++        panels_.onFace = [this](bool shown) {
++            // Still under a sheet: each step would redraw beneath it.
++            alive_ = shown;
++            if (!shown) Halt();
++            else Settle();
++            PrepareEmotions();
++    };
++        PrepareEmotions();
++    }
++
++    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
++
++    // The character's size: 256 is full; 160 while it answers. Scaling is
++    // costly on this chip, so it runs only for the 300 ms move: at either
++    // end the image is a copy made at that size, shown unscaled.
++    int32_t base_ = 256;
++    static constexpr int32_t kSmall = 160;
++    void ApplyScale() {
++        if (emoji_image_ == nullptr) return;
++        auto found = FlatFor(lv_image_get_src(emoji_image_));
++        if (found == nullptr) {
++            lv_image_set_scale(emoji_image_, base_);
++            return;
++        }
++        // In between, a copy resampled at this frame's size, shown unscaled: LVGL's own
++        // scaling took 25-40 ms a frame here, the copy at most 5 ms.
++        const lv_image_dsc_t* want = base_ == kSmall ? found->small : base_ == 256 ? found->full : Resampled(found, base_);
++        if (want == nullptr) want = found->full;   // no room for it: LVGL scales, as before
++        if (lv_image_get_src(emoji_image_) != want) lv_image_set_src(emoji_image_, want);
++        lv_image_set_scale(emoji_image_, want == found->full ? base_ : 256);
++    }
++
++    // The frame being eased: two headers over one buffer in PSRAM, used in turn so LVGL
++    // sees a new image (and its new size) every frame. Drawn by the LVGL task that writes it.
++    struct Flat;
++    lv_image_dsc_t work_[2] = {};
++    int work_next_ = 0;
++    uint16_t* work_px_ = nullptr;
++    size_t work_cap_ = 0;
++    Flat* working_ = nullptr;
++
++    const lv_image_dsc_t* Resampled(Flat* flat, int32_t scale) {
++        const lv_image_dsc_t* full = flat->full;
++        int fw = full->header.w, fh = full->header.h;
++        int w = std::max(1, (int)(fw * scale / 256)), h = std::max(1, (int)(fh * scale / 256));
++        size_t need = (size_t)fw * fh * 2;
++        if (work_cap_ < need) {
++            heap_caps_free(work_px_);
++            work_px_ = static_cast<uint16_t*>(heap_caps_malloc(need, MALLOC_CAP_SPIRAM));
++            work_cap_ = work_px_ != nullptr ? need : 0;
++            if (work_px_ == nullptr) return nullptr;
++        }
++        int64_t began = esp_timer_get_time();
++        static uint16_t xs[512];
++        if (w > 512) return nullptr;
++        for (int x = 0; x < w; x++) xs[x] = (uint16_t)((x * 2 + 1) * fw / (w * 2));   // nearest, from the pixel's centre
++        auto* src = reinterpret_cast<const uint16_t*>(full->data);
++        for (int y = 0; y < h; y++) {
++            const uint16_t* row = src + (size_t)((y * 2 + 1) * fh / (h * 2)) * fw;
++            uint16_t* out = work_px_ + (size_t)y * w;
++            int x = 0;
++            if (((uintptr_t)out & 2) != 0) out[x] = row[xs[x]], x++;
++            for (auto* pair = reinterpret_cast<uint32_t*>(out + x); x + 1 < w; x += 2) *pair++ = row[xs[x]] | ((uint32_t)row[xs[x + 1]] << 16);   // two pixels a store
++            if (x < w) out[x] = row[xs[x]];
++        }
++        uint32_t took = (uint32_t)(esp_timer_get_time() - began);
++        if (took > perf_.resampleUs) perf_.resampleUs = took;
++        lv_image_dsc_t* dsc = &work_[work_next_];
++        work_next_ ^= 1;
++        lv_image_cache_drop(dsc);
++        *dsc = lv_image_dsc_t{};
++        dsc->header.magic = LV_IMAGE_HEADER_MAGIC;
++        dsc->header.cf = LV_COLOR_FORMAT_RGB565;
++        dsc->header.w = w;
++        dsc->header.h = h;
++        dsc->header.stride = w * 2;
++        dsc->data_size = w * h * 2;
++        dsc->data = reinterpret_cast<const uint8_t*>(work_px_);
++        working_ = flat;
++        return dsc;
++    }
++
++    // Making room for a reply, t from 0 (full size, centred) to 256 (up and small).
++    static void Ease(void* self, int32_t t) {
++        auto* d = static_cast<CustomLcdDisplay*>(self);
++        lv_obj_set_y(d->emoji_box_, -LV_VER_RES * 18 / 100 * t / 256);
++        d->base_ = 256 - (256 - kSmall) * t / 256;
++        d->ApplyScale();
++    }
++
++    // Alive on the face, not bobbing: it blinks while it waits, now and then
++    // walks off one side and back in from the other, paces while it thinks,
++    // and runs back to the middle when it is called (listening, answering, an
++    // approval). Its poses are the character's own (README.md): blink and
++    // walk-r1/2, walk-l1/2; without them it slides and does not blink. Every
++    // pose is a flattened copy, so a step is a copy, never a decode.
++    enum class Act { Stand, Wander, Pace, Home };
++    Act act_ = Act::Stand;
++    const void* face_ = nullptr;      // the emotion's PNG, as SetEmotion left it
++    const void* neutral_ = nullptr;   // blinks fit only the open eyes
++    // blink, then four steps each way: contact, passing, contact, passing
++    static constexpr const char* kPoses[9] = {"blink", "walk-r1", "walk-r2", "walk-r3", "walk-r4", "walk-l1", "walk-l2", "walk-l3", "walk-l4"};
++    const void* poses_[9] = {};
++    lv_timer_t* life_ = nullptr;
++    bool alive_ = true;
++    int32_t x_ = 0, dir_ = 1, stride_ = 12;
++    uint32_t blink_at_ = 0, blink_end_ = 0, wander_at_ = 0;
++
++    void Cast() {
++        auto faces = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
++        auto find = [&](const char* name) -> const void* { auto* image = faces != nullptr ? faces->GetEmojiImage(name) : nullptr; return image != nullptr && !image->IsGif() ? image->image_dsc() : nullptr; };
++        neutral_ = find("neutral");
++        for (int i = 0; i < 9; i++) poses_[i] = find(kPoses[i]);
++        if (emoji_image_ != nullptr && face_ == nullptr) face_ = lv_image_get_src(emoji_image_);
++    }
++
++    // A pose at the size shown; nothing while it eases up or down, or before the pose is made.
++    void Pose(const void* png) {
++        Flat* flat = png != nullptr ? FlatFor(png) : nullptr;
++        if (emoji_image_ == nullptr || flat == nullptr || lv_anim_get(this, Ease) != nullptr) return;
++        const lv_image_dsc_t* want = base_ == kSmall ? flat->small : flat->full;
++        if (lv_image_get_src(emoji_image_) == want) return;
++        lv_image_set_src(emoji_image_, want);
++        lv_image_set_scale(emoji_image_, 256);
++    }
++
++    // A step at x: the frame follows the distance walked (one every stride_ px), so the feet
++    // never slide; on the passing frames (a leg under it) the body is one pixel-art unit higher.
++    static void Walk(void* self, int32_t x) {
++        auto* d = static_cast<CustomLcdDisplay*>(self);
++        d->x_ = x;
++        int phase = ((x + 100000) / d->stride_) % 4;
++        if (d->dir_ < 0) phase = 3 - phase;   // walking left counts down
++        lv_obj_set_style_translate_x(d->emoji_image_, x, 0);
++        bool passing = phase % 2 == 1 && d->poses_[1] != nullptr;
++        int32_t lift = d->lift_ > 0 ? d->lift_ : LV_VER_RES / 64;
++        lv_obj_set_style_translate_y(d->emoji_image_, passing ? -(d->base_ == kSmall ? lift * kSmall / 256 : lift) : 0, 0);
++        d->Pose(d->poses_[(d->dir_ > 0 ? 1 : 5) + phase]);
++    }
++
++    void Move(int32_t to, int32_t speed, lv_anim_completed_cb_t done) {
++        stride_ = speed > 150 ? 22 : 12;   // a run takes longer steps
++        lv_anim_delete(this, Walk);
++        blink_end_ = 0;
++        dir_ = to >= x_ ? 1 : -1;
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, this);
++        lv_anim_set_exec_cb(&a, Walk);
++        lv_anim_set_values(&a, x_, to);
++        lv_anim_set_duration(&a, std::max<int32_t>(1, std::abs(to - x_) * 1000 / speed));
++        lv_anim_set_completed_cb(&a, done);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);   // it sets off and slows to a stop
++        lv_anim_start(&a);
++    }
++
++    static constexpr int32_t kOff = 368 / 2 + 100, kPace = 36;   // off the 368 px screen
++    void Behave(Act want) {
++        if (emoji_image_ == nullptr || !alive_) return;
++        if (want == Act::Stand && (act_ == Act::Wander || (act_ == Act::Stand && x_ == 0))) return;   // waiting already
++        if (want == Act::Stand) want = Act::Home;   // back to the middle, then it waits
++        if (want == act_) return;
++        act_ = want;
++        if (want == Act::Pace) Move(x_ > 0 ? -kPace : kPace, 45, Paced);
++        else Move(0, 280, Settled);   // a run
++    }
++    static void Paced(lv_anim_t* a) {
++        auto* d = static_cast<CustomLcdDisplay*>(a->var);
++        if (d->act_ == Act::Pace) d->Move(d->x_ > 0 ? -kPace : kPace, 45, Paced);
++    }
++    static void Wandered(lv_anim_t* a) {   // off one side: in from the other
++        auto* d = static_cast<CustomLcdDisplay*>(a->var);
++        Walk(d, -d->x_);
++        d->Move(0, 60, Settled);
++    }
++    static void Settled(lv_anim_t* a) { static_cast<CustomLcdDisplay*>(a->var)->Settle(); }
++    void Settle() {
++        act_ = Act::Stand;
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_y(emoji_image_, 0, 0);
++        Pose(face_);
++        uint32_t now = lv_tick_get();
++        blink_at_ = now + 1200;
++        wander_at_ = now + 20000 + esp_random() % 25000;
++    }
++    void Halt() {
++        lv_anim_delete(this, Walk);
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_x(emoji_image_, 0, 0);
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_y(emoji_image_, 0, 0);
++        x_ = 0;
++        act_ = Act::Stand;
++        blink_end_ = 0;
++        Pose(face_);
++    }
++
++    static void Live(lv_timer_t* t) {
++        auto* d = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++        if (d->neutral_ == nullptr) d->Cast();   // the character's images load after the face is made
++        if (!d->alive_ || d->act_ != Act::Stand) return;
++        uint32_t now = lv_tick_get();
++        if (d->blink_end_ != 0 && now >= d->blink_end_) {
++            d->blink_end_ = 0;
++            d->Pose(d->face_);
++        } else if (d->blink_end_ == 0 && now >= d->blink_at_ && d->face_ == d->neutral_ && d->poses_[0] != nullptr) {
++            d->Pose(d->poses_[0]);
++            d->blink_end_ = now + (d->blink_at_ == 1 ? 1500 : 120);   // held for the QA console's snapshot
++            d->blink_at_ = now + (esp_random() % 5 == 0 ? 260 : 2000 + esp_random() % 3500);   // now and then twice
++        }
++        // Only awake: asleep (power save shows "sleepy") it stays put.
++        if (d->idle_ && d->face_ == d->neutral_ && !d->up_ && !d->approving_ && d->blink_end_ == 0 && now >= d->wander_at_ && d->wander_at_ != 0) {
++            d->act_ = Act::Wander;
++            d->Move(esp_random() % 2 ? kOff : -kOff, 60, Wandered);
++        }
++    }
++
++    // The character as opaque RGB565 over the screen's background, made once
++    // per image at both sizes: a transparent PNG is blended pixel by pixel on
++    // every frame, too slow for 60 fps on this chip; flattened, it is a copy.
++    struct Flat { lv_image_dsc_t* full; lv_image_dsc_t* small; };
++    std::map<const void*, Flat> flat_;
++
++    Flat* FlatFor(const void* shown) {
++        if (working_ != nullptr && (shown == &work_[0] || shown == &work_[1])) return working_;
++        for (auto& [src, flat] : flat_) {
++            if (shown == src || shown == flat.full || shown == flat.small) return &flat;
++        }
++        return nullptr;
++    }
++
++    // ARGB8888 `in` scaled by `scale`/256 (box filter) over `bg`, as RGB565 in PSRAM.
++    static lv_image_dsc_t* Flattened(const lv_draw_buf_t* in, int scale, lv_color_t bg) {
++        int iw = in->header.w, ih = in->header.h;
++        int w = iw * scale / 256, h = ih * scale / 256;
++        auto* px = static_cast<uint16_t*>(heap_caps_malloc(w * h * 2, MALLOC_CAP_SPIRAM));
++        if (px == nullptr) return nullptr;
++        for (int y = 0; y < h; y++) {
++            int y0 = y * ih / h, y1 = std::max(y0 + 1, (y + 1) * ih / h);
++            for (int x = 0; x < w; x++) {
++                int x0 = x * iw / w, x1 = std::max(x0 + 1, (x + 1) * iw / w);
++                uint32_t r = 0, g = 0, b = 0, n = 0;
++                for (int sy = y0; sy < y1; sy++) {
++                    auto* p = reinterpret_cast<const uint8_t*>(in->data + sy * in->header.stride) + x0 * 4;
++                    for (int sx = x0; sx < x1; sx++, p += 4, n++) {   // B, G, R, A
++                        uint32_t a = p[3], na = 255 - a;
++                        r += (p[2] * a + bg.red * na) / 255;
++                        g += (p[1] * a + bg.green * na) / 255;
++                        b += (p[0] * a + bg.blue * na) / 255;
++                    }
++                }
++                r /= n; g /= n; b /= n;
++                px[y * w + x] = (uint16_t)(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
++            }
++        }
++        auto* out = new lv_image_dsc_t{};
++        out->header.magic = LV_IMAGE_HEADER_MAGIC;
++        out->header.cf = LV_COLOR_FORMAT_RGB565;
++        out->header.w = w;
++        out->header.h = h;
++        out->header.stride = w * 2;
++        out->data_size = w * h * 2;
++        out->data = reinterpret_cast<const uint8_t*>(px);
++        return out;
++    }
++
++    // One "pixel" of the character's own art: the step lifts it by that much. Pixel art is
++    // drawn in square blocks, so every run of solid or clear between two edges is a multiple
++    // of the block; their greatest common divisor is it. Smooth or resampled art has no
++    // clean blocks (1), so it lifts by a thirty-second of its height. Runs touching the image's edge are margin.
++    static int32_t PixelUnit(const lv_draw_buf_t* in) {
++        int iw = in->header.w, ih = in->header.h, unit = 0;
++        for (int y = 0; y < ih; y++) {
++            auto* row = reinterpret_cast<const uint8_t*>(in->data + y * in->header.stride);
++            int start = 0;
++            for (int x = 1; x <= iw; x++) {
++                bool edge = x == iw || (row[x * 4 + 3] >= 128) != (row[(x - 1) * 4 + 3] >= 128);
++                if (!edge) continue;
++                if (start > 0 && x < iw) unit = std::gcd(unit, x - start);
++                start = x;
++            }
++        }
++        return unit >= 2 ? unit : std::max(3, ih / 32);
++    }
++    int32_t lift_ = 0;   // set from the first character image decoded
++
++    static void Free(lv_image_dsc_t* image) {
++        if (image == nullptr) return;
++        heap_caps_free(const_cast<uint8_t*>(image->data));
++        delete image;
++    }
++
++    // Decodes a PNG (a few hundred ms on this chip) and keeps it flattened at both sizes.
++    bool FlattenOne(const void* shown) {
++        auto* src = static_cast<const lv_image_dsc_t*>(shown);
++        if (src->data_size < 8 || memcmp(src->data, "\x89PNG", 4) != 0) return false;   // a GIF animates itself
++        lv_image_decoder_dsc_t decoded;
++        if (lv_image_decoder_open(&decoded, src, nullptr) != LV_RESULT_OK) return false;
++        Flat flat{nullptr, nullptr};
++        if (decoded.decoded != nullptr && decoded.decoded->header.cf == LV_COLOR_FORMAT_ARGB8888) {
++            lv_color_t bg = static_cast<LvglTheme*>(current_theme_)->background_color();
++            if (lift_ == 0) lift_ = PixelUnit(decoded.decoded);
++            flat.full = Flattened(decoded.decoded, 256, bg);
++            flat.small = Flattened(decoded.decoded, kSmall, bg);
++        }
++        lv_image_decoder_close(&decoded);
++        lv_image_cache_drop(src);   // the decoded PNG: not needed again once flattened
++        if (flat.full == nullptr || flat.small == nullptr) {
++            Free(flat.full);
++            Free(flat.small);
++            return false;
++        }
++        flat_.emplace(shown, flat);
++        return true;
++    }
++
++    void Flatten() {
++        if (emoji_image_ == nullptr || lv_image_src_get_type(lv_image_get_src(emoji_image_)) != LV_IMAGE_SRC_VARIABLE) return;
++        const void* shown = lv_image_get_src(emoji_image_);
++        if (FlatFor(shown) == nullptr && !FlattenOne(shown)) return;
++        ApplyScale();
++    }
++
++    // Every emotion made ready soon after start, one at a time while it idles,
++    // so a new emotion mid-conversation never stops the screen to decode it.
++    // About 150 KB of PSRAM each, and kept once made: one first shown later would cost the same
++    // memory and stop the screen for 130 ms to decode. It stops only while 768 KB is still free.
++    size_t prepared_ = 0;
++    lv_timer_t* preparing_ = nullptr;
++    void PrepareEmotions() {
++        prepared_ = 0;
++        if (preparing_ != nullptr) return;
++        preparing_ = lv_timer_create([](lv_timer_t* t) {
++            static const char* names[] = {"neutral", "happy", "thinking", "laughing", "funny", "sad", "angry", "crying", "loving", "embarrassed", "surprised",
++                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused",
++                                          "blink", "walk-r1", "walk-r2", "walk-r3", "walk-r4", "walk-l1", "walk-l2", "walk-l3", "walk-l4"};
++            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            auto faces = static_cast<LvglTheme*>(self->current_theme_)->emoji_collection();
++            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 768 * 1024) {
++                auto* image = faces->GetEmojiImage(names[self->prepared_++]);
++                if (image == nullptr || image->IsGif() || self->FlatFor(image->image_dsc()) != nullptr) continue;
++                // Not while it talks, a sheet slides, or the character moves up or down: a decode would stop that.
++                if (self->speaking_ || self->panels_.Moving() || lv_anim_get(self, Ease) != nullptr || lv_anim_get(self, Walk) != nullptr) { self->prepared_--; return; }
++                self->FlattenOne(image->image_dsc());
++                return;
++            }
++            lv_timer_delete(t);
++            self->preparing_ = nullptr;
++        }, 500, this);
++    }
++
++public:
++    virtual bool SetEmotion(const char* emotion) override {
++        // Held across both (the lock is recursive): the PNG the base class shows is never drawn, only its flattened copy.
++        DisplayLockGuard lock(this);
++        bool shown = SpiLcdDisplay::SetEmotion(emotion);
++        if (emoji_image_ != nullptr) face_ = lv_image_get_src(emoji_image_);
++        blink_end_ = 0;
++        Flatten();
++        if (act_ != Act::Stand) Walk(this, x_);   // mid-walk: the step, not the face
++        return shown;
++    }
++
++    virtual void SetTheme(Theme* theme) override {
++        SpiLcdDisplay::SetTheme(theme);
++        DisplayLockGuard lock(this);
++        // Flattened over the old background: put the PNG back, then make them again.
++        const void* shown = emoji_image_ != nullptr ? lv_image_get_src(emoji_image_) : nullptr;
++        for (auto& [src, flat] : flat_) {
++            if (shown == flat.full || shown == flat.small || (working_ == &flat && (shown == &work_[0] || shown == &work_[1]))) lv_image_set_src(emoji_image_, src);
++            Free(flat.full);
++            Free(flat.small);
++        }
++        flat_.clear();
++        working_ = nullptr;
++        Cast();
++        Flatten();
++        PrepareEmotions();
++    }
++
++private:
++    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
++    void Phase(bool ring, uint32_t dot, bool up) {
++        for (auto* w : rings_) lv_obj_set_flag(w, LV_OBJ_FLAG_HIDDEN, !ring);
++        lv_anim_delete(dot_, Breathe);
++        lv_obj_set_flag(dot_, LV_OBJ_FLAG_HIDDEN, dot == 0);
++        if (dot != 0) {
++            lv_obj_set_style_bg_color(dot_, lv_color_hex(dot), 0);
++            lv_anim_t a;
++            lv_anim_init(&a);
++            lv_anim_set_var(&a, dot_);
++            lv_anim_set_exec_cb(&a, Breathe);
++            lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
++            lv_anim_set_duration(&a, dot == 0xE07BFF ? 800 : 480);   // a breath every 1.6 s, or 0.96 s
++            lv_anim_set_reverse_duration(&a, dot == 0xE07BFF ? 800 : 480);
++            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++            lv_anim_start(&a);
++        }
++        if (up != up_ && emoji_box_ != nullptr) {
++            up_ = up;
++            lv_anim_delete(this, Ease);
++            lv_anim_t a;
++            lv_anim_init(&a);
++            lv_anim_set_var(&a, this);
++            lv_anim_set_exec_cb(&a, Ease);
++            lv_anim_set_values(&a, up ? 0 : 256, up ? 256 : 0);
++            lv_anim_set_duration(&a, 300);
++            lv_anim_set_delay(&a, LV_DEF_REFR_PERIOD);   // the words that come with it draw first, in a frame of their own
++            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++            lv_anim_start(&a);
++        }
+     }
+ };
+ 
+@@ -157,52 +1149,29 @@ private:
+     esp_io_expander_handle_t io_expander = NULL;
+     PowerSaveTimer* power_save_timer_;
+     TaskHandle_t power_button_task_handle_ = nullptr;
+-    bool returning_to_brookesia_ = false;
+ 
++    // The button below the screen: back, as on a phone. Out of an app or a
++    // sheet first; then it cancels the conversation.
+     static void PowerButtonTask(void* arg) {
+         auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg);
+         while (true) {
+             if (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) {
+-                self->ReturnToBrookesia();
+-                break;
++                bool back;
++                {
++                    DisplayLockGuard lock(self->display_);
++                    back = self->display_->Back();
++                }
++                if (!back) Application::GetInstance().CancelChat();
+             }
+             vTaskDelay(pdMS_TO_TICKS(100));
+         }
+-        self->power_button_task_handle_ = nullptr;
+-        vTaskDelete(nullptr);
+-    }
+-
+-    void ReturnToBrookesia() {
+-        if (returning_to_brookesia_) {
+-            return;
+-        }
+-        returning_to_brookesia_ = true;
+-
+-        const esp_partition_t *factory = esp_partition_find_first(
+-            ESP_PARTITION_TYPE_APP,
+-            ESP_PARTITION_SUBTYPE_APP_FACTORY,
+-            nullptr
+-        );
+-        if (factory == nullptr) {
+-            ESP_LOGE(TAG, "Factory partition not found");
+-            returning_to_brookesia_ = false;
+-            return;
+-        }
+-
+-        esp_err_t err = esp_ota_set_boot_partition(factory);
+-        if (err != ESP_OK) {
+-            ESP_LOGE(TAG, "Set boot partition failed: %s", esp_err_to_name(err));
+-            returning_to_brookesia_ = false;
+-            return;
+-        }
+-
+-        ESP_LOGI(TAG, "PWR short press: return to Brookesia factory partition");
+-        vTaskDelay(pdMS_TO_TICKS(100));
+-        esp_restart();
+     }
+ 
+     void InitializePowerSaveTimer() {
+-        power_save_timer_ = new PowerSaveTimer(-1, 60, 300);
++        // On battery it dims after a minute idle, and stays on: stock firmware
++        // powered it off after five minutes, and then neither a touch nor the
++        // top button could bring it back. Hold PWR 4 s to power it off.
++        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
+         power_save_timer_->OnEnterSleepMode([this]() {
+             GetDisplay()->SetPowerSaveMode(true);
+             GetBacklight()->SetBrightness(20);
+@@ -358,7 +1327,12 @@ private:
+             .disp = lv_display_get_default(),
+             .handle = tp,
+         };
+-        lvgl_port_add_touch(&touch_cfg);
++        lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
++        // A touch wakes a dimmed screen, as the buttons do.
++        lv_indev_add_event_cb(indev, [](lv_event_t* e) {
++            auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(lv_event_get_user_data(e));
++            self->power_save_timer_->WakeUp();
++        }, LV_EVENT_PRESSED, this);
+         ESP_LOGI(TAG, "Touch panel initialized successfully");
+     }
+ 
+@@ -386,6 +1360,11 @@ public:
+          InitializeTouch();
+         InitializeButtons();
+         InitializeTools();
++        static muse::Console console = {
++            [this](const std::string& line) { return display_->Qa(line); },
++            [this](std::string& raw, uint32_t& w, uint32_t& h) { return display_->Snapshot(raw, w, h); },
++        };
++        muse::StartConsole(&console);
+     }
+ 
+     virtual AudioCodec* GetAudioCodec() override {
+@@ -413,7 +1392,7 @@ public:
+         }
+ 
+         level = pmic_->GetBatteryLevel();
+-        return true;
++        return pmic_->HasBattery();   // none: no battery icon, and About says so
+     }
+ 
+     virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
+new file mode 100644
+index 0000000..c3f2757
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
+@@ -0,0 +1,149 @@
++#pragma once
++
++#include "muse_sheet.h"
++#include "application.h"
++#include "audio_codec.h"
++#include "backlight.h"
++#include "board.h"
++#include "settings.h"
++#include "wifi_board.h"
++
++#include <esp_app_desc.h>
++#include <esp_heap_caps.h>
++#include <material_symbols.h>
++#include <wifi_manager.h>
++#include <string>
++
++namespace muse {
++
++constexpr uint32_t kTile = 0x1E1E28, kPressed = 0x34344A;
++
++// A rounded button with an icon and a name; `cb` runs on a tap, not a swipe.
++inline lv_obj_t* Button(lv_obj_t* p, const char* icon, const char* name, int w, int h, lv_event_cb_t cb, void* data) {
++    lv_obj_t* b = lv_obj_create(p);
++    lv_obj_remove_style_all(b);
++    lv_obj_set_size(b, w, h);
++    lv_obj_set_style_radius(b, h / 4 < 32 ? h / 4 : 32, 0);
++    lv_obj_set_style_bg_color(b, lv_color_hex(kTile), 0);
++    lv_obj_set_style_bg_color(b, lv_color_hex(kPressed), LV_STATE_PRESSED);
++    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_t* i = lv_label_create(b);
++    lv_label_set_text(i, icon);
++    lv_obj_set_style_text_font(i, &font_material_symbols_30_4, 0);
++    lv_obj_set_style_text_color(i, lv_color_hex(kAccent), 0);
++    lv_obj_t* l = lv_label_create(b);
++    lv_label_set_text(l, name);
++    if (h >= 100) {
++        lv_obj_align(i, LV_ALIGN_CENTER, 0, -14);
++        lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -16);
++    } else {
++        lv_obj_align(i, LV_ALIGN_LEFT_MID, 20, 0);
++        lv_obj_align(l, LV_ALIGN_LEFT_MID, 64, 0);
++    }
++    lv_obj_add_event_cb(b, [](lv_event_t* e) {
++        if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe that began here
++        auto cb = (lv_event_cb_t)lv_obj_get_user_data(lv_event_get_current_target_obj(e));
++        cb(e);
++    }, LV_EVENT_CLICKED, data);
++    lv_obj_set_user_data(b, (void*)cb);
++    return b;
++}
++
++// A named slider showing its value; `cb` gets every event, to act on changes
++// and on the release.
++inline lv_obj_t* Slider(lv_obj_t* p, int y, const char* name, int min, int max, int value, lv_event_cb_t cb) {
++    int x = LV_HOR_RES / 10;
++    lv_obj_t* l = lv_label_create(p);
++    lv_label_set_text(l, name);
++    lv_obj_align(l, LV_ALIGN_TOP_LEFT, x, y);
++    lv_obj_t* v = lv_label_create(p);
++    lv_label_set_text_fmt(v, "%d%%", value);
++    lv_obj_set_style_text_color(v, lv_color_hex(kDim), 0);
++    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -x, y);
++    lv_obj_t* s = lv_slider_create(p);
++    lv_obj_set_size(s, LV_HOR_RES - 2 * x - 16, 12);
++    lv_obj_align(s, LV_ALIGN_TOP_MID, 0, y + 46);
++    lv_slider_set_range(s, min, max);
++    lv_slider_set_value(s, value, LV_ANIM_OFF);
++    lv_obj_set_style_bg_color(s, lv_color_hex(kTile), LV_PART_MAIN);
++    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
++    lv_obj_set_style_bg_color(s, lv_color_hex(kAccent), LV_PART_INDICATOR);
++    lv_obj_set_style_bg_color(s, lv_color_white(), LV_PART_KNOB);
++    lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
++    lv_obj_set_ext_click_area(s, 20);
++    lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE);   // dragging it is not a swipe back
++    lv_obj_set_user_data(s, v);
++    lv_obj_add_event_cb(s, [](lv_event_t* e) {
++        auto* s = lv_event_get_target_obj(e);
++        lv_label_set_text_fmt((lv_obj_t*)lv_obj_get_user_data(s), "%d%%", (int)lv_slider_get_value(s));
++    }, LV_EVENT_VALUE_CHANGED, nullptr);
++    lv_obj_add_event_cb(s, cb, LV_EVENT_ALL, nullptr);
++    return s;
++}
++
++// Settings: the speaker's volume, the screen's brightness, and a restart.
++inline void SettingsPage(lv_obj_t* p) {
++    auto& board = Board::GetInstance();
++    Slider(p, 84, "Volume", 0, 100, board.GetAudioCodec()->output_volume(), [](lv_event_t* e) {
++        if (lv_event_get_code(e) != LV_EVENT_RELEASED) return;   // it keeps the volume: once, at the end
++        Board::GetInstance().GetAudioCodec()->SetOutputVolume(lv_slider_get_value(lv_event_get_target_obj(e)));
++    });
++    // The brightness kept, not the dimmed one while it idles.
++    Slider(p, 180, "Brightness", 10, 100, Settings("display").GetInt("brightness", board.GetBacklight()->brightness()), [](lv_event_t* e) {
++        int v = lv_slider_get_value(lv_event_get_target_obj(e));
++        if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) Board::GetInstance().GetBacklight()->SetBrightness(v);
++        if (lv_event_get_code(e) == LV_EVENT_RELEASED) Settings("display", true).SetInt("brightness", v);
++    });
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
++    }, nullptr);
++    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -56);
++}
++
++// Wi-Fi: the network it is on, and joining another through its own hotspot.
++inline void WifiPage(lv_obj_t* p) {
++    auto& wifi = WifiManager::GetInstance();
++    std::string now = "Not connected";
++    if (wifi.IsConnected()) {
++        int rssi = wifi.GetRssi();
++        now = wifi.GetSsid() + "\n" + (rssi >= -65 ? "Strong" : rssi >= -75 ? "Fair" : "Weak") + " signal, " + wifi.GetIpAddress();
++    }
++    lv_obj_t* icon = lv_label_create(p);
++    lv_label_set_text(icon, wifi.IsConnected() ? MATERIAL_SYMBOLS_WIFI : MATERIAL_SYMBOLS_WIFI_OFF);
++    lv_obj_set_style_text_font(icon, &font_material_symbols_30_4, 0);
++    lv_obj_set_style_text_color(icon, lv_color_hex(kAccent), 0);
++    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 80);
++    Text(p, now.c_str(), 124);
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_LINK, "Join a network", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++        Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
++    }, nullptr);
++    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 220);
++    Text(p, "It opens a hotspot: join it from your phone, and pick a network there.", 300, kDim);
++}
++
++// One line of About: a name on the left, its value on the right.
++inline void Row(lv_obj_t* p, int y, const char* name, const std::string& value) {
++    lv_obj_t* l = lv_label_create(p);
++    lv_label_set_text(l, name);
++    lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
++    lv_obj_align(l, LV_ALIGN_TOP_LEFT, LV_HOR_RES / 10, y);
++    lv_obj_t* v = lv_label_create(p);
++    lv_label_set_text(v, value.c_str());
++    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -LV_HOR_RES / 10, y);
++}
++
++// About: the firmware, the battery, the network and the memory left.
++inline void AboutPage(lv_obj_t* p) {
++    int level = 0;
++    bool charging = false, discharging = false;
++    bool battery = Board::GetInstance().GetBatteryLevel(level, charging, discharging);
++    auto& wifi = WifiManager::GetInstance();
++    Row(p, 84, "Version", esp_app_get_description()->version);
++    Row(p, 128, "Battery", !battery ? "none, on USB" : std::to_string(level) + (charging ? "%, charging" : "%"));
++    Row(p, 172, "Address", wifi.IsConnected() ? wifi.GetIpAddress() : "offline");
++    Row(p, 216, "Memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free");
++    Row(p, 260, "Device", wifi.GetMacAddress());
++}
++
++}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
+new file mode 100644
+index 0000000..7d5a37b
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
+@@ -0,0 +1,87 @@
++#pragma once
++
++#include "muse_sheet.h"
++
++#include <cstring>
++#include <deque>
++#include <string>
++
++namespace muse {
++
++// The conversation so far, newest at the bottom: your words on the right,
++// the replies on the left in Muse's caption colour.
++class Chat {
++public:
++    // Keeps what was heard and said; a reply's sentences join into one.
++    void Record(const char* role, const char* content) {
++        if (content == nullptr || content[0] == '\0') return;
++        bool user = strcmp(role, "user") == 0;
++        if (!user && strcmp(role, "assistant") != 0) return;
++        if (list_ != nullptr && history_.empty()) lv_obj_clean(list_);   // "Nothing said yet."
++        if (!user && !turn_ && !history_.empty() && !history_.back().user) {
++            history_.back().text += " ";
++            history_.back().text += content;
++            uint32_t n = list_ != nullptr ? lv_obj_get_child_count(list_) : 0;
++            if (n > 0) lv_label_set_text(lv_obj_get_child(list_, n - 1), history_.back().text.c_str());
++        } else if (history_.empty() || history_.back().user != user || history_.back().text != content) {
++            history_.push_back({user, content});
++            while (history_.size() > 20) history_.pop_front();
++            if (list_ != nullptr) Line(list_, content, user ? kDim : kReply, user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
++        }
++        turn_ = false;
++        if (list_ != nullptr) {   // open while it talks: the newest stays in view
++            lv_obj_update_layout(list_);
++            lv_obj_scroll_to_y(list_, LV_COORD_MAX, LV_ANIM_OFF);
++        }
++    }
++
++    // A new turn: the next reply gets its own line.
++    void Turn() { turn_ = true; }
++
++    // A sheet with the history, scrolled to the newest. Swiping down reads
++    // back; at the newest, swiping up is free to close it.
++    lv_obj_t* Open(lv_obj_t* parent) {
++        lv_obj_t* p = Sheet(parent, "Chat");
++        lv_obj_t* list = lv_obj_create(p);
++        lv_obj_remove_style_all(list);
++        lv_obj_set_size(list, LV_HOR_RES * 84 / 100, LV_VER_RES - 128);
++        lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 72);
++        lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
++        lv_obj_set_style_pad_row(list, 18, 0);
++        lv_obj_set_scroll_dir(list, LV_DIR_VER);
++        lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
++        lv_obj_remove_flag(list, LV_OBJ_FLAG_SCROLL_ELASTIC);
++        if (history_.empty()) Line(list, "Nothing said yet.", kDim, LV_TEXT_ALIGN_CENTER);
++        for (auto& m : history_) Line(list, m.text.c_str(), m.user ? kDim : kReply, m.user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
++        lv_obj_update_layout(list);
++        lv_obj_scroll_to_y(list, LV_COORD_MAX, LV_ANIM_OFF);
++        list_ = list;
++        lv_obj_add_event_cb(list, [](lv_event_t* e) { static_cast<Chat*>(lv_event_get_user_data(e))->list_ = nullptr; }, LV_EVENT_DELETE, this);
++
++        lv_obj_t* pill = lv_obj_create(p);
++        lv_obj_remove_style_all(pill);
++        lv_obj_set_size(pill, 44, 5);
++        lv_obj_set_style_radius(pill, 3, 0);
++        lv_obj_set_style_bg_color(pill, lv_color_hex(kDim), 0);
++        lv_obj_set_style_bg_opa(pill, LV_OPA_COVER, 0);
++        lv_obj_align(pill, LV_ALIGN_BOTTOM_MID, 0, -26);
++        return p;
++    }
++
++private:
++    struct Message { bool user; std::string text; };
++    std::deque<Message> history_;
++    lv_obj_t* list_ = nullptr;   // the open sheet's list, filled as it talks
++    bool turn_ = true;
++
++    static void Line(lv_obj_t* list, const char* text, uint32_t color, lv_text_align_t align) {
++        lv_obj_t* l = lv_label_create(list);
++        lv_obj_set_width(l, LV_PCT(100));
++        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
++        lv_label_set_text(l, text);
++        lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++        lv_obj_set_style_text_align(l, align, 0);
++    }
++};
++
++}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
+new file mode 100644
+index 0000000..e19aa48
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
+@@ -0,0 +1,84 @@
++#pragma once
++
++#include <driver/usb_serial_jtag.h>
++#include <freertos/FreeRTOS.h>
++#include <freertos/task.h>
++#include <mbedtls/base64.h>
++
++#include <cstdio>
++#include <functional>
++#include <string>
++
++// A QA console on the USB cable, so a test on the computer the board is
++// plugged into can see the screen and put it in any state without touching
++// it. One command a line:
++//
++//   snap        the screen: "SNAP SIZE <w> <h>", RGB565 run-length pairs in base64 lines
++//               "SNAP <chunk>", then "SNAP END <bytes>"
++//   <other>     handed to `run`, whose answer comes back as "QA <answer>"
++namespace muse {
++
++struct Console {
++    std::function<std::string(const std::string&)> run;
++    std::function<bool(std::string&, uint32_t&, uint32_t&)> snap;
++};
++
++inline void Snap(Console* console) {
++    std::string raw;
++    uint32_t w = 0, h = 0;
++    if (!console->snap(raw, w, h)) {
++        printf("SNAP FAIL\n");
++        return;
++    }
++    printf("SNAP SIZE %u %u\n", (unsigned)w, (unsigned)h);
++    // Run-length: (count, colour) pairs of 16-bit words. A screen is mostly
++    // flat colour, so it shrinks tenfold, and the console is slow.
++    std::string rle;
++    const uint16_t* px = (const uint16_t*)raw.data();
++    size_t count = raw.size() / 2;
++    for (size_t i = 0; i < count;) {
++        size_t run = 1;
++        while (i + run < count && run < 65535 && px[i + run] == px[i]) run++;
++        uint16_t pair[2] = {(uint16_t)run, px[i]};
++        rle.append((const char*)pair, 4);
++        i += run;
++    }
++    raw.swap(rle);
++    unsigned char line[820];
++    for (size_t at = 0; at < raw.size(); at += 600) {
++        size_t n = 0;
++        size_t len = raw.size() - at < 600 ? raw.size() - at : 600;
++        mbedtls_base64_encode(line, sizeof(line) - 1, &n, (const unsigned char*)raw.data() + at, len);
++        line[n] = '\0';
++        printf("SNAP %s\n", line);
++    }
++    printf("SNAP END %u\n", (unsigned)raw.size());
++}
++
++inline void ConsoleTask(void* arg) {
++    auto* console = static_cast<Console*>(arg);
++    std::string line;
++    uint8_t buffer[64];
++    while (true) {
++        int n = usb_serial_jtag_read_bytes(buffer, sizeof(buffer), portMAX_DELAY);
++        for (int i = 0; i < n; i++) {
++            char c = (char)buffer[i];
++            if (c != '\n' && c != '\r') {
++                if (line.size() < 512) line += c;
++                continue;
++            }
++            if (line == "snap") Snap(console);
++            else if (!line.empty()) printf("QA %s\n", console->run(line).c_str());
++            line.clear();
++        }
++    }
++}
++
++// Starts the console; `console` lives as long as the board.
++inline void StartConsole(Console* console) {
++    usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 1024, .rx_buffer_size = 512};
++    if (usb_serial_jtag_driver_install(&config) != ESP_OK) return;
++    xTaskCreate(ConsoleTask, "qa_console", 6144, console, 2, nullptr);
++}
++
++}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
+new file mode 100644
+index 0000000..fc47848
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
+@@ -0,0 +1,177 @@
++#pragma once
++
++#include "muse_apps.h"
++#include "muse_chat.h"
++
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace muse {
++
++
++// As Muse: swipe down on the face for the chat history, swipe up for the
++// apps. The opposite swipe closes a sheet; in an app, swipe right or tap the
++// arrow to go back. Talking (or any state but idle) brings the face back.
++class Panels {
++public:
++    Chat chat;
++    // The face is under a sheet (false) or uncovered again (true): it keeps still while a sheet moves over it.
++    std::function<void(bool)> onFace;
++
++    void Setup() { lv_obj_add_event_cb(lv_screen_active(), OnGesture, LV_EVENT_GESTURE, this); }
++
++    // The button below: back from an app, or close the sheet. False with
++    // nothing open.
++    bool Back() {
++        if (page_ != nullptr) {
++            Slide(page_, LV_HOR_RES, 0, true);
++            page_ = nullptr;
++        } else if (sheet_ != nullptr) {
++            Close();
++        } else {
++            return false;
++        }
++        return true;
++    }
++
++    // For the QA console: what a swipe or a tap opens (face, chat, apps,
++    // settings, wifi, about); false for a name it does not know.
++    bool Qa(const std::string& what) {
++        static const char* apps[] = {"chat-app", "settings", "wifi", "about"};
++        if (what.rfind("app ", 0) == 0) {   // as a tap on the open Apps sheet
++            if (sheet_ == nullptr || !apps_ || page_ != nullptr) return false;
++            Quiet quiet;
++            Open(atoi(what.c_str() + 4));
++            return true;
++        }
++        Quiet quiet;
++        Close();
++        if (what == "face") return true;
++        if (what == "chat") return Show(chat.Open(lv_layer_top()), false), true;
++        for (int i = 0; i < 4; i++) {
++            if (what != apps[i] && !(what == "apps" && i == 0)) continue;
++            Show(Grid(), true);
++            if (what != "apps") Open(i);
++            return true;
++        }
++        return false;
++    }
++
++    // A sheet is sliding, or has only just stopped.
++    bool Moving() const { return lv_tick_elaps(LastSlide()) < 500; }
++
++    void Close() {
++        if (sheet_ == nullptr) return;
++        Slide(sheet_, 0, apps_ ? LV_VER_RES : -LV_VER_RES, true);
++        sheet_ = page_ = nullptr;
++        {
++            Quiet quiet;
++            Cover(false);
++        }
++        // Breathing again once the sheet has gone: until then each breath would redraw under it.
++        lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++            auto* self = (Panels*)lv_timer_get_user_data(t);
++            if (self->sheet_ == nullptr && self->onFace) self->onFace(true);
++        }, 300, this);
++        lv_timer_set_repeat_count(t, 1);
++    }
++
++private:
++    std::vector<lv_obj_t*> hidden_;
++    lv_obj_t* sheet_ = nullptr;
++    lv_obj_t* page_ = nullptr;
++    bool apps_ = false;
++
++    static void OnGesture(lv_event_t* e) {
++        auto* self = (Panels*)lv_event_get_user_data(e);
++        lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
++        Quiet quiet;
++        if (self->sheet_ == nullptr) {
++            if (dir == LV_DIR_BOTTOM) self->Show(self->chat.Open(lv_layer_top()), false);
++            if (dir == LV_DIR_TOP) self->Show(self->Grid(), true);
++        } else if (self->page_ != nullptr && dir == LV_DIR_RIGHT) {
++            self->Back();
++        } else if (dir == (self->apps_ ? LV_DIR_BOTTOM : LV_DIR_TOP)) {
++            self->Close();
++        }
++    }
++
++    void Show(lv_obj_t* p, bool apps) {
++        sheet_ = p;
++        apps_ = apps;
++        // LVGL gives a swipe to the first object up the tree that does not bubble it: without this
++        // that was the top layer, never the sheet, and no sheet could be swiped away.
++        lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
++        lv_obj_add_event_cb(p, OnGesture, LV_EVENT_GESTURE, this);
++        lv_obj_add_event_cb(p, [](lv_event_t* e) {
++            Quiet quiet;
++            ((Panels*)lv_event_get_user_data(e))->Cover(true);
++        }, LV_EVENT_READY, this);
++        if (onFace) onFace(false);
++        Slide(p, 0, apps ? LV_VER_RES : -LV_VER_RES, false);
++    }
++
++    // Under a whole sheet, the face is hidden: nothing there to draw, or to
++    // breathe and redraw. Its own hidden parts stay hidden after.
++    void Cover(bool on) {
++        if (on && sheet_ != nullptr && hidden_.empty()) {
++            lv_obj_t* screen = lv_screen_active();
++            for (uint32_t i = 0; i < lv_obj_get_child_count(screen); i++) {
++                lv_obj_t* o = lv_obj_get_child(screen, i);
++                if (!lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN)) hidden_.push_back(o);
++            }
++            for (auto* o : hidden_) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
++        } else if (!on) {
++            for (auto* o : hidden_) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
++            hidden_.clear();
++        }
++    }
++
++    lv_obj_t* Grid() {
++        lv_obj_t* p = Sheet(lv_layer_top(), "Apps");
++        lv_obj_t* grid = lv_obj_create(p);
++        lv_obj_remove_style_all(grid);
++        lv_obj_set_size(grid, 2 * 128 + 20, 2 * 128 + 20);
++        lv_obj_align(grid, LV_ALIGN_CENTER, 0, 10);
++        lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
++        lv_obj_set_style_pad_row(grid, 20, 0);
++        lv_obj_set_style_pad_column(grid, 20, 0);
++        lv_obj_remove_flag(grid, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
++        Button(grid, MATERIAL_SYMBOLS_CHAT_BUBBLE, "Chat", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_SETTINGS, "Settings", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_WIFI, "Wi-Fi", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_INFO, "About", 128, 128, OnApp, this);
++        return p;
++    }
++
++    static void OnApp(lv_event_t* e) {
++        auto* self = (Panels*)lv_event_get_user_data(e);
++        Quiet quiet;
++        if (self->sheet_ != nullptr && self->page_ == nullptr) self->Open(lv_obj_get_index(lv_event_get_current_target_obj(e)));
++    }
++
++    void Open(int app) {
++        static const char* names[] = {"Chat", "Settings", "Wi-Fi", "About"};
++        lv_obj_t* p = app == 0 ? chat.Open(sheet_) : Sheet(sheet_, names[app]);
++        if (app == 1) SettingsPage(p);
++        if (app == 2) WifiPage(p);
++        if (app == 3) AboutPage(p);
++        lv_obj_t* back = lv_label_create(p);
++        lv_label_set_text(back, MATERIAL_SYMBOLS_ARROW_BACK);
++        lv_obj_set_style_text_font(back, &font_material_symbols_30_4, 0);
++        lv_obj_set_style_text_color(back, lv_color_hex(kDim), 0);
++        lv_obj_align(back, LV_ALIGN_TOP_LEFT, LV_HOR_RES / 8, 22);
++        lv_obj_add_flag(back, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_ext_click_area(back, 16);
++        lv_obj_add_event_cb(back, [](lv_event_t* e) {
++            auto* self = (Panels*)lv_event_get_user_data(e);
++            self->Back();
++        }, LV_EVENT_CLICKED, this);
++        page_ = p;
++        Slide(p, LV_HOR_RES, 0, false);
++    }
++};
++
++}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
+new file mode 100644
+index 0000000..f46de34
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
+@@ -0,0 +1,135 @@
++#pragma once
++
++#include <lvgl.h>
++#include "src/misc/lv_area_private.h"
++
++LV_FONT_DECLARE(font_noto_sans_basic_20_4);
++LV_FONT_DECLARE(font_material_symbols_30_4);
++
++// Full-screen sheets over the face, as Muse's chat history and shortcuts:
++// wiped in from an edge and away again. The panel's corners are rounded, so
++// what is on a sheet keeps clear of them.
++namespace muse {
++
++// While a sheet is built or deleted, or the face hidden or shown under one, nothing is
++// marked to redraw: that would redraw the whole screen in one frame, a
++// visible hitch as a slide starts or ends. The wipe redraws each strip as
++// it uncovers it.
++struct Quiet {
++    lv_display_t* d = lv_display_get_default();
++    // LVGL counts these, so they nest.
++    Quiet() { lv_display_enable_invalidation(d, false); }
++    ~Quiet() { lv_display_enable_invalidation(d, true); }
++};
++
++constexpr uint32_t kSheet = 0x0B0B10, kAccent = 0xB79CFF, kDim = 0x8C8A99, kText = 0xEDEBF5, kReply = 0xD8D2FF;
++
++// Sheets wipe in from an edge: what is on them stays put, and each frame
++// draws only the strip the edge passed over. A sliding sheet redraws the
++// whole screen every frame, 25-50 ms on this chip; a wipe keeps to 60 fps.
++// While it moves, a sheet's user data holds the edge (above 16 bits) and how
++// far in it is.
++inline void Wipe(void* var, int32_t v) {
++    auto* o = (lv_obj_t*)var;
++    uintptr_t u = (uintptr_t)lv_obj_get_user_data(o);
++    int edge = (int)(u >> 16) - 1;
++    int32_t was = (int32_t)(u & 0xffff), lo = LV_MIN(was, v), hi = LV_MAX(was, v);
++    lv_obj_set_user_data(o, (void*)(((uintptr_t)(edge + 1) << 16) | (uintptr_t)v));
++    lv_area_t c, s;
++    lv_obj_get_coords(o, &c);
++    s = c;
++    if (edge == 0) { s.y1 = c.y1 + lo; s.y2 = c.y1 + hi; }
++    else if (edge == 1) { s.y1 = c.y2 - hi; s.y2 = c.y2 - lo; }
++    else { s.x1 = c.x2 - hi; s.x2 = c.x2 - lo; }
++    if (hi > lo) lv_obj_invalidate_area(o, &s);
++}
++
++// Before a sheet draws: only the part the edge has uncovered.
++inline void Clip(lv_event_t* e) {
++    auto* o = lv_event_get_current_target_obj(e);
++    uintptr_t u = (uintptr_t)lv_obj_get_user_data(o);
++    if (u == 0) return;
++    int edge = (int)(u >> 16) - 1;
++    int32_t v = (int32_t)(u & 0xffff);
++    lv_area_t c;
++    lv_obj_get_coords(o, &c);
++    if (edge == 0) c.y2 = c.y1 + v - 1;
++    else if (edge == 1) c.y1 = c.y2 - v + 1;
++    else c.x1 = c.x2 - v + 1;
++    lv_layer_t* layer = lv_event_get_layer(e);
++    if (!lv_area_intersect(&layer->_clip_area, &layer->_clip_area, &c)) lv_area_set(&layer->_clip_area, 0, 0, -1, -1);
++}
++
++// Wipes `o` in from the edge (dx, dy) points to, then sends it
++// LV_EVENT_READY; or back out to that edge, then deletes it.
++// When a sheet last started to slide, so slow work can wait until it is done.
++inline uint32_t& LastSlide() { static uint32_t at = 0; return at; }
++
++inline void Slide(lv_obj_t* o, int32_t dx, int32_t dy, bool away) {
++    LastSlide() = lv_tick_get();
++    lv_anim_delete(o, nullptr);
++    lv_obj_update_layout(o);
++    int edge = dy < 0 ? 0 : dy > 0 ? 1 : 2;
++    int32_t size = edge == 2 ? lv_obj_get_width(o) : lv_obj_get_height(o);
++    uintptr_t u = (uintptr_t)lv_obj_get_user_data(o);
++    int32_t from = away ? (u != 0 ? (int32_t)(u & 0xffff) : size) : 0;
++    lv_obj_set_user_data(o, (void*)(((uintptr_t)(edge + 1) << 16) | (uintptr_t)from));
++    lv_anim_t a;
++    lv_anim_init(&a);
++    lv_anim_set_var(&a, o);
++    lv_anim_set_exec_cb(&a, Wipe);
++    lv_anim_set_values(&a, from, away ? 0 : size);
++    lv_anim_set_duration(&a, 280);
++    lv_anim_set_path_cb(&a, away ? lv_anim_path_ease_in : lv_anim_path_ease_out);
++    lv_anim_set_early_apply(&a, true);
++    lv_anim_set_completed_cb(&a, [](lv_anim_t* a) {
++        auto* o = (lv_obj_t*)a->var;
++        lv_obj_set_user_data(o, nullptr);
++        lv_obj_send_event(o, LV_EVENT_READY, nullptr);
++    });
++    if (away) {
++        lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE);
++        // Gone from view, deleted without a redraw: on the next tick, not inside its own animation.
++        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) {
++            lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++                Quiet quiet;
++                lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));
++            }, 0, a->var);
++            lv_timer_set_repeat_count(t, 1);
++        });
++    }
++    lv_anim_start(&a);
++}
++
++// An opaque sheet the size of the screen, its title at the top.
++inline lv_obj_t* Sheet(lv_obj_t* parent, const char* title) {
++    lv_obj_t* p = lv_obj_create(parent);
++    lv_obj_remove_style_all(p);
++    lv_obj_set_size(p, LV_HOR_RES, LV_VER_RES);
++    lv_obj_set_style_bg_color(p, lv_color_hex(kSheet), 0);
++    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
++    lv_obj_set_style_text_font(p, &font_noto_sans_basic_20_4, 0);
++    lv_obj_set_style_text_color(p, lv_color_hex(kText), 0);
++    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
++    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_add_event_cb(p, Clip, LV_EVENT_DRAW_MAIN_BEGIN, nullptr);
++    lv_obj_t* t = lv_label_create(p);
++    lv_label_set_text(t, title);
++    lv_obj_set_style_text_color(t, lv_color_hex(kDim), 0);
++    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 30);
++    return p;
++}
++
++// Text wrapped to `width`, at `y` from the top.
++inline lv_obj_t* Text(lv_obj_t* p, const char* text, int y, uint32_t color = kText, int width = LV_HOR_RES * 8 / 10) {
++    lv_obj_t* l = lv_label_create(p);
++    lv_obj_set_width(l, width);
++    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
++    lv_label_set_text(l, text);
++    lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
++    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
++    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
++    return l;
++}
++
++}  // namespace muse
+diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
+index 7be9bad..ebccb6f 100644
+--- a/main/display/lcd_display.cc
++++ b/main/display/lcd_display.cc
+@@ -9,6 +9,7 @@
+ #include <esp_log.h>
+ #include <esp_lvgl_port.h>
+ #include <esp_psram.h>
++#include <esp_timer.h>
+ #include <material_symbols.h>
+ #include <noto_emoji.h>
+ #include <src/misc/cache/lv_cache.h>
+@@ -163,11 +164,17 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+ 
+     ESP_LOGI(TAG, "Initialize LVGL port");
+     lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+-    port_cfg.task_priority = 1;
++    port_cfg.task_priority = CONFIG_LV_DEF_REFR_PERIOD <= 16 ? 3 : 1;   // a 60 fps face keeps up
+ #if CONFIG_SOC_CPU_CORES_NUM > 1
+     port_cfg.task_affinity = 1;
+ #endif
+     lvgl_port_init(&port_cfg);
++#if CONFIG_LV_DEF_REFR_PERIOD <= 16
++    // LVGL's clock from the microsecond timer: the port's 5 ms tick rounds a 16 ms frame up to 20 (50 fps).
++    lvgl_port_lock(0);
++    lv_tick_set_cb([]() -> uint32_t { return static_cast<uint32_t>(esp_timer_get_time() / 1000); });
++    lvgl_port_unlock();
++#endif
+ 
+     ESP_LOGI(TAG, "Adding LCD display");
+     // SPI LCD still needs an internal DMA bounce buffer for PSRAM sources.
+@@ -177,8 +184,10 @@ SpiLcdDisplay::SpiLcdDisplay(esp_lcd_panel_io_handle_t panel_io, esp_lcd_panel_h
+         .io_handle = panel_io_,
+         .panel_handle = panel_,
+         .control_handle = nullptr,
+-        .buffer_size = static_cast<uint32_t>(width_ * 20),
+-        .double_buffer = false,
++        // Taller strips at 60 fps: fewer passes over the character per frame.
++        .buffer_size = static_cast<uint32_t>(width_ * (CONFIG_LV_DEF_REFR_PERIOD <= 16 ? 32 : 20)),
++        // Two strips at 60 fps: the next is drawn while the bus sends the last.
++        .double_buffer = CONFIG_LV_DEF_REFR_PERIOD <= 16,
+         .trans_size = 0,
+         .hres = static_cast<uint32_t>(width_),
+         .vres = static_cast<uint32_t>(height_),
+diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
+index d7abd36..3cb2f37 100755
+--- a/scripts/build_default_assets.py
++++ b/scripts/build_default_assets.py
+@@ -862,6 +862,10 @@ def get_emoji_collection_path(default_emoji_collection, noto_fonts_path, project
+     if not default_emoji_collection:
+         return None
+     
++    # A folder of <emotion>.png/.gif files (a custom character).
++    if os.path.isdir(default_emoji_collection):
++        return default_emoji_collection
++
+     # Special handling for otto-gif collection
+     if default_emoji_collection == 'otto-gif':
+         if project_root:

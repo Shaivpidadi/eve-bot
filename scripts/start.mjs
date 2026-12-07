@@ -147,6 +147,44 @@ const children = [
   }),
 ];
 
+// The charm's socket (docs/plan/charm.md, C4.2): Next.js cannot upgrade a
+// connection here, so a small server on port 4275 (what the charm's boot
+// check hands out, agent/lib/charm/ota.ts) takes the board's socket and talks
+// to the agent over HTTP. The charm is optional: the server starts only once
+// a charm is paired (asked of the agent every 30 seconds until one is), so a
+// deployment without one never opens the port.
+const tsxCli = join(process.cwd(), "node_modules", "tsx", "dist", "cli.mjs");
+const charmPaired = async () => {
+  try {
+    const response = await fetch(`http://127.0.0.1:${agentPort}/bot/v1/internal/charm`, {
+      method: "POST",
+      headers: { "x-bot-internal": process.env.BOT_INTERNAL_SECRET },
+      signal: AbortSignal.timeout(10_000),
+    });
+    return response.ok && (await response.json().catch(() => null))?.paired === true;
+  } catch {
+    return false;   // the agent is still starting
+  }
+};
+const startCharm = () => {
+  const charm = spawn(process.execPath, [tsxCli, join(process.cwd(), "scripts", "charm-server.ts"), "--hub", `http://127.0.0.1:${agentPort}`, "--port", "4275", "--host", host], {
+    stdio: "inherit",
+    env: process.env,
+  });
+  // The charm is extra: if its server stops, the console keeps running.
+  charm.on("exit", (code, signal) => {
+    if (!stopping) console.error(`[bot] The charm's socket server stopped (${signal ?? code}); the console keeps running.`);
+  });
+  process.once("exit", () => charm.exitCode === null && charm.kill("SIGTERM"));
+};
+if (existsSync(tsxCli)) {
+  const watch = async () => {
+    if (await charmPaired()) return startCharm();
+    setTimeout(watch, 30_000).unref();
+  };
+  setTimeout(watch, 5_000).unref();
+}
+
 let stopping = false;
 
 function stop(code, signal = "SIGTERM") {

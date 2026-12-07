@@ -1,0 +1,45 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+/** The charm's check-version answer (plan C2.2). */
+beforeEach(() => {
+  vi.resetModules();
+  vi.stubEnv("BOT_STORE", "memory");
+  vi.stubEnv("BOT_COMPUTER_KEY", "k".repeat(40));
+});
+
+const BOARD = { deviceId: "AA:BB:CC:DD:EE:01", clientId: "5f0e6c1a-1111-4b2b" };
+const T0 = Date.parse("2026-12-03T10:00:00Z");
+
+describe("charm check-version", () => {
+  it("reads the board's identity headers, refusing odd ones", async () => {
+    const { boardHeaders } = await import("../agent/lib/charm/ota");
+    expect(boardHeaders(new Headers({ "Device-Id": BOARD.deviceId, "Client-Id": BOARD.clientId }))).toEqual(BOARD);
+    expect(boardHeaders(new Headers({ "Device-Id": "not-a-mac", "Client-Id": BOARD.clientId }))).toBeNull();
+    expect(boardHeaders(new Headers({ "Device-Id": BOARD.deviceId }))).toBeNull();
+  });
+
+  it("points the board at this host on Vercel, and at the local socket server otherwise", async () => {
+    const { socketUrl } = await import("../agent/lib/charm/ota");
+    const behindProxy = new Request("http://127.0.0.1:4274/bot/v1/charm/ota", { headers: { "x-forwarded-host": "bot.example.com", "x-forwarded-proto": "https" } });
+    expect(socketUrl(behindProxy, { VERCEL: "1" })).toBe("wss://bot.example.com/charm/v1/ws");
+    expect(socketUrl(behindProxy, {})).toBe("wss://bot.example.com:4275/charm/v1/ws");
+    expect(socketUrl(new Request("http://mac.tailnet.ts.net:3000/bot/v1/charm/ota"), {})).toBe("ws://mac.tailnet.ts.net:4275/charm/v1/ws");
+  });
+
+  it("shows an unknown board a code, then hands it its socket and token once paired", async () => {
+    const { otaAnswer } = await import("../agent/lib/charm/ota");
+    const { claimCode } = await import("../agent/lib/charm/pairing");
+    const first = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0);
+    expect(first).toMatchObject({ server_time: { timestamp: T0, timezone_offset: 0 }, activation: { timeout_ms: 600_000 } });
+    expect(first).not.toHaveProperty("websocket");
+    expect(first).not.toHaveProperty("mqtt");
+    const { code, challenge } = first.activation as { code: string; challenge: string };
+    expect(challenge).toMatch(/^[0-9a-f]{32}$/);
+    await claimCode({ workspaceId: "acme", code, name: "Keychain", by: "owner", now: T0 + 1_000 });
+    const second = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0 + 2_000);
+    expect(second).toMatchObject({ websocket: { url: "ws://h:4275/charm/v1/ws", version: 1 } });
+    expect((second.websocket as { token: string }).token).toMatch(/^bdv\.acme\./);
+    expect(second).not.toHaveProperty("activation");
+    expect(second).not.toHaveProperty("firmware");
+  });
+});

@@ -10,7 +10,11 @@ import { enginesOn } from "./engines";
  *   Vercel: it loads its WASM and data files from beside its own module, which
  *   a bundle does not carry. Vercel never runs PGlite (no lasting disk), so its
  *   build does not ship the 26 MB package.
+ * - opusscript, which encodes Opus for a speech server that cannot
+ *   (lib/speech/opus.ts). It finds its WASM by a path the trace cannot
+ *   follow: the plain name keeps it out of the bundle, and `*` ships the
+ *   whole package beside it.
  */
 export function externalDependencies(env: Readonly<Record<string, string | undefined>> = process.env, engines = enginesOn()): string[] {
-  return [...(engines ? ["durable-harness"] : []), ...(env.VERCEL === "1" ? [] : ["@electric-sql/pglite"])];
+  return [...(engines ? ["durable-harness"] : []), ...(env.VERCEL === "1" ? [] : ["@electric-sql/pglite"]), "opusscript", "opusscript*"];
 }

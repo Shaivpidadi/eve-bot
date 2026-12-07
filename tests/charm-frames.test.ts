@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+
+import { DEVICE_AUDIO, emotion, encodeServerMessage, parseDeviceMessage, serverHello } from "../agent/lib/charm/frames";
+
+/** The charm's protocol v1 frames (plan C1.1), using the examples in xiaozhi's docs/websocket.md. */
+describe("device messages", () => {
+  it("reads the device hello, with its audio and MCP feature", () => {
+    const hello = JSON.stringify({
+      type: "hello",
+      version: 1,
+      features: { mcp: true, aec: true },
+      transport: "websocket",
+      audio_params: { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 },
+    });
+    expect(parseDeviceMessage(hello)).toEqual({ type: "hello", version: 1, audio: DEVICE_AUDIO, mcp: true });
+    expect(parseDeviceMessage(JSON.stringify({ type: "hello" }))).toEqual({ type: "hello", version: 1, audio: DEVICE_AUDIO, mcp: false });
+    expect(parseDeviceMessage(JSON.stringify({ type: "hello", transport: "udp" }))).toBeNull();
+  });
+
+  it("reads listen start, stop and detect, with mode and wake words", () => {
+    expect(parseDeviceMessage('{"session_id":"s","type":"listen","state":"start","mode":"manual"}')).toEqual({ type: "listen", state: "start", mode: "manual", text: null });
+    expect(parseDeviceMessage('{"type":"listen","state":"stop"}')).toEqual({ type: "listen", state: "stop", mode: null, text: null });
+    expect(parseDeviceMessage('{"type":"listen","state":"detect","text":"Hi XiaoZhi"}')).toMatchObject({ state: "detect", text: "Hi XiaoZhi" });
+    expect(parseDeviceMessage('{"type":"listen","state":"pause"}')).toBeNull();
+  });
+
+  it("reads abort and MCP answers", () => {
+    expect(parseDeviceMessage('{"type":"abort","reason":"wake_word_detected"}')).toEqual({ type: "abort", reason: "wake_word_detected" });
+    expect(parseDeviceMessage('{"type":"abort"}')).toEqual({ type: "abort", reason: null });
+    expect(parseDeviceMessage('{"type":"mcp","payload":{"jsonrpc":"2.0","id":1,"result":{}}}')).toMatchObject({ type: "mcp", payload: { id: 1 } });
+  });
+
+  it("ignores what it does not know, rather than failing", () => {
+    for (const frame of ["not json", "[]", "null", '{"type":"iot","descriptors":[]}', '{"type":"goodbye"}', '{"state":"start"}']) {
+      expect(parseDeviceMessage(frame)).toBeNull();
+    }
+  });
+});
+
+describe("server messages", () => {
+  it("say hello with the audio we send, and carry the session id", () => {
+    const hello = JSON.parse(encodeServerMessage(serverHello(), "sess_1"));
+    expect(hello).toEqual({ session_id: "sess_1", type: "hello", transport: "websocket", audio_params: { format: "opus", sample_rate: 24000, channels: 1, frame_duration: 20 } });
+  });
+
+  it("build subtitles, faces and alerts the firmware shows", () => {
+    expect(JSON.parse(encodeServerMessage({ type: "tts", state: "sentence_start", text: "Claude · Two meetings." }, "s"))).toMatchObject({ type: "tts", state: "sentence_start", text: "Claude · Two meetings." });
+    expect(emotion("thinking")).toEqual({ type: "llm", emotion: "thinking", text: "🤔" });
+    expect(JSON.parse(encodeServerMessage({ type: "alert", status: "Job done", message: "Report ready", emotion: "happy" }, "s"))).toMatchObject({ type: "alert", status: "Job done" });
+  });
+});

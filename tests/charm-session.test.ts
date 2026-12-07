@@ -1,0 +1,208 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { packetsFromOgg } from "../agent/lib/charm/ogg";
+import { APOLOGY, CharmSession } from "../agent/lib/charm/session";
+import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
+
+/** The charm session state machine (plan C1.4), on fake timers with a fake socket, voice and hub. */
+beforeEach(() => {
+  vi.useFakeTimers({ now: 0 });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const replying = (events: HubEvent[]): CharmHub => ({
+  async *answer() {},
+  news: async () => ({ said: [], end: 0 }),
+  position: () => 0,
+  async *turn() {
+    for (const event of events) yield event;
+  },
+});
+
+function rig(options: { words?: string; packets?: number; hub?: CharmHub } = {}) {
+  const texts: Record<string, unknown>[] = [];
+  const binary: number[] = [];
+  const closed: string[] = [];
+  const heard: number[][] = [];
+  const spoken: string[] = [];
+  const socket = {
+    sendText: (text: string) => texts.push(JSON.parse(text)),
+    sendBinary: () => binary.push(Date.now()),
+    close: (_code: number, reason: string) => closed.push(reason),
+  };
+  const voice = {
+    transcribe: async (ogg: Uint8Array) => (heard.push(packetsFromOgg(ogg).packets.map((p) => p[1]!)), options.words ?? "what's next"),
+    speak: async (text: string) => (spoken.push(text), Array.from({ length: options.packets ?? 2 }, () => new Uint8Array([0xf8]))),
+  };
+  const hub = options.hub ?? replying([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "Hi there. Second one." }, { kind: "done" }]);
+  const session = new CharmSession(socket, voice, hub, realTimers, "sess_1");
+  return { session, texts, binary, closed, heard, spoken };
+}
+
+async function talk(r: ReturnType<typeof rig>) {
+  r.session.onText(JSON.stringify({ type: "hello", version: 1, transport: "websocket" }));
+  r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
+  for (let i = 0; i < 3; i += 1) r.session.onBinary(new Uint8Array([0xf8, i]));
+  r.session.onText('{"type":"listen","state":"stop"}');
+  await vi.advanceTimersByTimeAsync(1_000);
+}
+
+describe("CharmSession", () => {
+  it("answers hello with our audio, ignores everything before it, and closes a socket that never says hello", async () => {
+    const r = rig();
+    r.session.onText('{"type":"listen","state":"start"}');
+    expect(r.session.state).toBe("hello");
+    r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    expect(r.texts[0]).toMatchObject({ type: "hello", session_id: "sess_1", audio_params: { sample_rate: 24000, frame_duration: 20 } });
+    const silent = rig();
+    await vi.advanceTimersByTimeAsync(LIMITS.helloMs);
+    expect(silent.closed).toEqual(["no hello"]);
+  });
+
+  it("turns a board with MCP to its dark theme at hello", () => {
+    const r = rig();
+    r.session.onText(JSON.stringify({ type: "hello", version: 1, features: { mcp: true } }));
+    expect(r.texts[1]).toMatchObject({ type: "mcp", payload: { method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } } });
+    const plain = rig();
+    plain.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    expect(plain.texts.some((t) => t.type === "mcp")).toBe(false);
+  });
+
+  it("hears a press, shows the words, thinks, speaks the reply and goes idle", async () => {
+    const r = rig();
+    await talk(r);
+    expect(r.heard).toEqual([[0, 1, 2]]);
+    expect(r.spoken).toEqual(["Hi there.", "Second one."]);
+    expect(r.texts.map((t) => `${t.type}:${t.state ?? t.text ?? ""}`)).toEqual(["hello:", "stt:what's next", "llm:🤔", "tts:start", "tts:sentence_start", "tts:sentence_start", "tts:stop"]);
+    expect(r.session.state).toBe("idle");
+  });
+
+  it("stops speaking on abort and on a new press, and drops audio sent while not listening", async () => {
+    const r = rig({ packets: 500 });
+    r.session.onBinary(new Uint8Array([1]));
+    await talk(r);
+    expect(r.heard).toEqual([[0, 1, 2]]);
+    r.session.onText('{"type":"abort","reason":"wake_word_detected"}');
+    const sent = r.binary.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(r.binary.length).toBe(sent);
+    expect(r.texts.at(-1)).toMatchObject({ type: "tts", state: "stop" });
+    expect(r.session.state).toBe("idle");
+  });
+
+  it("waits 8 s for speech after a tap, and 5 s for a follow-up after a reply", async () => {
+    const quiet = (r: ReturnType<typeof rig>, packets: number) => {
+      r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+      for (let i = 0; i < packets; i += 1) r.session.onBinary(new Uint8Array([0xbb, 1, 2]));
+    };
+    const tap = rig();
+    tap.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    quiet(tap, 132);
+    expect(tap.closed).toEqual([]);
+    quiet(tap, 134);
+    expect(tap.closed).toEqual(["no speech"]);
+    const after = rig();
+    await talk(after);
+    quiet(after, 84);
+    expect(after.closed).toEqual(["no speech"]);
+  });
+
+  it("listens on after a sound that held no words (the board's own alert beep), rather than leave it unheard", async () => {
+    const r = rig({ words: "" });
+    r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    const recorded = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    for (const packet of recorded) if (r.session.state === "listening") r.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(r.heard).toHaveLength(1);
+    expect(r.session.state).toBe("listening");
+    r.session.onBinary(recorded[0]!);
+    expect(r.texts.some((t) => t.type === "stt")).toBe(false);
+    expect(r.closed).toEqual([]);
+  });
+
+  it("runs no turn for silence, and closes after 45 s idle", async () => {
+    const r = rig({ words: "  " });
+    await talk(r);
+    expect(r.spoken).toEqual([]);
+    expect(r.texts.map((t) => t.type)).toEqual(["hello"]);
+    await vi.advanceTimersByTimeAsync(LIMITS.idleMs);
+    expect(r.closed).toEqual(["idle"]);
+    expect(r.session.state).toBe("closed");
+  });
+
+  it("apologises out loud when the hub fails", async () => {
+    const r = rig({
+      hub: {
+        async *answer() {},
+        news: async () => ({ said: [], end: 0 }),
+        position: () => 0,
+        // eslint-disable-next-line require-yield
+        async *turn() {
+          throw new Error("hub down");
+        },
+      },
+    });
+    await talk(r);
+    expect(r.spoken).toEqual([APOLOGY]);
+    expect(r.session.state).toBe("idle");
+  });
+
+  it("shows the apology and ends the turn when speech itself fails, so the device is not left waiting", async () => {
+    const r = rig();
+    const reports: unknown[] = [];
+    const voice = { transcribe: async () => "hello", speak: async () => Promise.reject(new Error("422 no opus")) };
+    const session = new CharmSession({ sendText: (t: string) => r.texts.push(JSON.parse(t)), sendBinary: () => undefined, close: () => undefined }, voice, replying([{ kind: "text", delta: "Hi." }, { kind: "done" }]), realTimers, "s", (e) => reports.push(e));
+    session.onText('{"type":"hello"}');
+    session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    session.onBinary(new Uint8Array([0xf8]));
+    session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const tts = r.texts.filter((t) => t.type === "tts").map((t) => `${t.state}${t.text ? `:${t.text}` : ""}`);
+    expect(tts).toEqual(["start", `sentence_start:${APOLOGY}`, "stop"]);
+    expect(reports.length).toBe(2);
+    expect(session.state).toBe("idle");
+  });
+
+  it("holds news that comes while it listens until the turn is over, so its chime is never heard as words", async () => {
+    const r = rig();
+    r.session.onText(JSON.stringify({ type: "hello", version: 1, transport: "websocket" }));
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    r.session.notify({ type: "alert", status: "While you were away", message: "Done.", emotion: "happy" });
+    expect(r.texts.some((t) => t.type === "alert")).toBe(false);
+    r.session.onBinary(new Uint8Array([0xf8, 1]));
+    r.session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const order = r.texts.map((t) => (t.type === "tts" ? `tts:${t.state}` : t.type));
+    expect(order.slice(-2)).toEqual(["tts:stop", "alert"]);
+  });
+
+  it("asks the hub to follow through only on a reply from a turn that called no tool", async () => {
+    const checked: string[] = [];
+    const hub = (events: HubEvent[]): CharmHub => ({ ...replying(events), followThrough: async (reply: string) => void checked.push(reply) });
+    const r1 = rig({ hub: hub([{ kind: "text", delta: "Committing that now." }, { kind: "done" }]) });
+    await talk(r1);
+    const r2 = rig({ hub: hub([{ kind: "call" }, { kind: "text", delta: "Done." }, { kind: "done" }]) });
+    await talk(r2);
+    expect(checked).toEqual(["Committing that now."]);
+  });
+
+  it("logs one line per turn on where its time went: hearing, HQ's first sentence, the voice", async () => {
+    const lines: string[] = [];
+    const slow = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const voice = { transcribe: async () => (await slow(4_000), "hello"), speak: async () => (await slow(500), [new Uint8Array([0xf8])]) };
+    const hub: CharmHub = { ...replying([]), async *turn() { await slow(1_500); yield { kind: "text", delta: "Hi." }; yield { kind: "done" }; } };
+    const session = new CharmSession({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, hub, realTimers, "s", undefined, undefined, undefined, (line) => lines.push(line));
+    session.onText('{"type":"hello"}');
+    session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    session.onBinary(new Uint8Array([0xf8]));
+    session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lines).toEqual(["turn (1 packets): heard 4.0s, first sentence 5.5s, voice 6.0s, done 6.0s"]);
+  });
+});

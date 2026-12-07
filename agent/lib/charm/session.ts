@@ -1,0 +1,294 @@
+import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
+import { oggFromPackets } from "./ogg";
+import { isBareAnswer, matchAnswer, planAsk } from "./asks";
+import { followReply } from "./reply";
+import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
+import { Speaker } from "./speaker";
+import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
+
+export const APOLOGY = "Sorry, something went wrong. Try again?";
+/** Said when Approve or Deny is tapped and nothing waits any more. */
+export const NOTHING_WAITING = "Nothing is waiting for your OK now.";
+
+/**
+ * What was heard, without the wake word the board says it woke on ("Hi, ESP. Approve." is "Approve.").
+ * Matched on letters alone, so "Hi,ESP" from the board finds "Hi, E.S.P." from speech to text.
+ */
+export function withoutWake(words: string, wake: string | null): string {
+  const want = (wake ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (want === "") return words;
+  let at = 0;
+  let matched = 0;
+  while (at < words.length && matched < want.length) {
+    const char = words[at]!.toLowerCase();
+    if (/[\p{L}\p{N}]/u.test(char)) {
+      if (char !== want[matched]) return words;
+      matched += 1;
+    }
+    at += 1;
+  }
+  return matched === want.length ? words.slice(at).replace(/^[\s\p{P}]+/u, "") : words;
+}
+
+export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
+
+/**
+ * One charm conversation over one socket (docs/plan/charm.md, C1.4):
+ * hello → idle → listening → thinking → speaking → idle, with an abort from
+ * anywhere. Closes when no hello comes within 10 s, and after 45 s idle,
+ * which keeps under Vercel's cap and lets the device sleep.
+ */
+export class CharmSession {
+  state: SessionState = "hello";
+  private packets: Uint8Array[] = [];
+  private timer: unknown = null;
+  private turn: AbortController | null = null;
+  /** A question the next press answers (see ./asks). */
+  private pending: CharmAsk | null = null;
+  /** Set in the firmware's auto and realtime modes, where the server decides when the person is done. */
+  private endpointer: Endpointer | null = null;
+  /** A turn just ended, so the next listen is the follow-up window. */
+  private replied = false;
+  /** Approve or Deny was tapped: the listen the board starts after it is not a request. */
+  private tapped = false;
+  /** The device's listening mode, to listen again after a sound that held no words. */
+  private mode: string | null = null;
+  /** The turn heard no words (a beep, a knock): the device is still listening, so the session listens on. */
+  private again = false;
+  /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
+  private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
+  private readonly speaker: Speaker;
+  /** The wake word the board last woke on: said before a request, and nothing to answer on its own. */
+  private wake: string | null = null;
+  /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
+  private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
+  /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
+  private held: ServerMessage[] = [];
+
+  constructor(
+    private readonly socket: CharmSocket,
+    private readonly voice: CharmVoice,
+    private readonly hub: CharmHub,
+    private readonly timers: CharmTimers,
+    private readonly sessionId: string,
+    /** Where a failed turn is reported; the person only hears an apology. */
+    private readonly report: (error: unknown) => void = () => undefined,
+    /** Called when a turn is over and the charm has heard it (the gateway moves its place in the room). */
+    private readonly afterTurn: () => void = () => undefined,
+    /** What still waits for a person's approval in the room: answered before a new request, which would only queue behind it. */
+    private readonly waiting: () => Promise<readonly CharmAsk[]> = async () => [],
+    /** One line per turn on where its time went, to tell a slow transcription from a slow HQ or a slow voice. */
+    private readonly trace: (line: string) => void = () => undefined,
+  ) {
+    this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message));
+    this.arm(LIMITS.helloMs, "no hello");
+  }
+
+  onText(frame: string): void {
+    const message = parseDeviceMessage(frame);
+    if (message === null || this.state === "closed") return;
+    if (message.type === "hello") {
+      this.send(serverHello());
+      // Always dark: black is off on the AMOLED, so the screen's rounded edges disappear into the case.
+      if (message.mcp) this.send(darkTheme());
+      this.toIdle();
+      if (this.meter === null) void this.loadMeter();
+    } else if (this.state === "hello") {
+      return;
+    } else if (message.type === "abort") {
+      this.abort("the charm sent abort");
+    } else if (message.type === "listen" && message.state === "detect" && (message.text === "approve" || message.text === "deny")) {
+      // Approve or Deny tapped on the screen: the board says it as a wake word, then starts listening.
+      this.tapped = true;
+      void this.answer([], message.text);
+    } else if (message.type === "listen" && message.state === "detect") {
+      this.wake = message.text;
+    } else if (message.type === "listen" && message.state === "start") {
+      if (this.tapped) return;
+      this.abort("the charm listened again");
+      // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
+      this.listen(message.mode, this.replied ? 5_000 : 8_000);
+      this.replied = false;
+    } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
+      void this.answer(this.packets);
+    }
+  }
+
+  onBinary(data: Uint8Array): void {
+    if (this.state !== "listening") return;
+    if (this.packets.length < LIMITS.maxPackets) this.packets.push(data);
+    const heard = this.endpointer?.push(data) ?? null;
+    if (heard === "speech-ended") void this.answer(this.packets);
+    else if (heard === "no-speech") {
+      // Nothing said after a tap or a reply: the conversation is over, and the device can sleep.
+      this.onClose();
+      this.socket.close(1000, "no speech");
+    }
+  }
+
+  /** The socket went away: stop everything. A turn already sent goes on in eve. */
+  onClose(): void {
+    // A turn cut here still goes on in eve; its reply waits for the next connection's news.
+    if (this.turn !== null) this.report(new Error(`Turn cut while ${this.state}: the charm disconnected.`));
+    this.meter?.close();
+    this.meter = null;
+    this.turn?.abort();
+    this.turn = null;
+    this.disarm();
+    this.state = "closed";
+  }
+
+  private async loadMeter(): Promise<void> {
+    const meter = await opusMeter();
+    if (meter === null) return;
+    if (this.state === "closed" || this.meter !== null) meter.close();
+    else this.meter = meter;
+  }
+
+  /** Where an ask still open opened in the room, so the charm's place there stays before it; null when none is. */
+  openAskCursor(): number | null {
+    return this.pending?.cursor ?? null;
+  }
+
+  private listen(mode: string | null, wait: number): void {
+    this.state = "listening";
+    this.packets = [];
+    this.mode = mode;
+    this.endpointer = mode === "auto" || mode === "realtime" ? new Endpointer(60, END_PAUSE_MS, wait, (packet) => this.meter?.level(packet) ?? -Infinity) : null;
+    this.disarm();
+  }
+
+  /** Offers an approval found waiting when the charm connects: the next words or tap answer it. */
+  offer(ask: CharmAsk): void {
+    this.pending = ask;
+    const alert = planAsk(ask).alert;
+    if (alert !== undefined) this.notify(alert);
+  }
+
+  private async answer(packets: readonly Uint8Array[], tap?: string): Promise<void> {
+    this.state = "thinking";
+    this.endpointer = null;
+    const turn = new AbortController();
+    this.turn = turn;
+    const marks: { start: number; heard?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
+    this.marks = marks;
+    const say = (sentence: string, subtitle: string) => {
+      marks.sentence ??= this.timers.now();
+      this.state = "speaking";
+      return this.speaker.say(sentence, turn.signal, subtitle);
+    };
+    try {
+      // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
+      const words = tap ?? (packets.length === 0 ? "" : withoutWake((await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim(), this.wake));
+      marks.heard = this.timers.now();
+      if (turn.signal.aborted) return;
+      if (words === "") {
+        // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
+        this.again = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime");
+        return;
+      }
+      if (tap === undefined) this.send({ type: "stt", text: words });
+      this.send(emotion("thinking"));
+      // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
+      const asked = this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null;
+      // A bare "yes, approved" with nothing waiting (it was settled, or the hub did not say in time) is never sent as a new message:
+      // it would queue behind the room's turn and reach HQ long after, as if it were a request.
+      if (asked === null && (tap !== undefined || isBareAnswer(words))) return await say(NOTHING_WAITING, NOTHING_WAITING);
+      let events = (signal: AbortSignal) => this.hub.turn(words, signal);
+      if (asked !== null) {
+        this.pending = asked;
+        const answer = matchAnswer(words, asked);
+        if (answer === null) {
+          const plan = planAsk(asked);
+          if (plan.alert !== undefined) this.send(plan.alert);
+          return await say(plan.line, plan.line);
+        }
+        this.pending = null;
+        if (answer === "cancel") return await say("Okay, I left it.", "Okay, I left it.");
+        events = (signal) => this.hub.answer(asked.requestId, answer, signal);
+      }
+      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
+      // A reply that said something was starting, from a turn that started nothing: HQ is told to do it.
+      if (reply.end === "done" && reply.acted === false && (reply.said ?? "").trim() !== "") void this.hub.followThrough?.(reply.said!).catch(this.report);
+      if (reply.ask !== null && !turn.signal.aborted) {
+        const plan = planAsk(reply.ask);
+        if (plan.alert !== undefined) this.send(plan.alert);
+        this.pending = plan.byVoice ? reply.ask : null;
+        await say(plan.line, plan.line);
+      }
+    } catch (error) {
+      this.report(error);
+      if (!turn.signal.aborted) {
+        await say(APOLOGY, APOLOGY).catch((again: unknown) => {
+          // Speech itself failed: the apology goes on screen, and the stop below ends the turn on the device.
+          this.report(again);
+          this.speaker.show(APOLOGY);
+        });
+      }
+    } finally {
+      // The last sentence plays out before the turn ends (a cut turn has already stopped it).
+      if (this.turn === turn && !this.again && !turn.signal.aborted) await this.speaker.finish();
+      this.timed(marks, tap !== undefined ? "a tap" : `${packets.length} packets`);
+      if (this.turn === turn && this.again) {
+        this.again = false;
+        this.turn = null;
+        this.listen(this.mode, 8_000);
+      } else if (this.turn === turn) {
+        this.turn = null;
+        this.tapped = false;
+        this.speaker.stop();
+        this.replied = true;
+        this.toIdle();
+        this.afterTurn();
+      }
+    }
+  }
+
+  private timed(marks: { start: number; heard?: number; sentence?: number; voice?: number }, what: string): void {
+    if (this.marks === marks) this.marks = null;
+    const at = (mark: number | undefined) => (mark === undefined ? "-" : `${((mark - marks.start) / 1000).toFixed(1)}s`);
+    this.trace(`turn (${what}): heard ${at(marks.heard)}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}`);
+  }
+
+  /** Shows something on the device: an alert with news from while it was away. */
+  notify(message: ServerMessage): void {
+    if (this.state === "idle") this.send(message);
+    else this.held.push(message);
+  }
+
+  /** Stops the turn under way, saying why in the log: a cut turn is otherwise silent on both ends. */
+  private abort(why: string): void {
+    const turn = this.turn;
+    if (turn === null) return;
+    this.report(new Error(`Turn cut while ${this.state}: ${why}.`));
+    this.turn = null;
+    turn.abort();
+    this.speaker.stop();
+    this.toIdle();
+  }
+
+  private toIdle(): void {
+    if (this.state === "closed") return;
+    this.state = "idle";
+    this.arm(LIMITS.idleMs, "idle");
+    for (const message of this.held.splice(0)) this.send(message);
+  }
+
+  private arm(ms: number, reason: string): void {
+    this.disarm();
+    this.timer = this.timers.setTimeout(() => {
+      this.onClose();
+      this.socket.close(1000, reason);
+    }, ms);
+  }
+
+  private disarm(): void {
+    if (this.timer !== null) this.timers.clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  private send(message: ServerMessage): void {
+    if (this.marks !== null && message.type === "tts" && message.state === "sentence_start") this.marks.voice ??= this.timers.now();
+    if (this.state !== "closed") this.socket.sendText(encodeServerMessage(message, this.sessionId));
+  }
+}

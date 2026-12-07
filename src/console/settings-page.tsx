@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import { api, errorMessage, SignedOutError } from "./api";
 import { ModelsSection } from "./models-page";
 import { ApiClientsSection } from "./api-clients-section";
+import { DevicesSection } from "./devices-section";
 import { NotificationsSection } from "./notifications-section";
 import { TelegramSection } from "./telegram-section";
 import { Faint, PageBody, PageError, PageFrame, PageLoading, PageNote } from "./usage-page";
@@ -57,7 +58,7 @@ interface Report {
   readonly canRebuild?: boolean;
 }
 
-const AREAS = ["Spend", "Models", "Team computer", "Browser", "Web search", "Memory & decisions", "Email", "Background work", "Team", "Server", "Data controls", "Engines", "Voice", "Updates", "Notifications", "Telegram", "API clients"] as const;
+const AREAS = ["Spend", "Models", "Team computer", "Browser", "Web search", "Memory & decisions", "Email", "Background work", "Team", "Server", "Data controls", "Engines", "Voice", "Updates", "Notifications", "Telegram", "Devices", "API clients"] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
@@ -129,7 +130,7 @@ export function SettingsPage({ area, onArea, onClose }: { area: string | null; o
     setFade((current) => (current.left === next.left && current.right === next.right ? current : next));
   }, []);
 
-  const areas = useMemo(() => AREAS.filter((name) => name === "Models" || name === "Notifications" || name === "API clients" || (name === "Telegram" && report?.owner === true) || (report?.settings ?? []).some((setting) => setting.area === name)), [report]);
+  const areas = useMemo(() => AREAS.filter((name) => name === "Models" || name === "Notifications" || name === "API clients" || name === "Devices" || (name === "Telegram" && report?.owner === true) || (report?.settings ?? []).some((setting) => setting.area === name)), [report]);
   const current = area !== null && (areas as readonly string[]).includes(area) ? area : (areas[0] ?? "Models");
 
   useEffect(() => {
@@ -182,7 +183,8 @@ export function SettingsPage({ area, onArea, onClose }: { area: string | null; o
               {name === "Notifications" ? <NotificationsSection /> : null}
               {name === "Telegram" ? <TelegramSection /> : null}
               {name === "API clients" ? <ApiClientsSection owner={report.owner} /> : null}
-              {name === "Notifications" || name === "Telegram" || name === "API clients" || (name === "Models" && !report.settings.some((setting) => setting.area === name)) ? null : (
+              {name === "Devices" ? <DevicesSection /> : null}
+              {name === "Notifications" || name === "Telegram" || name === "API clients" || name === "Devices" || (name === "Models" && !report.settings.some((setting) => setting.area === name)) ? null : (
                 <PageBody className="max-w-[760px]">
                   {report.owner || name === "Models" ? null : (
                     <PageNote>These are your workspace&apos;s settings. The rest of the deployment&apos;s are set by its owner.</PageNote>

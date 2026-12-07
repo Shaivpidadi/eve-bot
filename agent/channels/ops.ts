@@ -1,3 +1,4 @@
+import { noteSpoken } from "../lib/mac/cards";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 
@@ -60,6 +61,7 @@ import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
 import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
+import { charmActivate, charmDevices, charmHeard, charmOta, charmSession } from "../lib/charm/routes";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
@@ -376,7 +378,8 @@ function asAnswers(raw: unknown): unknown {
   if (!Array.isArray(raw)) return raw;
   return raw.map((entry: unknown) => {
     if (!isRecord(entry)) return entry;
-    const { requestId, interactionId, optionId, ...rest } = entry;
+    // `spoken` (the charm's transcribed words) is the hub's, recorded below for a destructive Mac action; eve never sees it.
+    const { requestId, interactionId, optionId, spoken: _spoken, ...rest } = entry;
     return { ...rest, interactionId: interactionId ?? requestId, ...(optionId === undefined ? {} : { optionId: optionId === "cancel" ? "deny" : optionId }) };
   });
 }
@@ -394,6 +397,13 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   const id = session.id ?? "";
   const known = recordedLengths.get(id);
   if (known !== undefined) return known;
+  const length = await countRecorded(session);
+  if (id !== "") recordedLengths.set(id, length);
+  return length;
+}
+
+/** How many lines a session has recorded so far; not cached, so it suits a live session. */
+async function countRecorded(session: SessionReadable): Promise<number> {
   let length = 0;
   try {
     for await (const event of session.stream({ startIndex: -1, follow: false })) {
@@ -403,7 +413,6 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   } catch {
     // Unreadable: count it as empty rather than block the thread.
   }
-  if (id !== "") recordedLengths.set(id, length);
   return length;
 }
 
@@ -548,6 +557,13 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * The background worker's pass (see lib/worker.ts): the watchdog's work, asked
      * for every 30 seconds by this project's own Vercel Daemon, or by the server.
      */
+    /** Whether any charm is paired, for `npm start`, which starts the charm's socket server only then. Internal only. */
+    POST("/bot/v1/internal/charm", async (request) => {
+      if (!(await isInternal(request))) return json({ error: "not found" }, 404);
+      const { anyCharmPaired } = await import("../lib/charm/devices");
+      return json({ paired: await anyCharmPaired().catch(() => false) });
+    }),
+
     POST("/bot/v1/internal/tick", async (request, { attachSession, from, to }) => {
       if (!(await isProjectWorker(request)) && !(await isInternal(request))) return json({ error: "not found" }, 404);
       // The daemon takes its pace from the answer, so Settings change it without a redeploy.
@@ -797,6 +813,12 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         );
       }
       if (answers.length === 0) return json({ error: "no responses" }, 400);
+      // The words a person spoke to approve (the charm sends them; a tap sends none): a destructive Mac action needs them (docs/mac.md).
+      for (const entry of Array.isArray(body?.responses) ? (body.responses as unknown[]) : []) {
+        if (!isRecord(entry) || typeof entry.spoken !== "string" || entry.spoken.trim() === "") continue;
+        const id = entry.interactionId ?? entry.requestId;
+        if (typeof id === "string") await noteSpoken(id, entry.spoken);
+      }
 
       const delivery = await from(await addressOf(gate.access.workspaceId, room)).respond(answers, {
         auth: principal(gate.access, room),
@@ -882,6 +904,27 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
         console.error(`[bot] reset failed: ${message}`);
         return json({ error: `Could not start over: ${message.split("\n")[0]}`, detail: message.slice(0, 2_000) }, 500);
       }
+    }),
+
+    /**
+     * Where a room's thread ends now, in the stream's own cursor (earlier
+     * sessions, then the current one). A reader that starts there sees only
+     * what comes next: the charm reads its turn's reply this way (plan C1.5).
+     */
+    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, params, resolveSession }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const room = await resolveRoom(gate.access, params.room);
+      if (room instanceof Response) return room;
+      const live = await resolveSession(await addressOf(gate.access.workspaceId, room));
+      const state = await getRoomState(gate.access.workspaceId, room);
+      const sessionId = live?.id ?? state?.sessionId ?? null;
+      let length = 0;
+      for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
+      if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
+      // What still waits on a person here (approvals, questions), so a client that was away can offer it (the charm).
+      const pending = (state?.pending ?? []).map(({ requestId, kind, prompt }) => ({ requestId, kind, prompt }));
+      return json({ room, length, pending });
     }),
 
     /**
@@ -1222,21 +1265,86 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ on: speechConfig(await effectiveEnv(gate.access.workspaceId)) !== null });
     }),
 
+    /** A charm reply from a turn that called no tool: did it say an action was starting now? (agent/lib/charm/promised.ts) */
+    POST("/bot/v1/charm/promised", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const body = await readJson(request);
+      const reply = typeof body?.reply === "string" ? body.reply : "";
+      const { promisedAction } = await import("../lib/charm/promised");
+      const promised = await promisedAction(gate.access.workspaceId, reply);
+      // A mistake caught: HQ learns a rule from it, in the background, so it is not made again.
+      if (promised) {
+        const { learnFromMistake } = await import("../lib/lessons");
+        void learnFromMistake(gate.access.workspaceId, { hq: true }, `Speaking on the charm, you replied "${reply.trim().slice(0, 400)}" but called no tool in that turn, so nothing started, though the person was told it was happening.`);
+      }
+      return json({ promised });
+    }),
+
     POST("/bot/v1/voice/transcribe", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
-      const { AUDIO_TYPES, LIMITS, openAiSpeech, speechConfig, SpeechError } = await import("../lib/speech/index");
+      const { AUDIO_TYPES, LIMITS, speechConfig, speechFor, SpeechError } = await import("../lib/speech/index");
       const config = speechConfig(await effectiveEnv(gate.access.workspaceId));
       if (config === null) return json({ error: "Voice is off. Turn it on in Settings, Voice." }, 400);
       const mime = (request.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
       if (!(AUDIO_TYPES as readonly string[]).includes(mime)) return json({ error: `Send a recording (${AUDIO_TYPES.join(", ")}).` }, 400);
       if (Number(request.headers.get("content-length") ?? 0) > LIMITS.audioBytes) return json({ error: "That recording is too long; keep it under two minutes." }, 413);
       const audio = new Uint8Array(await request.arrayBuffer());
+      // A caller that knows the language says so (the charm: ?language=en); otherwise the provider guesses.
+      const language = new URL(request.url).searchParams.get("language") ?? "";
+      // Told this workspace's names (its Bots, Macs, the folders worked in), so "eve-bot" is not heard as "eBot".
+      const prompt = await (await import("../lib/speech/vocabulary")).vocabularyFor(gate.access.workspaceId);
       try {
-        return json(await openAiSpeech(config).transcribe(audio, request.headers.get("content-type") ?? mime));
+        return json(await (await speechFor(config)).transcribe(audio, request.headers.get("content-type") ?? mime, { prompt, ...(/^[a-z]{2,3}$/.test(language) ? { language } : {}) }));
       } catch (error) {
         return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not transcribe that." }, 502);
       }
+    }),
+
+    /**
+     * Words in, speech out (plan C3.1): MP3, or Ogg Opus for the charm. The
+     * provider's key stays here; the charm's gateway calls this rather than
+     * the provider.
+     */
+    POST("/bot/v1/voice/speak", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { LIMITS, speechConfig, speechFor, SpeechError } = await import("../lib/speech/index");
+      const config = speechConfig(await effectiveEnv(gate.access.workspaceId));
+      if (config === null) return json({ error: "Voice is off. Turn it on in Settings, Voice." }, 400);
+      const body = await readJson(request);
+      const text = typeof body?.text === "string" ? body.text.trim() : "";
+      if (text === "") return json({ error: "text is required" }, 400);
+      if (text.length > LIMITS.speakChars) return json({ error: `Keep it under ${LIMITS.speakChars} characters.` }, 413);
+      try {
+        const { audio, mime } = await (await speechFor(config)).speak(text, { format: body?.format === "opus" ? "opus" : "mp3" });
+        return new Response(audio.slice(), { headers: { "content-type": mime, "cache-control": "no-store", ...SECURITY_HEADERS } });
+      } catch (error) {
+        return error instanceof SpeechError ? json({ error: error.message }, error.status) : json({ error: "Could not speak that." }, 502);
+      }
+    }),
+
+    /** The charm (docs/plan/charm.md): its boot check, pairing and gateway session, then Settings → Devices. */
+    POST("/bot/v1/charm/ota", (request) => charmOta(request)),
+    POST("/bot/v1/charm/ota/activate", (request) => charmActivate(request)),
+    POST("/bot/v1/charm/session", (request) => charmSession(request)),
+    POST("/bot/v1/charm/heard", (request) => charmHeard(request)),
+    GET("/bot/v1/charm/devices", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmDevices(gate.access, request) : denied(gate);
+    }),
+    POST("/bot/v1/charm/devices", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmDevices(gate.access, request) : denied(gate);
+    }),
+    PATCH("/bot/v1/charm/devices/:id", async (request, { params }) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmDevices(gate.access, request, params.id) : denied(gate);
+    }),
+    DELETE("/bot/v1/charm/devices/:id", async (request, { params }) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmDevices(gate.access, request, params.id) : denied(gate);
     }),
 
     /** API clients (docs/http.md) for the signed-in workspace: made, listed, disabled from the console (never with a token); a secret is shown once. */
@@ -1267,6 +1375,45 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const { disableClient } = await import("../lib/service-auth");
       const client = await disableClient(gate.access.workspaceId, params.clientId ?? "");
       return client === null ? json({ error: "no such client" }, 404) : json({ client });
+    }),
+
+    /** A paired Mac's companion (docs/mac.md, decision 0004), signed in as an API client: hello, poll, and each result. */
+    POST("/bot/v1/hands/mac/hello", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { hello } = await import("../lib/mac/hands");
+      const mac = await hello(gate.access.workspaceId, clientId, (await readJson(request)) ?? {});
+      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac });
+    }),
+
+    GET("/bot/v1/hands/mac/poll", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { poll } = await import("../lib/mac/hands");
+      const calls = await poll(gate.access.workspaceId, clientId);
+      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })) });
+    }),
+
+    POST("/bot/v1/hands/mac/calls/:callId/result", async (request, { params }) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const clientId = gate.access.token?.clientId;
+      if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
+      const { postResult } = await import("../lib/mac/hands");
+      const call = await postResult(gate.access.workspaceId, clientId, params.callId ?? "", (await readJson(request)) ?? {});
+      return call === null ? json({ error: "no such call" }, 404) : json({ state: call.state });
+    }),
+
+    /** The workspace's paired Macs, for the console: online or not, and what each allows. */
+    GET("/bot/v1/hands/macs", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const { isOnline, pairedMacs } = await import("../lib/mac/hands");
+      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })) });
     }),
 
     /** A new signing key; tokens signed with the old one keep working until they expire. */

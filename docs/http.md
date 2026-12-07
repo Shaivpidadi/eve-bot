@@ -23,7 +23,8 @@ curl -H 'authorization: Bearer eyJ…' localhost:3000/bot/v1/state      # 403: t
   `"expires_in"`), not from the token's `exp` against your own clock. Ask for
   fewer scopes with `"scope":"rooms:read"`.
 - **Scopes**: `rooms:read`, `rooms:write`, `jobs:write`, `team:read`,
-  `team:write`, `connectors:write` (`hands:mac` is reserved). Settings, the
+  `team:write`, `connectors:write`, and `hands:mac` for a paired Mac's
+  companion (below). Settings, the
   computer's screen and files, Telegram, push, updates and export are the
   console's alone; every route's scope is listed in
   `agent/lib/route-scopes.ts`.
@@ -63,6 +64,22 @@ curl -X POST localhost:3000/bot/v1/connectors -H 'content-type: application/json
 curl -X POST localhost:3000/bot/v1/connectors/<id>/oauth/start                                                 # the consent URL to open; the server sends the browser back to /bot/v1/oauth/callback
 curl -X POST localhost:3000/bot/v1/connectors/<id>/reviewed-reads -H 'content-type: application/json' -d '{"tools":["list_issues"]}'  # confirm guessed reads for HQ; no "tools" = all of them
 ```
+
+## A paired Mac
+
+A Mac's companion ([mac.md](mac.md)) signs in with a client that holds only
+`hands:mac`; its client id is the Mac's id, and revoking the client
+disconnects it.
+
+```bash
+curl -X POST localhost:3000/bot/v1/hands/mac/hello -H 'authorization: Bearer eyJ…' -d '{"name":"Studio","version":"0.1.0","allowlist":{…}}'  # once at start: what it allows
+curl localhost:3000/bot/v1/hands/mac/poll -H 'authorization: Bearer eyJ…'                      # → {"calls":[{"id":"mcall_…","tool":"run","args":{…},"change":false}]}, claimed for it
+curl -X POST localhost:3000/bot/v1/hands/mac/calls/<id>/result -H 'authorization: Bearer eyJ…' -d '{"ok":true,"result":{…}}'  # or {"ok":false,"error":"…"}
+curl localhost:3000/bot/v1/hands/macs                                                           # console: the paired Macs, online or not
+```
+
+A Mac that has not polled for 20 s is offline, and a call has a deadline: an
+expired one never runs, and a late result is dropped.
 
 ## The front door
 

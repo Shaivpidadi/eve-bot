@@ -11,6 +11,10 @@ import type { Scope } from "./service-auth";
 export type RouteAccess = Scope | "console" | "public";
 
 export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
+  "GET /bot/v1/charm/devices": "console",
+  "POST /bot/v1/charm/devices": "console",
+  "PATCH /bot/v1/charm/devices/:id": "console",
+  "DELETE /bot/v1/charm/devices/:id": "console",
   "POST /bot/v1/session": "public",
   "POST /bot/v1/session/end": "public",
   "GET /bot/v1/setup/probe": "public",
@@ -18,9 +22,17 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/internal/flush": "public",
   "POST /bot/v1/engine/mcp": "public",
   "POST /bot/v1/internal/tick": "public",
+  "POST /bot/v1/internal/charm": "public",
   "POST /bot/v1/hooks/connect": "public",
   "GET /bot/v1/oauth/callback": "public",
   "POST /bot/v1/auth/token": "public",
+  "POST /bot/v1/hands/mac/hello": "hands:mac",
+  "GET /bot/v1/hands/mac/poll": "hands:mac",
+  "POST /bot/v1/hands/mac/calls/:callId/result": "hands:mac",
+  "POST /bot/v1/charm/ota": "public",
+  "POST /bot/v1/charm/ota/activate": "public",
+  "POST /bot/v1/charm/session": "public",
+  "POST /bot/v1/charm/heard": "public",
 
   "GET /bot/v1/state": "team:read",
   "GET /bot/v1/version": "team:read",
@@ -41,6 +53,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "DELETE /bot/v1/memory/:slot/:id": "team:write",
 
   "GET /bot/v1/rooms/:room/stream": "rooms:read",
+  "GET /bot/v1/rooms/:room/length": "rooms:read",
   "GET /bot/v1/jobs/:jobId": "rooms:read",
   "GET /bot/v1/artifacts/:artifactId": "rooms:read",
   "GET /bot/v1/proposals/:actionId": "rooms:read",
@@ -53,6 +66,8 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/rooms/:room/reset": "rooms:write",
   "POST /bot/v1/proposals/:actionId": "rooms:write",
   "POST /bot/v1/voice/transcribe": "rooms:write",
+  "POST /bot/v1/charm/promised": "rooms:write",
+  "POST /bot/v1/voice/speak": "rooms:write",
   "GET /bot/v1/voice": "rooms:read",
 
   "PATCH /bot/v1/jobs/:jobId": "jobs:write",
@@ -80,7 +95,7 @@ export const CONSOLE_ROUTES: readonly string[] = [
   "POST /bot/v1/bots/:botId/computer/control", "POST /bot/v1/bots/:botId/computer/control/heartbeat", "POST /bot/v1/bots/:botId/computer/viewing",
   "POST /bot/v1/bots/:botId/computer/release", "POST /bot/v1/bots/:botId/computer/handback", "GET /bot/v1/bots/:botId/computer/frame",
   "POST /bot/v1/bots/:botId/computer/input", "GET /bot/v1/computer/files", "GET /bot/v1/computer/files/content", "POST /bot/v1/computer/files",
-  "DELETE /bot/v1/computer/files", "GET /bot/v1/auth/clients", "POST /bot/v1/auth/clients", "DELETE /bot/v1/auth/clients/:clientId",
+  "DELETE /bot/v1/computer/files", "GET /bot/v1/auth/clients", "POST /bot/v1/auth/clients", "GET /bot/v1/hands/macs", "DELETE /bot/v1/auth/clients/:clientId",
   "POST /bot/v1/auth/keys/rotate",
 ];
 

@@ -23,7 +23,16 @@ const SCOPES = [
   ["team:write", "Hire and edit Bots, memory"],
   ["jobs:write", "Change and cancel jobs"],
   ["connectors:write", "Manage connectors"],
+  ["hands:mac", "Be my Mac (the companion, docs/mac.md)"],
 ] as const;
+
+/** A Mac whose companion signed in with one of these clients (docs/mac.md). */
+interface Mac {
+  readonly id: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly seenAt: string;
+}
 
 interface Client {
   readonly id: string;
@@ -35,6 +44,7 @@ interface Client {
 
 export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
   const [clients, setClients] = useState<readonly Client[] | null>(null);
+  const [macs, setMacs] = useState<readonly Mac[]>([]);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly string[]>(["rooms:read", "rooms:write"]);
   const [secret, setSecret] = useState<{ readonly id: string; readonly secret: string } | null>(null);
@@ -64,6 +74,8 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
   const load = useCallback(async () => {
     const answer = await call("/bot/v1/auth/clients", "GET", undefined, "Could not load API clients.");
     if (isRecord(answer) && Array.isArray(answer.clients)) setClients(answer.clients as Client[]);
+    const paired = await call("/bot/v1/hands/macs", "GET", undefined, "Could not load the paired Macs.");
+    if (isRecord(paired) && Array.isArray(paired.macs)) setMacs(paired.macs as Mac[]);
   }, [call]);
 
   useEffect(() => {
@@ -139,10 +151,17 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
                 <span className="break-all text-xs text-muted-foreground">
                   {client.id} · {client.scopes.join(", ")} · made {shortWhen(client.createdAt)}
                 </span>
+                {macs
+                  .filter((mac) => mac.id === client.id)
+                  .map((mac) => (
+                    <span key={mac.id} className="text-xs text-muted-foreground">
+                      Mac “{mac.name}” · {client.disabled ? "disconnected" : mac.online ? "online" : `offline, seen ${shortWhen(mac.seenAt)}`}
+                    </span>
+                  ))}
               </div>
               {client.disabled ? null : (
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => void disable(client.id)}>
-                  Disable
+                  {macs.some((mac) => mac.id === client.id) ? "Disconnect Mac" : "Disable"}
                 </Button>
               )}
             </div>

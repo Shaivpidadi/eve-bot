@@ -17,6 +17,7 @@ import { client, runChecks } from "./harness.mjs";
 import access from "./checks/access.mjs";
 import auth from "./checks/auth.mjs";
 import authStream from "./checks/auth-stream.mjs";
+import charm from "./checks/charm.mjs";
 import voice from "./checks/voice.mjs";
 import roster from "./checks/roster.mjs";
 import memory from "./checks/memory.mjs";
@@ -40,7 +41,7 @@ if (!url || !token) {
 const withJobs = process.env.QA_JOBS === "1";
 const concurrency = Number(process.env.QA_CONCURRENCY) || 3;
 const only = (process.env.QA_ONLY ?? "").split(",").map((part) => part.trim()).filter((part) => part !== "");
-const checks = [...access, ...auth, ...voice, ...roster, ...memory, ...connectors, ...(withJobs ? [...authStream, ...jobs, ...stranded, ...resume, ...rewind] : [])].filter(
+const checks = [...access, ...auth, ...voice, ...roster, ...memory, ...connectors, ...(withJobs ? [...charm, ...authStream, ...jobs, ...stranded, ...resume, ...rewind] : [])].filter(
   (check) => only.length === 0 || only.some((part) => check.name.includes(part)),
 );
 

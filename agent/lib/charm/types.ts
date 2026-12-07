@@ -1,0 +1,85 @@
+/**
+ * What a charm session is built from (docs/plan/charm.md, C1.4). The socket,
+ * speech and the hub are passed in, so the same core runs behind the Vercel
+ * route, the local server, and under test.
+ */
+export interface CharmSocket {
+  sendText(text: string): void;
+  sendBinary(data: Uint8Array): void;
+  close(code: number, reason: string): void;
+}
+
+export interface CharmVoice {
+  /** Ogg Opus in, the words out. */
+  transcribe(ogg: Uint8Array): Promise<string>;
+  /** Words in, Opus packets of `SERVER_AUDIO.frame_duration` out. */
+  speak(text: string, signal: AbortSignal): Promise<Uint8Array[]>;
+}
+
+/** Something the turn is waiting on (eve's `interaction.opened`): an approval, a question, a budget. */
+export interface CharmAsk {
+  readonly requestId: string;
+  /** eve's kind: `approval`, `question`, `budget`, or another it adds. */
+  readonly type: string;
+  readonly prompt: string;
+  readonly title?: string;
+  readonly options: readonly { readonly id: string; readonly label: string }[];
+  /** Where it opened in the room's stream: the charm's place there never moves past an ask still open. */
+  readonly cursor?: number;
+}
+
+export type HubEvent =
+  | { readonly kind: "text"; readonly delta: string }
+  | { readonly kind: "engine"; readonly name: string }
+  | { readonly kind: "ask"; readonly ask: CharmAsk }
+  /** The turn called a tool: it did something, not only said something. */
+  | { readonly kind: "call" }
+  | { readonly kind: "done" };
+
+export interface CharmHub {
+  /** Runs one turn and yields its reply as it streams; stops following when `signal` aborts. */
+  turn(words: string, signal: AbortSignal): AsyncIterable<HubEvent>;
+  /** Answers what the last turn asked, and follows the turn as it carries on. */
+  answer(requestId: string, response: { readonly optionId?: string; readonly text?: string; readonly spoken?: string }, signal: AbortSignal): AsyncIterable<HubEvent>;
+  /** What was said in the room after `from`, where the room ends now (the outbox, C5.1), and what still waits for a person's approval. */
+  news(from: number, signal: AbortSignal): Promise<{ readonly said: readonly string[]; readonly end: number; readonly waiting?: readonly CharmAsk[] }>;
+  /** What still waits on a person in the room, as the hub records it: an approval opened while the charm was away. */
+  waiting?(signal: AbortSignal): Promise<readonly CharmAsk[]>;
+  /** How far this conversation has read the room. */
+  position(): number;
+  /**
+   * A reply from a turn that called no tool: the hub asks a model whether it said an action was
+   * starting now, and if so tells HQ to do it. Best effort, in the background.
+   */
+  followThrough?(reply: string): Promise<void>;
+}
+
+export interface CharmTimers {
+  now(): number;
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
+  setTimeout(run: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+}
+
+/** Real timers. */
+export const realTimers: CharmTimers = {
+  now: () => Date.now(),
+  sleep: (ms, signal) =>
+    new Promise((resolve, reject) => {
+      const id = setTimeout(resolve, ms);
+      signal?.addEventListener("abort", () => (clearTimeout(id), reject(new Error("aborted"))), { once: true });
+    }),
+  setTimeout: (run, ms) => setTimeout(run, ms),
+  clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+
+export const LIMITS = {
+  helloMs: 10_000,
+  idleMs: 45_000,
+  /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
+  handOffMs: 240_000,
+  /** Packets sent at once before pacing starts. */
+  prebuffer: 3,
+  /** About a minute of 60 ms packets; a longer press is cut there. */
+  maxPackets: 1_000,
+} as const;

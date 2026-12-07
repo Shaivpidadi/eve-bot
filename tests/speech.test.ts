@@ -17,7 +17,7 @@ describe("voice settings", () => {
   it("are off unless hosted or local is chosen, with OpenAI's address and models as the hosted defaults", () => {
     expect(speechConfig({})).toBeNull();
     expect(speechConfig({ BOT_VOICE: "local" })).toBeNull();
-    expect(config).toEqual({ baseUrl: "https://api.openai.com/v1", apiKey: "sk-test", sttModel: "whisper-1", ttsModel: "tts-1", voice: "alloy" });
+    expect(config).toEqual({ provider: "openai", baseUrl: "https://api.openai.com/v1", apiKey: "sk-test", sttModel: "whisper-1", ttsModel: "tts-1", voice: "alloy" });
     expect(speechConfig({ BOT_VOICE: "local", BOT_VOICE_URL: "http://speaches:8000/v1/", BOT_VOICE_STT_MODEL: "Systran/faster-whisper-small" })).toMatchObject({ baseUrl: "http://speaches:8000/v1", apiKey: null, sttModel: "Systran/faster-whisper-small" });
   });
 });
@@ -31,6 +31,7 @@ describe("the OpenAI-compatible adapter", () => {
     const form = calls[0]!.init.body as FormData;
     expect(form.get("model")).toBe("whisper-1");
     expect((form.get("file") as File).name).toBe("speech.webm");
+    expect(form.get("prompt")).toContain("on my Mac");
   });
 
   it("speaks: JSON in, audio bytes out", async () => {
