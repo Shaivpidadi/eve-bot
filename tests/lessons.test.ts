@@ -37,5 +37,7 @@ describe("learning from mistakes", () => {
     answers.push("Commit and verify before ending a turn; call finish_job in the same turn.");
     await learnFromMistake("w1", { botId: bot.id, jobId: "job_1" }, "You ended your turn without calling finish_job.");
     expect((await getBot("w1", bot.id))?.playbook).toContain("Commit and verify before ending a turn; call finish_job in the same turn.");
+    // HQ keeps it too: it writes the next brief.
+    expect(await (await import("../agent/lib/lessons")).hqLessons("w1")).toContain("Commit and verify before ending a turn; call finish_job in the same turn.");
   });
 });

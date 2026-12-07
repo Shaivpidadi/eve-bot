@@ -68,6 +68,8 @@ export const OPEN_READS: readonly (readonly string[])[] = [
   ["command", "-v"],
   // What is running and how the Mac is: "what's running on my Mac" asks for these.
   ...["ps", "pgrep", "uptime", "lsof", "w", "who", "last", "vm_stat", "netstat", "system_profiler", "mdls"].map((name) => [name]),
+  // A command's manual, to find how to do something without what was refused.
+  ...["man", "apropos", "whatis"].map((name) => [name]),
   ["defaults", "read"],
   ["launchctl", "list"],
   ["brew", "list"],
