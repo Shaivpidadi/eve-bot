@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..edc6270 100644
+index 88b2d83..1f0f502 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -135,7 +135,12 @@ index 88b2d83..edc6270 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -21,10 +23,20 @@
+@@ -17,14 +19,25 @@
+ #include <esp_ota_ops.h>
+ #include <esp_partition.h>
+ #include <esp_system.h>
++#include <esp_random.h>
+ #include <driver/i2c_master.h>
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
  #include "settings.h"
@@ -156,7 +161,7 @@ index 88b2d83..edc6270 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +68,46 @@ public:
+@@ -56,23 +69,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -209,7 +214,7 @@ index 88b2d83..edc6270 100644
      }
  };
  
-@@ -125,6 +160,703 @@ public:
+@@ -125,6 +161,813 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -243,6 +248,9 @@ index 88b2d83..edc6270 100644
 +        if (approve || (!idle && !listening && !speaking && strcmp(status, Lang::Strings::CONNECTING) != 0)) ShowApprove(approve);
 +        if (idle || listening) panels_.chat.Turn();
 +        speaking_ = speaking;
++        idle_ = idle || clock;   // the clock shows only while it waits
++        if (idle_) Behave(Act::Stand);
++        else if (listening || speaking || approve) Behave(Act::Home);
 +        if (listening) {
 +            Phase(true, 0, false);
 +            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
@@ -390,6 +398,10 @@ index 88b2d83..edc6270 100644
 +            return "ok";
 +        }
 +        DisplayLockGuard lock(this);
++        if (verb == "wander" || verb == "blink") {   // now, not when it comes
++            (verb == "wander" ? wander_at_ : blink_at_) = 1;
++            return "ok";
++        }
 +        if (verb == "show" && panels_.Qa(rest)) return "ok";
 +        if (verb == "tap" && (rest == "approve" || rest == "deny")) {   // as a finger on the button would
 +            ShowApprove(false);
@@ -423,6 +435,7 @@ index 88b2d83..edc6270 100644
 +        // of. The character moves up, as for the answer, so they clear it.
 +        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
 +            Phase(false, 0xE07BFF, true);
++            Behave(Act::Pace);
 +        }
 +    }
 +
@@ -557,6 +570,7 @@ index 88b2d83..edc6270 100644
 +        lv_obj_set_flag(approve_why_, LV_OBJ_FLAG_HIDDEN, why.empty());
 +    }
 +    bool speaking_ = false;
++    bool idle_ = true;
 +    bool up_ = false;
 +    muse::Panels panels_;
 +
@@ -629,13 +643,17 @@ index 88b2d83..edc6270 100644
 +        // Scaled only while it eases up or down (at rest it is a flattened copy at its own size):
 +        // without smoothing that is several times cheaper, and nobody sees it in 300 ms of motion.
 +        if (emoji_image_ != nullptr) lv_image_set_antialias(emoji_image_, false);
-+        StartBreath(false);
++        if (emoji_box_ != nullptr) lv_obj_set_width(emoji_box_, LV_HOR_RES);   // the screen's width: it walks off the sides, not out of its box
++        Cast();
++        life_ = lv_timer_create(Live, 40, this);
 +        SetupApproveBar();
 +        SetupApproveCard();
 +        panels_.Setup();
 +        panels_.onFace = [this](bool shown) {
-+            if (shown) StartBreath(breath_fast_);
-+            else if (emoji_image_ != nullptr) lv_anim_delete(emoji_image_, Bob);
++            // Still under a sheet: each step would redraw beneath it.
++            alive_ = shown;
++            if (!shown) Halt();
++            else Settle();
 +            PrepareEmotions();
 +    };
 +        PrepareEmotions();
@@ -721,24 +739,117 @@ index 88b2d83..edc6270 100644
 +        d->ApplyScale();
 +    }
 +
-+    // Alive while it waits: a slow rise and fall; quicker while it speaks.
-+    static void Bob(void* obj, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)obj, v, 0); }
++    // Alive on the face, not bobbing: it blinks while it waits, now and then
++    // walks off one side and back in from the other, paces while it thinks,
++    // and runs back to the middle when it is called (listening, answering, an
++    // approval). Its poses are the character's own (README.md): blink and
++    // walk-r1/2, walk-l1/2; without them it slides and does not blink. Every
++    // pose is a flattened copy, so a step is a copy, never a decode.
++    enum class Act { Stand, Wander, Pace, Home };
++    Act act_ = Act::Stand;
++    const void* face_ = nullptr;      // the emotion's PNG, as SetEmotion left it
++    const void* neutral_ = nullptr;   // blinks fit only the open eyes
++    const void* poses_[5] = {};       // blink, walk-r1, walk-r2, walk-l1, walk-l2
++    static constexpr const char* kPoses[5] = {"blink", "walk-r1", "walk-r2", "walk-l1", "walk-l2"};
++    lv_timer_t* life_ = nullptr;
++    bool alive_ = true;
++    int32_t x_ = 0, dir_ = 1;
++    uint32_t blink_at_ = 0, blink_end_ = 0, wander_at_ = 0;
 +
-+    bool breath_fast_ = false;
-+    void StartBreath(bool speaking) {
-+        breath_fast_ = speaking;
-+        if (emoji_image_ == nullptr) return;
-+        lv_anim_delete(emoji_image_, Bob);
++    void Cast() {
++        auto faces = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
++        auto find = [&](const char* name) -> const void* { auto* image = faces != nullptr ? faces->GetEmojiImage(name) : nullptr; return image != nullptr && !image->IsGif() ? image->image_dsc() : nullptr; };
++        neutral_ = find("neutral");
++        for (int i = 0; i < 5; i++) poses_[i] = find(kPoses[i]);
++        if (emoji_image_ != nullptr && face_ == nullptr) face_ = lv_image_get_src(emoji_image_);
++    }
++
++    // A pose at the size shown; nothing while it eases up or down, or before the pose is made.
++    void Pose(const void* png) {
++        Flat* flat = png != nullptr ? FlatFor(png) : nullptr;
++        if (emoji_image_ == nullptr || flat == nullptr || lv_anim_get(this, Ease) != nullptr) return;
++        const lv_image_dsc_t* want = base_ == kSmall ? flat->small : flat->full;
++        if (lv_image_get_src(emoji_image_) == want) return;
++        lv_image_set_src(emoji_image_, want);
++        lv_image_set_scale(emoji_image_, 256);
++    }
++
++    // A step at x: legs follow the distance walked (a stride every 14 px), so the feet never slide.
++    static void Walk(void* self, int32_t x) {
++        auto* d = static_cast<CustomLcdDisplay*>(self);
++        d->x_ = x;
++        lv_obj_set_style_translate_x(d->emoji_image_, x, 0);
++        d->Pose(d->poses_[(d->dir_ > 0 ? 1 : 3) + ((x + 14000) / 14) % 2]);
++    }
++
++    void Move(int32_t to, int32_t speed, lv_anim_completed_cb_t done) {
++        lv_anim_delete(this, Walk);
++        blink_end_ = 0;
++        dir_ = to >= x_ ? 1 : -1;
 +        lv_anim_t a;
 +        lv_anim_init(&a);
-+        lv_anim_set_var(&a, emoji_image_);
-+        lv_anim_set_exec_cb(&a, Bob);
-+        lv_anim_set_values(&a, speaking ? -4 : -8, speaking ? 4 : 8);
-+        lv_anim_set_duration(&a, speaking ? 260 : 1400);
-+        lv_anim_set_reverse_duration(&a, speaking ? 260 : 1400);
-+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_set_var(&a, this);
++        lv_anim_set_exec_cb(&a, Walk);
++        lv_anim_set_values(&a, x_, to);
++        lv_anim_set_duration(&a, std::max<int32_t>(1, std::abs(to - x_) * 1000 / speed));
++        lv_anim_set_completed_cb(&a, done);
 +        lv_anim_start(&a);
++    }
++
++    static constexpr int32_t kOff = 368 / 2 + 100, kPace = 36;   // off the 368 px screen
++    void Behave(Act want) {
++        if (emoji_image_ == nullptr || !alive_) return;
++        if (want == Act::Stand && (act_ == Act::Wander || (act_ == Act::Stand && x_ == 0))) return;   // waiting already
++        if (want == Act::Stand) want = Act::Home;   // back to the middle, then it waits
++        if (want == act_) return;
++        act_ = want;
++        if (want == Act::Pace) Move(x_ > 0 ? -kPace : kPace, 45, Paced);
++        else Move(0, 320, Settled);   // a run
++    }
++    static void Paced(lv_anim_t* a) {
++        auto* d = static_cast<CustomLcdDisplay*>(a->var);
++        if (d->act_ == Act::Pace) d->Move(d->x_ > 0 ? -kPace : kPace, 45, Paced);
++    }
++    static void Wandered(lv_anim_t* a) {   // off one side: in from the other
++        auto* d = static_cast<CustomLcdDisplay*>(a->var);
++        Walk(d, -d->x_);
++        d->Move(0, 90, Settled);
++    }
++    static void Settled(lv_anim_t* a) { static_cast<CustomLcdDisplay*>(a->var)->Settle(); }
++    void Settle() {
++        act_ = Act::Stand;
++        Pose(face_);
++        uint32_t now = lv_tick_get();
++        blink_at_ = now + 1200;
++        wander_at_ = now + 20000 + esp_random() % 25000;
++    }
++    void Halt() {
++        lv_anim_delete(this, Walk);
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_x(emoji_image_, 0, 0);
++        x_ = 0;
++        act_ = Act::Stand;
++        blink_end_ = 0;
++        Pose(face_);
++    }
++
++    static void Live(lv_timer_t* t) {
++        auto* d = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++        if (d->neutral_ == nullptr) d->Cast();   // the character's images load after the face is made
++        if (!d->alive_ || d->act_ != Act::Stand) return;
++        uint32_t now = lv_tick_get();
++        if (d->blink_end_ != 0 && now >= d->blink_end_) {
++            d->blink_end_ = 0;
++            d->Pose(d->face_);
++        } else if (d->blink_end_ == 0 && now >= d->blink_at_ && d->face_ == d->neutral_ && d->poses_[0] != nullptr) {
++            d->Pose(d->poses_[0]);
++            d->blink_end_ = now + (d->blink_at_ == 1 ? 1500 : 120);   // held for the QA console's snapshot
++            d->blink_at_ = now + (esp_random() % 5 == 0 ? 260 : 2000 + esp_random() % 3500);   // now and then twice
++        }
++        // Only awake: asleep (power save shows "sleepy") it stays put.
++        if (d->idle_ && d->face_ == d->neutral_ && !d->up_ && !d->approving_ && d->blink_end_ == 0 && now >= d->wander_at_ && d->wander_at_ != 0) {
++            d->act_ = Act::Wander;
++            d->Move(esp_random() % 2 ? kOff : -kOff, 90, Wandered);
++        }
 +    }
 +
 +    // The character as opaque RGB565 over the screen's background, made once
@@ -837,14 +948,15 @@ index 88b2d83..edc6270 100644
 +        if (preparing_ != nullptr) return;
 +        preparing_ = lv_timer_create([](lv_timer_t* t) {
 +            static const char* names[] = {"neutral", "happy", "thinking", "laughing", "funny", "sad", "angry", "crying", "loving", "embarrassed", "surprised",
-+                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused"};
++                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused",
++                                          "blink", "walk-r1", "walk-r2", "walk-l1", "walk-l2"};
 +            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
 +            auto faces = static_cast<LvglTheme*>(self->current_theme_)->emoji_collection();
 +            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 768 * 1024) {
 +                auto* image = faces->GetEmojiImage(names[self->prepared_++]);
 +                if (image == nullptr || image->IsGif() || self->FlatFor(image->image_dsc()) != nullptr) continue;
 +                // Not while it talks, a sheet slides, or the character moves up or down: a decode would stop that.
-+                if (self->speaking_ || self->panels_.Moving() || lv_anim_get(self, Ease) != nullptr) { self->prepared_--; return; }
++                if (self->speaking_ || self->panels_.Moving() || lv_anim_get(self, Ease) != nullptr || lv_anim_get(self, Walk) != nullptr) { self->prepared_--; return; }
 +                self->FlattenOne(image->image_dsc());
 +                return;
 +            }
@@ -858,7 +970,10 @@ index 88b2d83..edc6270 100644
 +        // Held across both (the lock is recursive): the PNG the base class shows is never drawn, only its flattened copy.
 +        DisplayLockGuard lock(this);
 +        bool shown = SpiLcdDisplay::SetEmotion(emotion);
++        if (emoji_image_ != nullptr) face_ = lv_image_get_src(emoji_image_);
++        blink_end_ = 0;
 +        Flatten();
++        if (act_ != Act::Stand) Walk(this, x_);   // mid-walk: the step, not the face
 +        return shown;
 +    }
 +
@@ -874,6 +989,7 @@ index 88b2d83..edc6270 100644
 +        }
 +        flat_.clear();
 +        working_ = nullptr;
++        Cast();
 +        Flatten();
 +        PrepareEmotions();
 +    }
@@ -908,12 +1024,11 @@ index 88b2d83..edc6270 100644
 +            lv_anim_set_delay(&a, LV_DEF_REFR_PERIOD);   // the words that come with it draw first, in a frame of their own
 +            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 +            lv_anim_start(&a);
-+            StartBreath(up);
 +        }
      }
  };
  
-@@ -157,52 +889,29 @@ private:
+@@ -157,52 +1000,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -978,7 +1093,7 @@ index 88b2d83..edc6270 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1067,12 @@ private:
+@@ -358,7 +1178,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -992,7 +1107,7 @@ index 88b2d83..edc6270 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1100,11 @@ public:
+@@ -386,6 +1211,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1004,7 +1119,7 @@ index 88b2d83..edc6270 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1132,7 @@ public:
+@@ -413,7 +1243,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
