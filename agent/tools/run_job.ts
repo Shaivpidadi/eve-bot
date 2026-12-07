@@ -301,10 +301,18 @@ async function runCycle(
                 (error: unknown): Settled => ({ ok: false, error: describeError(error) }),
               );
           let last = await turn(claim.brief);
-          // A Bot that ends its turn without finish_job (smaller models say "writing it now" and stop) is sent
-          // back, in the same session, a few times at most: only then is a result assembled from what it left.
+          let before: Settled = last;
+          // A Bot that ends its turn without finish_job (smaller models say "writing it now" and stop, a big job
+          // several times along the way) is sent back, in the same session, while it gets somewhere: a turn that
+          // says just what the one before said is stuck. Only then is a result assembled from what it left. The
+          // job's spending limit still holds every turn.
           for (let again = 0; again < UNFINISHED_TRIES; again += 1) {
             if (!last.ok || stop.signal.aborted || (await resultRecordedSince(workspaceId, jobId, claim.token, claim.resultAtClaim, claim.startedAt)) !== null) break;
+            if (again > 0 && sameReply(last, before)) {
+              await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} said the same again; not sent back any more.`);
+              break;
+            }
+            before = last;
             await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} ended its turn without finish_job; sent back to finish (${again + 1} of ${UNFINISHED_TRIES}).`);
             const next = await turn(UNFINISHED);
             if (!next.ok) {
@@ -651,8 +659,10 @@ async function claimForRun(
   };
 }
 
-/** How many times a Bot whose turn ended without finish_job is sent back to finish. */
-const UNFINISHED_TRIES = 3;
+/** At most how many times a Bot whose turn ended without finish_job is sent back to finish. */
+const UNFINISHED_TRIES = 8;
+/** A turn that ended on what the one before ended on, word for word: no further along. */
+const sameReply = (a: Settled, b: Settled) => a.ok && b.ok && JSON.stringify(a.raw ?? null).trim() === JSON.stringify(b.raw ?? null).trim();
 /** Sent to a Bot whose turn ended without finish_job. */
 export const UNFINISHED =
   "Your turn ended, but the job is not closed: finish_job was never called. Do not describe the next step: call its tool now. Carry on from where you stopped and do the remaining steps of the brief, then call finish_job with the result. If you cannot go on (something refused, a fact only the owner knows), call finish_job now with what you did and set needsHuman.";
