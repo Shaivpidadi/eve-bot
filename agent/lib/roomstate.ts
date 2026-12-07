@@ -289,6 +289,11 @@ export function noteSession(workspaceId: string, room: string, sessionId: string
   );
 }
 
+/** What a client is shown of the requests waiting in a room: a question's choices go with it, so the charm can answer a sign-off by voice. */
+export function pendingToShow(pending: readonly PendingInput[]): { requestId: string; kind: string; prompt: string; options?: PendingInput["options"] }[] {
+  return pending.map(({ requestId, kind, prompt, options }) => ({ requestId, kind, prompt, ...(options ? { options } : {}) }));
+}
+
 export function notePending(
   workspaceId: string,
   room: string,

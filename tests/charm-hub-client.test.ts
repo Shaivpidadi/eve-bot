@@ -51,7 +51,10 @@ describe("httpHub", () => {
 
   it("keeps a waiting question's own choices, so a job's sign-off can be answered by voice", async () => {
     const signOff = { requestId: "ask-1", kind: "question", prompt: "HQ finished it but needs you.", options: [{ id: "accept", label: "Approve" }, { id: "revise", label: "Send back" }] };
-    const fetcher = (async () => Response.json({ room: "charm", length: 9, pending: [signOff] })) as unknown as typeof fetch;
+    // As the room route serves it, from what the room recorded.
+    const { pendingToShow } = await import("../agent/lib/roomstate");
+    const served = pendingToShow([{ ...signOff, at: "2026-12-07T20:48:40Z" }]);
+    const fetcher = (async () => Response.json({ room: "charm", length: 9, pending: served })) as unknown as typeof fetch;
     const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
     const [ask] = await client.waiting!(new AbortController().signal);
     expect(ask).toEqual({ requestId: "ask-1", type: "question", prompt: "HQ finished it but needs you.", options: signOff.options });

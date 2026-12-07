@@ -28,7 +28,7 @@ import { CATALOG } from "../lib/catalog";
 import { addConnector, completeOAuth, confirmGuessedReads, disconnectOAuth, getConnector, listConnectors, needsConnect, OAUTH_CALLBACK_PATH, publicConnector, recheckConnector, removeConnector, replaceKey, startOAuth, updateConnector } from "../lib/connectors";
 import { hostIsProtected, PROBE_MARKER, PROBE_PATH, requestHost } from "../lib/protection";
 import { botIdForRoom, HQ_ROOM, isRoomName, roomAddress, roomAttributes, roomForBot, TELEGRAM_ROOM } from "../lib/rooms";
-import { getRoomState, isWedged, noteAnswered, noteBranch, noteSent, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
+import { getRoomState, isWedged, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
 import { buildId, overrideBuildId } from "../lib/build";
 import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
@@ -923,7 +923,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
       if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
       // What still waits on a person here (approvals, questions), so a client that was away can offer it (the charm).
-      const pending = (state?.pending ?? []).map(({ requestId, kind, prompt }) => ({ requestId, kind, prompt }));
+      const pending = pendingToShow(state?.pending ?? []);
       return json({ room, length, pending });
     }),
 
