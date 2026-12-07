@@ -82,7 +82,8 @@ describe("the allowlist file's ownership check", () => {
     expect(loadAllowlist(broken)).toMatchObject({ ok: false, reason: expect.stringContaining("EIO") });
   });
 
-  it("refuses the old trial copy in the user's own Library, on the real file system", () => {
+  // The companion runs only on a Mac: this reads the real file system with macOS tools (ls -lde for access lists; Linux ls has no -e).
+  it.skipIf(process.platform !== "darwin")("refuses the old trial copy in the user's own Library, on the real file system", () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), "eve-allowlist-")));
     writeFileSync(join(home, "allowlist.json"), JSON.stringify(list));
     expect(loadAllowlist(realProbe, join(home, "allowlist.json"))).toMatchObject({ ok: false, reason: expect.stringContaining("not root") });
