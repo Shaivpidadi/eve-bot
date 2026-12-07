@@ -162,3 +162,18 @@ testing, about one wake in six) and when clearing its interrupt bits at boot
 (after a USB reset it could reboot in a loop). The patch retries those and
 goes on instead, and every I2C read and write gets three tries before it
 gives up.
+
+## Credits and licenses
+
+- **[xiaozhi-esp32](https://github.com/78/xiaozhi-esp32)** (MIT License,
+  Copyright (c) 2025 Shenzhen Xinzhi Future Technology Co., Ltd.): the
+  firmware this builds. `build.sh` downloads v2.6.0 unchanged and applies
+  `xiaozhi-charm.patch`, which modifies its files and adds the `muse_*.h`
+  files; the patched code stays under its MIT License.
+- **[muse-gadget-sdk](https://github.com/facebookincubator/muse-gadget-sdk)**
+  (Apache License 2.0, Meta): the face, mic ring, turn dot, sheets and chat
+  follow its UI (`muse_ui.c`, `muse_mic_ring.h`, `muse_turn_dot.h`),
+  rewritten here for xiaozhi's LVGL display. The changes are this patch's:
+  the layout is fitted to this round-cornered AMOLED, and the turn states
+  come from eve.
+- **Your character** is yours: none ships with this repository.
