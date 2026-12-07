@@ -86,9 +86,10 @@ emotion without a file falls back to it. About 160 px across suits the
 **Poses (optional),** the same size as the emotions: `blink` (neutral, eyes
 shut), and `walk-r1` to `walk-r4`, `walk-l1` to `walk-l4`: four frames each
 way, looking where it goes, as contact, passing, contact, passing. On a
-passing frame the firmware lifts the character 7 px (one unit of the Ship
-robot's 7 px pixels), so draw its standing leg one unit longer there and the
-foot stays on the ground. Frames follow the distance walked (one every 12 px,
+passing frame the firmware lifts the character by one of its own pixels:
+pixel art drawn in clean square blocks is measured for its block size;
+anything else is lifted a thirty-second of its height. Draw the standing leg
+that much longer there and the foot stays on the ground. Frames follow the distance walked (one every 12 px,
 22 px running), so the feet never slide. Without them the character slides when it
 walks and does not blink. The QA console's `blink` and `wander` start either
 now.

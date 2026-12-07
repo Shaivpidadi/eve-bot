@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..8f173c8 100644
+index 88b2d83..cf185a8 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -135,7 +135,7 @@ index 88b2d83..8f173c8 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,34 @@
+@@ -17,14 +19,35 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -159,6 +159,7 @@ index 88b2d83..8f173c8 100644
 +#include "src/draw/lv_image_decoder_private.h"
 +#include "muse_console.h"
 +#include "muse_panels.h"
++#include <numeric>
 +#include <wifi_manager.h>
 +
 +// Nayuki's qrcodegen, already linked in by esp_emote_gfx (LVGL's own copy would clash with it).
@@ -170,7 +171,7 @@ index 88b2d83..8f173c8 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +78,46 @@ public:
+@@ -56,23 +79,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -223,7 +224,7 @@ index 88b2d83..8f173c8 100644
      }
  };
  
-@@ -125,6 +170,930 @@ public:
+@@ -125,6 +171,952 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -900,7 +901,8 @@ index 88b2d83..8f173c8 100644
 +        if (d->dir_ < 0) phase = 3 - phase;   // walking left counts down
 +        lv_obj_set_style_translate_x(d->emoji_image_, x, 0);
 +        bool passing = phase % 2 == 1 && d->poses_[1] != nullptr;
-+        lv_obj_set_style_translate_y(d->emoji_image_, passing ? -(d->base_ == kSmall ? 4 : 7) : 0, 0);
++        int32_t lift = d->lift_ > 0 ? d->lift_ : LV_VER_RES / 64;
++        lv_obj_set_style_translate_y(d->emoji_image_, passing ? -(d->base_ == kSmall ? lift * kSmall / 256 : lift) : 0, 0);
 +        d->Pose(d->poses_[(d->dir_ > 0 ? 1 : 5) + phase]);
 +    }
 +
@@ -1027,6 +1029,26 @@ index 88b2d83..8f173c8 100644
 +        return out;
 +    }
 +
++    // One "pixel" of the character's own art: the step lifts it by that much. Pixel art is
++    // drawn in square blocks, so every run of solid or clear between two edges is a multiple
++    // of the block; their greatest common divisor is it. Smooth or resampled art has no
++    // clean blocks (1), so it lifts by a thirty-second of its height. Runs touching the image's edge are margin.
++    static int32_t PixelUnit(const lv_draw_buf_t* in) {
++        int iw = in->header.w, ih = in->header.h, unit = 0;
++        for (int y = 0; y < ih; y++) {
++            auto* row = reinterpret_cast<const uint8_t*>(in->data + y * in->header.stride);
++            int start = 0;
++            for (int x = 1; x <= iw; x++) {
++                bool edge = x == iw || (row[x * 4 + 3] >= 128) != (row[(x - 1) * 4 + 3] >= 128);
++                if (!edge) continue;
++                if (start > 0 && x < iw) unit = std::gcd(unit, x - start);
++                start = x;
++            }
++        }
++        return unit >= 2 ? unit : std::max(3, ih / 32);
++    }
++    int32_t lift_ = 0;   // set from the first character image decoded
++
 +    static void Free(lv_image_dsc_t* image) {
 +        if (image == nullptr) return;
 +        heap_caps_free(const_cast<uint8_t*>(image->data));
@@ -1042,6 +1064,7 @@ index 88b2d83..8f173c8 100644
 +        Flat flat{nullptr, nullptr};
 +        if (decoded.decoded != nullptr && decoded.decoded->header.cf == LV_COLOR_FORMAT_ARGB8888) {
 +            lv_color_t bg = static_cast<LvglTheme*>(current_theme_)->background_color();
++            if (lift_ == 0) lift_ = PixelUnit(decoded.decoded);
 +            flat.full = Flattened(decoded.decoded, 256, bg);
 +            flat.small = Flattened(decoded.decoded, kSmall, bg);
 +        }
@@ -1154,7 +1177,7 @@ index 88b2d83..8f173c8 100644
      }
  };
  
-@@ -157,52 +1126,29 @@ private:
+@@ -157,52 +1149,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1219,7 +1242,7 @@ index 88b2d83..8f173c8 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1304,12 @@ private:
+@@ -358,7 +1327,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1233,7 +1256,7 @@ index 88b2d83..8f173c8 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1337,11 @@ public:
+@@ -386,6 +1360,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1245,7 +1268,7 @@ index 88b2d83..8f173c8 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1369,7 @@ public:
+@@ -413,7 +1392,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
