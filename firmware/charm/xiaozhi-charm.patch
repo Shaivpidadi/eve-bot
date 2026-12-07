@@ -1,8 +1,39 @@
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..bf84f0b 100644
+index 300a36c..e2d7a36 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -811,6 +811,29 @@ void Application::DismissAlert() {
+@@ -297,6 +297,14 @@ void Application::Run() {
+ 
+         if (bits & MAIN_EVENT_CLOCK_TICK) {
+             clock_ticks_++;
++            // Speaking, nothing left to play, and no audio for longer than the server ever waits on
++            // a voice: the end of speech was lost somewhere. Stop waiting, so the wake word works again.
++            if (GetDeviceState() == kDeviceStateSpeaking && audio_service_.IsPlaybackIdle() &&
++                esp_timer_get_time() - speaking_heard_us_ > 90LL * 1000 * 1000) {
++                ESP_LOGW(TAG, "Speaking with nothing to play for 90 s: going idle");
++                if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->CloseAudioChannel();
++                SetDeviceState(kDeviceStateIdle);
++            }
+             auto display = Board::GetInstance().GetDisplay();
+             display->UpdateStatusBar();
+ 
+@@ -592,6 +600,7 @@ void Application::InitializeProtocol() {
+ 
+     protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
+         if (GetDeviceState() == kDeviceStateSpeaking) {
++            speaking_heard_us_ = esp_timer_get_time();
+             audio_service_.PushPacketToDecodeQueue(std::move(packet));
+         }
+     });
+@@ -663,6 +672,7 @@ void Application::InitializeProtocol() {
+             if (strcmp(state->valuestring, "start") == 0) {
+                 Schedule([this]() {
+                     aborted_ = false;
++                    speaking_heard_us_ = esp_timer_get_time();
+                     SetDeviceState(kDeviceStateSpeaking);
+                 });
+             } else if (strcmp(state->valuestring, "stop") == 0) {
+@@ -811,6 +821,29 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -33,7 +64,7 @@ index 300a36c..bf84f0b 100644
  
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..bce2790 100644
+index 866c2a7..c2c2703 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -97,6 +97,10 @@ public:
@@ -47,6 +78,16 @@ index 866c2a7..bce2790 100644
  
      /**
       * Start listening (event-based, thread-safe)
+@@ -158,6 +162,9 @@ private:
+     bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
+     bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
+     int clock_ticks_ = 0;
++    // When audio last came in while speaking (or speaking began): a board left "speaking" with
++    // nothing to play, after something went wrong on the server's side, goes idle on its own.
++    int64_t speaking_heard_us_ = 0;
+     TaskHandle_t activation_task_handle_ = nullptr;
+ 
+ 
 diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
 index 9d1ff25..e58dfea 100644
 --- a/main/boards/common/i2c_device.cc

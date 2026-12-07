@@ -154,6 +154,13 @@ Most are 17-20 ms, from other tasks on the chip. The worst, 31 ms, is the
 first frame of a reply, while the words heard are laid out. `fps.py` fails
 only when an average drops below 60.
 
+## Never stuck speaking
+
+If the board is speaking with nothing left to play and no audio has come for
+90 s (longer than the server ever waits on a voice), it closes the
+connection and goes idle on its own, so the wake word works again. The serial
+log says `Speaking with nothing to play for 90 s: going idle`.
+
 ## Fixed upstream crashes
 
 On this board, stock xiaozhi 2.6.0 aborts when the AXP2101 power chip does
