@@ -314,6 +314,8 @@ async function runCycle(
             }
             before = last;
             await noteSentBack(workspaceId, jobId, claim.botId ?? null, `${claim.botName} ended its turn without finish_job; sent back to finish (${again + 1} of ${UNFINISHED_TRIES}).`);
+            // Once a job: the Bot learns from stopping early, so the next job is finished in one go.
+            if (again === 0 && claim.botId) await learnStoppedEarly(workspaceId, claim.botId, jobId, claim.title, last.ok ? last.raw : null);
             const next = await turn(UNFINISHED);
             if (!next.ok) {
               await noteSentBack(workspaceId, jobId, claim.botId ?? null, `Sending ${claim.botName} back failed: ${next.error.slice(0, 300)}`);
@@ -820,6 +822,14 @@ async function resultRecordedSince(
   const job = await getJob(workspaceId, jobId);
   if (job === null || job.lease?.token !== token || job.result === null) return null;
   return resultIsFromRun(job.result, { token, startedAt, resultAtClaim: atClaim }) ? job.result : null;
+}
+
+/** A Bot that ended its turn before closing its job learns from it (lib/lessons.ts); best effort. */
+async function learnStoppedEarly(workspaceId: string, botId: string, jobId: string, title: string, raw: unknown): Promise<void> {
+  "use step";
+  const { learnFromMistake } = await import("../lib/lessons");
+  const words = typeof raw === "string" ? raw : JSON.stringify(raw ?? "");
+  await learnFromMistake(workspaceId, { botId, jobId }, `Working on the job "${title}", you ended your turn without calling finish_job, so the job was not closed and you had to be sent back. Your last words were: "${words.trim().slice(0, 500)}".`);
 }
 
 /** A line in the job's feed when its Bot is sent back to finish, or that failed: never silent. */

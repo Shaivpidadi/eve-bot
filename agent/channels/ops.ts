@@ -1265,7 +1265,13 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const body = await readJson(request);
       const reply = typeof body?.reply === "string" ? body.reply : "";
       const { promisedAction } = await import("../lib/charm/promised");
-      return json({ promised: await promisedAction(gate.access.workspaceId, reply) });
+      const promised = await promisedAction(gate.access.workspaceId, reply);
+      // A mistake caught: HQ learns a rule from it, in the background, so it is not made again.
+      if (promised) {
+        const { learnFromMistake } = await import("../lib/lessons");
+        void learnFromMistake(gate.access.workspaceId, { hq: true }, `Speaking on the charm, you replied "${reply.trim().slice(0, 400)}" but called no tool in that turn, so nothing started, though the person was told it was happening.`);
+      }
+      return json({ promised });
     }),
 
     POST("/bot/v1/voice/transcribe", async (request) => {
