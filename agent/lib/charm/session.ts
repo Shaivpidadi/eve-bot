@@ -40,6 +40,8 @@ export class CharmSession {
   private readonly speaker: Speaker;
   /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
   private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
+  /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
+  private held: ServerMessage[] = [];
 
   constructor(
     private readonly socket: CharmSocket,
@@ -136,7 +138,7 @@ export class CharmSession {
   offer(ask: CharmAsk): void {
     this.pending = ask;
     const alert = planAsk(ask).alert;
-    if (alert !== undefined) this.send(alert);
+    if (alert !== undefined) this.notify(alert);
   }
 
   private async answer(packets: readonly Uint8Array[], tap?: string): Promise<void> {
@@ -221,7 +223,8 @@ export class CharmSession {
 
   /** Shows something on the device: an alert with news from while it was away. */
   notify(message: ServerMessage): void {
-    this.send(message);
+    if (this.state === "idle") this.send(message);
+    else this.held.push(message);
   }
 
   /** Stops the turn under way, saying why in the log: a cut turn is otherwise silent on both ends. */
@@ -239,6 +242,7 @@ export class CharmSession {
     if (this.state === "closed") return;
     this.state = "idle";
     this.arm(LIMITS.idleMs, "idle");
+    for (const message of this.held.splice(0)) this.send(message);
   }
 
   private arm(ms: number, reason: string): void {

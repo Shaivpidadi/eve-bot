@@ -169,6 +169,19 @@ describe("CharmSession", () => {
     expect(session.state).toBe("idle");
   });
 
+  it("holds news that comes while it listens until the turn is over, so its chime is never heard as words", async () => {
+    const r = rig();
+    r.session.onText(JSON.stringify({ type: "hello", version: 1, transport: "websocket" }));
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    r.session.notify({ type: "alert", status: "While you were away", message: "Done.", emotion: "happy" });
+    expect(r.texts.some((t) => t.type === "alert")).toBe(false);
+    r.session.onBinary(new Uint8Array([0xf8, 1]));
+    r.session.onText('{"type":"listen","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const order = r.texts.map((t) => (t.type === "tts" ? `tts:${t.state}` : t.type));
+    expect(order.slice(-2)).toEqual(["tts:stop", "alert"]);
+  });
+
   it("logs one line per turn on where its time went: hearing, HQ's first sentence, the voice", async () => {
     const lines: string[] = [];
     const slow = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
