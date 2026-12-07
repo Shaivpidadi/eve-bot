@@ -69,3 +69,14 @@ describe("charm devices", () => {
     expect((await devices.renameDevice("acme", again.id, " Pocket "))?.name).toBe("Pocket");
   });
 });
+
+describe("the board's language", () => {
+  it("keeps the primary part of what the boot check says, and nothing that is not a language", async () => {
+    const { languageOf } = await import("../agent/lib/charm/devices");
+    expect(languageOf("en-US")).toBe("en");
+    expect(languageOf("zh_CN")).toBe("zh");
+    expect(languageOf("pt")).toBe("pt");
+    expect(languageOf("en; rm -rf")).toBeNull();
+    expect(languageOf(42)).toBeNull();
+  });
+});

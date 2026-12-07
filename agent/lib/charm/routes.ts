@@ -3,7 +3,7 @@ import { CHARM_ROOM } from "../rooms";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
-import { listDevices, noteHeard, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
+import { listDevices, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode } from "./pairing";
 
@@ -33,6 +33,9 @@ function board(request: Request): BoardHeaders | Response {
 export async function charmOta(request: Request): Promise<Response> {
   const found = board(request);
   if (found instanceof Response) return found;
+  // The board says which language its firmware speaks; the charm's speech to text is told it.
+  const body = (await request.json().catch(() => null)) as { language?: unknown } | null;
+  await noteLanguage(found.deviceId, found.clientId, body?.language);
   return json(await otaAnswer(found, socketUrl(request)));
 }
 
@@ -66,7 +69,7 @@ export async function charmSession(request: Request): Promise<Response> {
   const client = device === null ? null : await readClient(device.apiClientId);
   if (device === null || client === null || client.disabled) return json({ error: "unauthorized" }, 401);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
-  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: device.heard ?? null });
+  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: device.heard ?? null, language: device.language ?? null });
 }
 
 /** Settings → Devices, for the signed-in workspace. */

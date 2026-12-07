@@ -20,6 +20,8 @@ export interface Prepared {
   readonly deviceToken: string;
   /** How far the charm had heard its room; null before its first conversation. */
   readonly heard: number | null;
+  /** The language its firmware speaks ("en"), for speech to text; null when the board never said. */
+  readonly language: string | null;
 }
 
 /** What `ws`'s WebSocket offers that the gateway uses. */
@@ -44,7 +46,7 @@ export async function prepareCharm(input: {
   const open = async () => {
     const response = await fetcher(`${hubBase}/bot/v1/charm/session`, { method: "POST", headers: { ...headers, authorization: `Bearer ${input.deviceToken}` } });
     if (!response.ok) return null;
-    return (await response.json()) as { room: string; token: string; expiresIn: number; heard?: number | null };
+    return (await response.json()) as { room: string; token: string; expiresIn: number; heard?: number | null; language?: string | null };
   };
   const first = await open();
   if (first === null) return null;
@@ -56,13 +58,13 @@ export async function prepareCharm(input: {
     current = { token: next.token, until: Date.now() + (next.expiresIn - 60) * 1000 };
     return current.token;
   };
-  return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null };
+  return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null, language: typeof first.language === "string" ? first.language : null };
 }
 
 /** Runs one charm conversation on an upgraded socket. */
 export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetch = fetch): CharmSession {
   const withHeaders = ((url: string, init: RequestInit = {}) => fetcher(url, { ...init, headers: { ...prepared.headers, ...Object.fromEntries(new Headers(init.headers)) } })) as typeof fetch;
-  const voice = httpVoice({ baseUrl: prepared.hubBase, token: prepared.token, fetcher: withHeaders });
+  const voice = httpVoice({ baseUrl: prepared.hubBase, token: prepared.token, language: prepared.language, fetcher: withHeaders });
   const hub = httpHub({ baseUrl: prepared.hubBase, token: prepared.token, room: prepared.room, fetcher: withHeaders });
   const socket = {
     sendText: (text: string) => ws.send(text),

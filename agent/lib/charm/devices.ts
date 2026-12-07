@@ -28,6 +28,8 @@ export interface DeviceRecord {
   /** The API client the charm's gateway mints its short-lived tokens from (rooms:read, rooms:write). */
   readonly apiClientId: string;
   /** How far into its room the charm has heard, in the stream's cursor; replies after it are news. */
+  /** The language its firmware speaks, from its boot check ("en"): speech to text is told it, not left to guess. */
+  readonly language?: string;
   readonly heard?: number;
 }
 
@@ -103,6 +105,21 @@ export async function noteHeard(workspaceId: string, id: string, cursor: number)
     current === null || current.revoked || cursor <= (current.heard ?? 0) ? null : { ...current, heard: Math.floor(cursor) },
   );
   return next?.heard ?? null;
+}
+
+/** The board's language, as its boot check reports it ("en-US"): its primary part, or nothing when it is not one. */
+export function languageOf(code: unknown): string | null {
+  const match = typeof code === "string" ? /^([a-z]{2,3})(?:[-_][A-Za-z0-9]{2,8})*$/.exec(code.trim()) : null;
+  return match ? match[1]! : null;
+}
+
+/** Keeps a paired board's language; best effort, as the boot check must answer anyway. */
+export async function noteLanguage(deviceId: string, clientId: string, code: unknown): Promise<void> {
+  const language = languageOf(code);
+  if (language === null) return;
+  const found = await deviceForBoard(deviceId, clientId).catch(() => null);
+  if (found === null || found.record.language === language) return;
+  await updateDoc<DeviceRecord>(recordKey(found.record.workspaceId, found.record.id), (current) => (current === null || current.revoked ? null : { ...current, language })).catch(() => undefined);
 }
 
 /** Revokes for good: the token stops at once, and the board is asked to pair again at its next boot. */
