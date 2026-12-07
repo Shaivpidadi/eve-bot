@@ -14,10 +14,10 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 
 | Moment | Screen |
 |---|---|
-| Idle | The character, full size, centred; "Ready" at the top |
+| Idle | The character, full size, centred; "Ready" at the top. It blinks every 2-5 s, and every 20-45 s walks off one side and back in from the other. Asleep (power save) it stays put |
 | Listening | A red ring (#E53935) along the screen's edge; no text |
-| Your words heard | Ring off; the character eases up and shrinks; your words under it, in grey; a purple dot (#E07BFF) breathing every 1.6 s at the top |
-| Answering | The character stays up (it eases there in 300 ms); the reply under it (#D8D2FF), in 20 px text as Muse's small captions; a green dot (#6FF0BF) breathing every 0.96 s |
+| Your words heard | Ring off; the character eases up and shrinks, and paces while it thinks; your words under it, in grey; a purple dot (#E07BFF) breathing every 1.6 s at the top |
+| Answering | The character stays up (it eases there in 300 ms) and runs back to the middle; the reply under it (#D8D2FF), in 20 px text as Muse's small captions; a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | The character eases back; the text clears |
 
 **Smoothness: 60 fps, not 120.** The CO5300 panel refreshes itself at about
@@ -40,8 +40,9 @@ every animation, drawn as partial updates:
   soon after start, so none stops the screen to decode later. During the
   300 ms move between the sizes, each frame is a nearest-neighbour copy at that
   frame's size (at most 5 ms), never LVGL's own scaling (25-40 ms a frame).
-  The move starts one frame after the words that cause it. Motion is whole
-  pixels, so the idle breath is a 16 px rise and fall over 2.8 s.
+  The move starts one frame after the words that cause it. A walk moves it in
+  whole pixels, and its steps are flattened copies too, so it costs what a
+  move does.
 - **The listening ring** is four windows along the edges onto one rounded
   border, so showing it redraws 50K pixels, not the whole screen (26 ms).
 - **Approve and Deny** come in after the character has moved up, and the
@@ -74,6 +75,13 @@ One PNG per emotion, named for it, with a **transparent background** so the
 screen shows through around the character. `neutral.png` is required; any
 emotion without a file falls back to it. About 160 px across suits the
 368×448 screen.
+
+**Poses (optional),** the same size as the emotions: `blink` (neutral, eyes
+shut), and `walk-r1`, `walk-r2`, `walk-l1`, `walk-l2` (two steps each way,
+looking where it goes). The steps change with the distance walked, one every
+14 px, so the feet never slide. Without them the character slides when it
+walks and does not blink. The QA console's `blink` and `wander` start either
+now.
 
 The names the hub and firmware use:
 
@@ -116,12 +124,13 @@ Measured on the board, Dec 6 2026 (before these changes, 25-55 fps):
 
 | Transition | fps | Passes over 16.7 ms |
 |---|---|---|
-| Idle breath | 65.7 | 1 of 224 (19 ms) |
-| Listening ring | 66.5 | 1 of 94 (18 ms) |
-| Words heard: the character moves up | 64.6 | 3 of 78 (worst 31 ms) |
-| Answering: dot and quick breath | 65.9 | 0 of 126 |
+| Idle: walks off and back | 65.4 | 3 of 414 (worst 17 ms) |
+| Idle: a blink | once | drawn in 6 ms |
+| Listening ring | once | drawn in 20 ms |
+| Words heard: moves up, paces | 65.0 | 9 of 144 (worst 24 ms) |
+| Answering: runs back | 65.9 | 0 of 126 |
 | Done: the character moves down | 65.9 | 4 of 80 (worst 18 ms) |
-| Emotion change | 66.2 | 2 of 94 (worst 20 ms) |
+| Emotion change | once | drawn in 4 ms |
 | Apps sheet in | 65.2 | 1 of 33 (25 ms) |
 | An app opens (a tap) | 63.2 | 1 of 20 (22 ms) |
 | Back to the face | 65.8 | 0 of 80 |

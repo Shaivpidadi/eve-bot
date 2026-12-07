@@ -4,7 +4,8 @@
 
 For each transition it resets the counters, starts it, waits for it to end and
 reads them back: fps is LVGL's refresh passes per second while anything
-animated (a frame that never came counts against it), late is how many passes
+animated (a frame that never came counts against it; a change drawn once,
+such as a blink, shows "once" and must render within two frames), late is how many passes
 came more than 16.7 ms after the last (that frame below 60 fps), worst is the
 longest gap, and render the slowest frame from the first pixel drawn to the
 last sent. Exits 1 when any transition averages below 60 fps; single late
@@ -33,10 +34,11 @@ def send(line):
 
 # name, set-up commands (not measured), the command that starts it, seconds to let it run
 TRANSITIONS = [
-    ("idle breath", ["show face", "status idle"], "emotion neutral", 3.0),
+    ("idle: walks off and back", ["show face", "status idle", "emotion neutral"], "wander", 7.0),
+    ("idle: a blink", ["emotion neutral"], "blink", 1.0),
     ("listening ring", ["status idle"], "status listening", 1.0),
-    ("words heard: ease up", ["status idle"], "chat user What is on today?", 0.8),
-    ("answering: dot and bob", [], "status speaking", 1.5),
+    ("words heard: up, paces", ["status idle"], "chat user What is on today?", 2.0),
+    ("answering: runs back", [], "status speaking", 1.5),
     ("done: ease down", [], "status idle", 0.8),
     ("emotion change", ["status idle"], "emotion happy", 1.0),
     ("apps sheet in", ["show face"], "show apps", 1.0),
@@ -63,9 +65,11 @@ for name, setup, start, seconds in TRANSITIONS:
         bad += 1
         continue
     frames, render, fps, late, passes, worst = int(m[1]), int(m[2]), float(m[3]), int(m[4]), int(m[5]), int(m[6])
-    ok = fps >= FLOOR_FPS
+    # A change drawn once (a blink, the ring) animates nothing: its render time is what counts.
+    once = passes == 0 and frames <= 2
+    ok = fps >= FLOOR_FPS or (once and render <= 1000 / FLOOR_FPS * 2)
     bad += 0 if ok else 1
-    print(f"{name:26} {fps:6.1f} {late:>3}/{passes:<4} {worst:4}ms {render:5}ms  {frames}{'' if ok else '  BELOW 60'}")
+    print(f"{name:26} {'once' if once else f'{fps:.1f}':>6} {late:>3}/{passes:<4} {worst:4}ms {render:5}ms  {frames}{'' if ok else '  BELOW 60'}")
 send("status idle")
 send("emotion neutral")
 mem = re.search(r"psram-free (\d+)K.*internal-free (\d+)K", send("perf"))
