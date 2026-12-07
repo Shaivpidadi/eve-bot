@@ -11,7 +11,8 @@ export interface CharmSocket {
 
 export interface CharmVoice {
   /** Ogg Opus in, the words out. */
-  transcribe(ogg: Uint8Array): Promise<string>;
+  /** The words, or the words with how sure the model was they were speech (see speech/index.ts, Heard). */
+  transcribe(ogg: Uint8Array): Promise<string | { readonly text: string; readonly noSpeech?: number; readonly logprob?: number }>;
   /** Words in, Opus packets of `SERVER_AUDIO.frame_duration` out. */
   speak(text: string, signal: AbortSignal): Promise<Uint8Array[]>;
 }

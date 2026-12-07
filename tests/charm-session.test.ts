@@ -192,6 +192,24 @@ describe("CharmSession", () => {
     expect(checked).toEqual(["Committing that now."]);
   });
 
+  it("lets go of a sound the model doubts was speech in the follow-up window, never a word it is sure of", async () => {
+    const heard: Record<string, unknown>[] = [{ text: "What's next?", noSpeech: 0.01, logprob: -0.3 }, { text: "Bop bop.", noSpeech: 0.72, logprob: -1.3 }, { text: "Thanks.", noSpeech: 0.03, logprob: -0.77 }];
+    const turns: string[] = [];
+    const lines: string[] = [];
+    const voice = { transcribe: async () => heard.shift() as { text: string }, speak: async () => [new Uint8Array([0xf8])] };
+    const hub: CharmHub = { ...replying([]), async *turn(words) { turns.push(words); yield { kind: "call" }; yield { kind: "text", delta: "Sure." }; yield { kind: "done" }; } };
+    const session = new CharmSession({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, hub, realTimers, "s", undefined, undefined, undefined, (line) => lines.push(line));
+    session.onText('{"type":"hello"}');
+    for (let press = 0; press < 3; press += 1) {
+      session.onText('{"type":"listen","state":"start","mode":"manual"}');
+      session.onBinary(new Uint8Array([0xf8]));
+      session.onText('{"type":"listen","state":"stop"}');
+      await vi.advanceTimersByTimeAsync(2_000);
+    }
+    expect(turns).toEqual(["What's next?", "Thanks."]);
+    expect(lines.some((line) => line.includes('let go of a sound heard as "Bop bop."'))).toBe(true);
+  });
+
   it("logs one line per turn on where its time went: hearing, HQ's first sentence, the voice", async () => {
     const lines: string[] = [];
     const slow = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

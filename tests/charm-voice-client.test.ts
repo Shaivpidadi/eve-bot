@@ -22,7 +22,7 @@ function voice(answer: (path: string) => Response, language: string | null = "en
 describe("httpVoice", () => {
   it("sends a press as Ogg Opus and returns the words", async () => {
     const { client, calls } = voice(() => Response.json({ text: "What's next" }));
-    expect(await client.transcribe(new Uint8Array([1, 2]))).toBe("What's next");
+    expect(await client.transcribe(new Uint8Array([1, 2]))).toEqual({ text: "What's next" });
     expect(calls[0]).toMatchObject({ path: "/transcribe?language=en", type: "audio/ogg", auth: "Bearer tok" });
     // A board that never said its language: speech to text detects it.
     const unsaid = voice(() => Response.json({ text: "Hola" }), null);

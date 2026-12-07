@@ -30,6 +30,16 @@ export function withoutWake(words: string, wake: string | null): string {
   return matched === want.length ? words.slice(at).replace(/^[\s\p{P}]+/u, "") : words;
 }
 
+/**
+ * In the few seconds after a reply the charm listens with no wake word and no
+ * press, so any sound can start a turn ("Bop bop."). There, what the model
+ * itself doubts was speech is let go. Measured on the local Whisper: real short
+ * answers ("Yes.", "Deny.", "Thanks.") scored no-speech at most 0.16 and log
+ * probability no lower than -0.78, with room noise too; these leave a margin.
+ */
+export const FOLLOW_UP_NO_SPEECH = 0.4;
+export const FOLLOW_UP_LOGPROB = -1.0;
+
 export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
 
 /**
@@ -60,6 +70,8 @@ export class CharmSession {
   private readonly speaker: Speaker;
   /** The wake word the board last woke on: said before a request, and nothing to answer on its own. */
   private wake: string | null = null;
+  /** This listen is the follow-up window after a reply: no wake word or press started it. */
+  private followUp = false;
   /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
   private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
   /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
@@ -107,6 +119,7 @@ export class CharmSession {
       if (this.tapped) return;
       this.abort("the charm listened again");
       // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
+      this.followUp = this.replied;
       this.listen(message.mode, this.replied ? 5_000 : 8_000);
       this.replied = false;
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
@@ -179,7 +192,7 @@ export class CharmSession {
     };
     try {
       // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
-      const words = tap ?? (packets.length === 0 ? "" : withoutWake((await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim(), this.wake));
+      const words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets), this.wake));
       marks.heard = this.timers.now();
       if (turn.signal.aborted) return;
       if (words === "") {
@@ -242,6 +255,17 @@ export class CharmSession {
         this.afterTurn();
       }
     }
+  }
+
+  /** What was said, or nothing for a sound the model doubts was speech in the follow-up window (logged with why). */
+  private async heard(packets: readonly Uint8Array[]): Promise<string> {
+    const got = await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }));
+    const heard = typeof got === "string" ? { text: got } : got;
+    const text = heard.text.trim();
+    const doubted = (heard.noSpeech ?? 0) >= FOLLOW_UP_NO_SPEECH || (heard.logprob ?? 0) <= FOLLOW_UP_LOGPROB;
+    if (!this.followUp || text === "" || !doubted) return text;
+    this.trace(`let go of a sound heard as "${text.slice(0, 60)}" after a reply: no-speech ${heard.noSpeech ?? "-"}, log probability ${heard.logprob ?? "-"}`);
+    return "";
   }
 
   private timed(marks: { start: number; heard?: number; sentence?: number; voice?: number }, what: string): void {
