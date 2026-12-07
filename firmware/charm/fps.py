@@ -70,6 +70,7 @@ for name, setup, start, seconds in TRANSITIONS:
     ok = fps >= FLOOR_FPS or (once and render <= 1000 / FLOOR_FPS * 2)
     bad += 0 if ok else 1
     print(f"{name:26} {'once' if once else f'{fps:.1f}':>6} {late:>3}/{passes:<4} {worst:4}ms {render:5}ms  {frames}{'' if ok else '  BELOW 60'}")
+send("chat user .")   # words heard take the approval's buttons down, as an answer by voice would
 send("status idle")
 send("emotion neutral")
 mem = re.search(r"psram-free (\d+)K.*internal-free (\d+)K", send("perf"))

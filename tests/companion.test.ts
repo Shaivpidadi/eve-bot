@@ -54,6 +54,12 @@ describe("the companion", () => {
     ]);
   });
 
+  it("types into Terminal by having Terminal run the line, the words as an argument, not by keystrokes", async () => {
+    const { machine, ran } = fake();
+    await runCall({ ...list, apps: ["Terminal"] }, "do", { app: "Terminal", action: "type", ref: "@s1:e2", text: 'claude "x"; rm', approved: 3 }, machine);
+    expect(ran).toEqual([{ file: "/usr/bin/osascript", args: ["-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv) in front window', "-e", "end run", "--", 'claude "x"; rm'], cwd: undefined }]);
+  });
+
   it("looks at the window asked for when an app has several, else the focused one, and names the others", async () => {
     const ran: string[] = [];
     const windows = { data: [{ id: "w-1", title: "eve-bot — zsh", is_focused: false }, { id: "w-2", title: "claude — 269×66", is_focused: true }] };

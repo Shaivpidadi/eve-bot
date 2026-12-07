@@ -9,7 +9,7 @@ const inputSchema = z.object({
   app: z.string().min(1).max(120).describe("The app it happens in, by name, as the allowlist names it."),
   action: z.enum(["launch", "open_folder", "click", "type", "press", "open_url", "close_app"]),
   ref: z.string().max(80).optional().describe("For click and type: a ref from mac_look, like @s1:e5."),
-  text: z.string().max(5_000).optional().describe("For type: the text. For press: a key combo like cmd+s or return."),
+  text: z.string().max(5_000).optional().describe("For type: the text (in Terminal, a command line: it runs, Return included, in Terminal's front window; no ref needed). For press: a key combo like cmd+s or return."),
   url: z.string().max(2_000).optional().describe("For open_url: the web address, opened in the app named."),
   path: z.string().max(1_000).optional().describe("For open_folder: an absolute folder, opened in the app named (Terminal opens a window there)."),
 });
@@ -24,7 +24,7 @@ const label = ({ app, action, text, url, path }: Input) => `On the Mac, ${app}: 
 
 export default defineTool({
   description:
-    "Do one thing in an app on the owner's Mac: launch or quit it, open a folder in it (open_folder: Terminal opens a window in that folder), click or type into a control (a ref from mac_look), press keys, or open a web address. Launching and opening run at once. A change waits for the owner's approval (a tap or a yes); what cannot be undone (pressing what sends or deletes, typing or pressing return in a terminal) is always asked, and the card says it cannot be undone.",
+    "Do one thing in an app on the owner's Mac: launch or quit it, open a folder in it (open_folder: Terminal opens a window in that folder), click or type into a control (a ref from mac_look; in Terminal, type runs the line in its front window, so do not press Return after it), press keys, or open a web address. Launching and opening run at once. A change waits for the owner's approval (a tap or a yes); what cannot be undone (pressing what sends or deletes, typing or pressing return in a terminal) is always asked, and the card says it cannot be undone.",
   inputSchema,
   approval: macApproval(plan, label),
   label: { start: label },

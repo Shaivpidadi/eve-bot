@@ -245,6 +245,13 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
         if (opened.code !== 0) throw new Error(cap(opened.stderr || opened.stdout, 2_000));
         return { done: action, folder };
       }
+      if (action === "type" && text("app") === "Terminal") {
+        // A terminal's text area has no field to set, and keystrokes would land in whatever has focus:
+        // Terminal runs the line itself, in its front window. The words go in as an argument, never as script.
+        const ran = await machine.exec("/usr/bin/osascript", ["-e", "on run argv", "-e", 'tell application "Terminal" to do script (item 1 of argv) in front window', "-e", "end run", "--", text("text")], { timeoutMs: 20_000 });
+        if (ran.code !== 0) throw new Error(cap(ran.stderr || ran.stdout, 2_000));
+        return { done: action, detail: "run in Terminal's front window" };
+      }
       const out = action === "open_url" ? await machine.exec("/usr/bin/open", ["-a", text("app"), text("url")], { timeoutMs: 20_000 }) : command[action] ? await desktop(machine, command[action]!) : null;
       if (out === null) throw new Refused(`"${action}" is not something the companion does.`);
       if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
