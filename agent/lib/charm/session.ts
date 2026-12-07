@@ -105,6 +105,7 @@ export class CharmSession {
     const message = parseDeviceMessage(frame);
     if (message === null || this.state === "closed") return;
     if (message.type === "hello") {
+      this.trace("hello");
       this.send(serverHello());
       // Always dark: black is off on the AMOLED, so the screen's rounded edges disappear into the case.
       if (message.mcp) this.send(darkTheme());
@@ -146,6 +147,7 @@ export class CharmSession {
 
   /** The socket went away: stop everything. A turn already sent goes on in eve. */
   onClose(): void {
+    if (this.state !== "closed") this.trace(`closed while ${this.state}`);
     // A turn cut here still goes on in eve; its reply waits for the next connection's news.
     if (this.turn !== null) this.report(new Error(`Turn cut while ${this.state}: the charm disconnected.`));
     this.meter?.close();
@@ -312,6 +314,7 @@ export class CharmSession {
   private arm(ms: number, reason: string): void {
     this.disarm();
     this.timer = this.timers.setTimeout(() => {
+      this.trace(`closing: ${reason}`);
       this.onClose();
       this.socket.close(1000, reason);
     }, ms);
@@ -324,6 +327,8 @@ export class CharmSession {
 
   private send(message: ServerMessage): void {
     if (this.marks !== null && message.type === "tts" && message.state === "sentence_start") this.marks.voice ??= this.timers.now();
+    // When the board is told speech is over: a board left "speaking" shows whether it was ever sent.
+    if (message.type === "tts" && message.state === "stop") this.trace(`speech stop sent (${this.state})`);
     if (this.state !== "closed") this.socket.sendText(encodeServerMessage(message, this.sessionId));
   }
 }
