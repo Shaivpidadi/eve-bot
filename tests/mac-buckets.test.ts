@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { allowed, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
+import { allowed, MAC_REFUSED, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
 import { approvalPrompt, classifyCall, classifyCommand, confirmsAction, phraseOf, promptBucket } from "../agent/lib/mac/buckets";
 import { matchAnswer, planAsk } from "../agent/lib/charm/asks";
 import { CharmSession } from "../agent/lib/charm/session";
@@ -285,7 +285,11 @@ describe("the hub's card, from what the Mac found it would do", () => {
     vi.resetModules();
     vi.stubEnv("BOT_STORE", "memory");
   });
-  afterEach(() => vi.doUnmock("../agent/lib/run-guard"));
+  afterEach(() => {
+    vi.doUnmock("../agent/lib/run-guard");
+    vi.doUnmock("../agent/lib/jobs");
+    vi.doUnmock("../agent/lib/lessons");
+  });
   const session = { id: "ses_2", auth: { current: null, initiator: null } } as never;
   let stop: (() => void) | null = null;
   afterEach(() => stop?.());
@@ -305,7 +309,7 @@ describe("the hub's card, from what the Mac found it would do", () => {
           const args = call.args as Record<string, unknown>;
           calls.push({ tool: call.tool, args });
           const given = reply?.({ tool: call.tool, args });
-          const answer = given !== undefined ? given : await runCall(list, call.tool, args, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: error.message }));
+          const answer = given !== undefined ? given : await runCall(list, call.tool, args, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: `${error instanceof Refused ? MAC_REFUSED : ""}${error.message}` }));   // as the companion answers
           await postResult("default", "default.cli_a", call.id, answer as { ok: boolean });
         }
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -367,6 +371,9 @@ describe("the hub's card, from what the Mac found it would do", () => {
 
   it("refuses at run time what got worse after it was found reversible, so the person is asked", async () => {
     vi.doMock("../agent/lib/run-guard", () => ({ guardSideEffect: async () => ({ ok: true, job: { lease: { token: "t" }, requestedBy: null } }) }));
+    const learned: { who: unknown; mistake: string }[] = [];
+    vi.doMock("../agent/lib/jobs", () => ({ getJob: async (_w: string, id: string) => ({ id, botId: "bot_1" }) }));
+    vi.doMock("../agent/lib/lessons", () => ({ learnFromMistake: async (_w: string, who: unknown, mistake: string) => void learned.push({ who, mistake }) }));
     const kinds: Record<string, "file" | "missing"> = {};
     const ran: string[] = [];
     const machine: Machine = { ...mac(kinds), kind: async (path) => kinds[path.split("/").pop()!] ?? "missing", exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) };
@@ -378,6 +385,9 @@ describe("the hub's card, from what the Mac found it would do", () => {
     const answer = await tools.onMac(ctx, "job_1", { argv: ["rm", "gone.md"] }, plan);
     expect(answer).toMatchObject({ ok: false, error: expect.stringMatching(/destructive.*approved as confirm.*Ask again/s) });
     expect(ran).toEqual([]);
+    // The Bot learns from a call its Mac refused, once for the job.
+    await vi.waitFor(() => expect(learned).toHaveLength(1));
+    expect(learned[0]).toMatchObject({ who: { jobId: "job_1" }, mistake: expect.stringContaining("the Mac refused it") });
   });
 
   it("sends what was found with the approved call, and never runs a no-op", async () => {

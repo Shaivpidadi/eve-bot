@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import type { ApprovalStatus } from "eve/tools/approval";
 
 import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../lib/actions";
-import { allowed, guardOwnFiles, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
+import { allowed, guardOwnFiles, MAC_REFUSED, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
+import { getJob } from "../../../lib/jobs";
 import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, type Bucket, type Classified, type Phrase } from "../../../lib/mac/buckets";
 import { probeable } from "../../../lib/mac/probe";
 import { cardOf, noteCard, readCard } from "../../../lib/mac/cards";
@@ -96,11 +97,17 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       const blocked = blockedReason(mac);
       if (blocked !== null) return { type: "denied", reason: blocked };
       const step = plan(toolInput as I, mac.allowlist);
+      // Refused here, before the Mac sees it: the Bot learns from it too.
+      const refuse = (reason: string): ApprovalStatus => {
+        const jobId = (toolInput as { jobId?: unknown } | undefined)?.jobId;
+        if (typeof jobId === "string") void learnRefused(mac.workspaceId, jobId, plan, toolInput as I, `${MAC_REFUSED}${reason}`);
+        return { type: "denied", reason };
+      };
       const own = guardOwnFiles(step.args);
-      if (!own.ok) return { type: "denied", reason: own.reason };
+      if (!own.ok) return refuse(own.reason);
       if (step.request !== null) {
         const verdict = allowed(mac.allowlist, step.request);
-        if (!verdict.ok) return { type: "denied", reason: `${verdict.reason} Only the Mac's owner can change its allowlist.` };
+        if (!verdict.ok) return refuse(`${verdict.reason} Only the Mac's owner can change its allowlist.`);
       }
       const classified = await classifyPlan(mac.workspaceId, mac, step);
       // Kept even when no one is asked: a no-op carries what was found, and the Mac checks it is still nothing.
@@ -121,8 +128,31 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
   };
 }
 
-/** Runs a planned call on the Mac: a read at once, a change through the ledger. */
+/** Runs a planned call on the Mac; a call the Mac refused teaches the Bot a rule (lib/lessons.ts), once per job and tool. */
 export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: AbortSignal }, jobId: string, input: I, plan: (input: I, allowlist: Allowlist) => MacPlan): Promise<MacAnswer & { readonly untrusted?: string }> {
+  const answer = await runOnMac(ctx, jobId, input, plan);
+  if (!answer.ok && answer.error.startsWith(MAC_REFUSED)) void learnRefused(operator(ctx as never).workspaceId, jobId, plan, input, answer.error);
+  return answer;
+}
+
+const refusedLearned = new Set<string>();
+async function learnRefused<I>(workspaceId: string, jobId: string, plan: (input: I, allowlist: Allowlist) => MacPlan, input: I, error: string): Promise<void> {
+  try {
+    const step = plan(input, { apps: [], hosts: [], commands: [], writeFolders: [], reads: [], readFolders: [] });
+    const key = `${jobId}:${step.tool}`;
+    if (refusedLearned.has(key)) return;
+    refusedLearned.add(key);
+    const job = await getJob(workspaceId, jobId);
+    if (job === null) return;
+    const { learnFromMistake } = await import("../../../lib/lessons");
+    await learnFromMistake(workspaceId, { botId: job.botId, jobId }, `On the owner's Mac you called ${step.tool} with ${JSON.stringify(step.args).slice(0, 400)}, and the Mac refused it: ${error.slice(MAC_REFUSED.length, MAC_REFUSED.length + 400)}`);
+  } catch {
+    // Learning never fails the call.
+  }
+}
+
+/** Runs a planned call on the Mac: a read at once, a change through the ledger. */
+async function runOnMac<I>(ctx: RunContext & { callId: string; abortSignal: AbortSignal }, jobId: string, input: I, plan: (input: I, allowlist: Allowlist) => MacPlan): Promise<MacAnswer & { readonly untrusted?: string }> {
   const workspaceId = operator(ctx as never).workspaceId;
   const mac = await onlineMac(workspaceId);
   if (mac === null) return { ok: false, error: noMac };

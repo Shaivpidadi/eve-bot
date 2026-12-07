@@ -18,6 +18,7 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
+import { MAC_REFUSED } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
 import { Refused, runCall } from "./executors";
 
@@ -115,7 +116,7 @@ async function run(): Promise<void> {
           if (!now.ok) throw new Refused(now.reason);
           body = { ok: true, result: await runCall(now.list, call.tool, call.args, undefined, (found, how) => ((bucket = found), (why = how.why))) };
         } catch (error) {
-          body = { ok: false, error: `${error instanceof Refused ? "Refused by the Mac's allowlist: " : ""}${error instanceof Error ? error.message : String(error)}` };
+          body = { ok: false, error: `${error instanceof Refused ? MAC_REFUSED : ""}${error instanceof Error ? error.message : String(error)}` };
         }
         const kind = bucket === null ? (call.tool === "classify" ? "check" : undefined) : BUCKET_NAMES[bucket];
         log(`  → ${kind ? `[${kind}] ` : ""}${why ? `(${why}) ` : ""}${body.ok ? "done" : body.error}`);

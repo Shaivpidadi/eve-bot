@@ -55,6 +55,9 @@ export function within(path: string, folders: readonly string[]): boolean {
   });
 }
 
+/** How the companion begins an answer for a call its allowlist refused: the hub knows it was refused, not broken. */
+export const MAC_REFUSED = "Refused by the Mac's allowlist: ";
+
 /** Options that make an allowed command run code or write files: refused in any command. */
 const RISKY = ["-c", "--config", "--config-env", "--exec", "--exec-path", "--upload-pack", "--receive-pack", "--output", "-o", "--ext-diff", "--git-dir", "--work-tree"];
 

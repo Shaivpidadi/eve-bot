@@ -38,7 +38,7 @@ export async function lessonFrom(workspaceId: string, mistake: string, kept: rea
     output: Output.object({ schema: LESSON }),
     providerOptions: withGatewayOptions(),
     system:
-      "An AI assistant made a mistake that was caught. Write the one rule that would have prevented it, as an instruction to the assistant for next time: concrete, general enough to hold next month, one sentence, no names of files or people unless the rule needs them. If a lesson already kept says the same, answer null.",
+      "An AI assistant made a mistake that was caught. Write the one rule that would have prevented it, as an instruction to the assistant for next time: concrete, general enough to hold next month, one sentence, no names of files or people unless the rule needs them. If a lesson already kept says the same, or the cause was outside the assistant's control (a service down, a network error, a limit someone else set), answer null.",
     prompt: [`# What went wrong`, mistake.slice(0, 1_500), "", "# Lessons already kept", kept.length === 0 ? "(none)" : kept.map((lesson) => `- ${lesson}`).join("\n")].join("\n"),
     maxRetries: 0,
     abortSignal: AbortSignal.timeout(30_000),
