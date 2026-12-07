@@ -461,3 +461,11 @@ describe("mac_run with git -C", () => {
     expect(inFolder({ argv: ["git", "-C", "app", "status"], cwd: "relative" })).toEqual({ argv: ["git", "-C", "app", "status"], cwd: "relative" });
   });
 });
+
+describe("an open Mac's reads", () => {
+  it("runs what only shows what is running, at once, and still asks for what changes it", async () => {
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    for (const argv of [["ps", "aux"], ["uptime"], ["pgrep", "-l", "node"], ["lsof", "-i", ":3000"], ["defaults", "read", "com.apple.dock"], ["launchctl", "list"]]) expect(classifyCommand(OPEN_LIST, argv).bucket).toBe(1);
+    for (const argv of [["defaults", "write", "com.apple.dock", "x", "1"], ["launchctl", "unload", "x"], ["kill", "12"]]) expect(classifyCommand(OPEN_LIST, argv).bucket).toBeGreaterThan(1);
+  });
+});
