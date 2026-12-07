@@ -34,6 +34,11 @@ export class Speaker {
     return this.started;
   }
 
+  /** The voice failed this turn, so what was said went to the chat as text only. */
+  get silent(): boolean {
+    return this.voiceDown;
+  }
+
   async say(sentence: string, signal: AbortSignal, subtitle = sentence): Promise<void> {
     if (this.voiceDown) {
       await this.playing;

@@ -232,6 +232,11 @@ export class CharmSession {
         events = (signal) => this.hub.answer(asked.requestId, answer, signal);
       }
       const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
+      // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
+      if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
+        const said = reply.said!.trim();
+        this.send({ type: "alert", status: "Could not speak", message: said.length > 160 ? `${said.slice(0, 157)}…` : said, emotion: "neutral" });
+      }
       // A reply that said something was starting, from a turn that started nothing: HQ is told to do it.
       if (reply.end === "done" && reply.acted === false && (reply.said ?? "").trim() !== "") void this.hub.followThrough?.(reply.said!).catch(this.report);
       if (reply.ask !== null && !turn.signal.aborted) {

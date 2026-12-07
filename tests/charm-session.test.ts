@@ -166,6 +166,8 @@ describe("CharmSession", () => {
     const tts = r.texts.filter((t) => t.type === "tts").map((t) => `${t.state}${t.text ? `:${t.text}` : ""}`);
     expect(tts).toEqual(["start", "sentence_start:Hi.", "stop"]);
     expect(reports.length).toBe(1);
+    // And on the face, which shows no conversation: as an alert.
+    expect(r.texts.find((t) => t.type === "alert")).toMatchObject({ status: "Could not speak", message: "Hi." });
     expect(session.state).toBe("idle");
   });
 
