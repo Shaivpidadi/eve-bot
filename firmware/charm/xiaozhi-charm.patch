@@ -126,7 +126,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..1f0f502 100644
+index 88b2d83..865f221 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -135,11 +135,12 @@ index 88b2d83..1f0f502 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,25 @@
+@@ -17,14 +19,34 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
 +#include <esp_random.h>
++#include <esp_mac.h>
  #include <driver/i2c_master.h>
  #include <driver/spi_master.h>
  #include "esp_io_expander_tca9554.h"
@@ -158,10 +159,18 @@ index 88b2d83..1f0f502 100644
 +#include "src/draw/lv_image_decoder_private.h"
 +#include "muse_console.h"
 +#include "muse_panels.h"
++#include <wifi_manager.h>
++
++// Nayuki's qrcodegen, already linked in by esp_emote_gfx (LVGL's own copy would clash with it).
++extern "C" {
++bool qrcodegen_encodeText(const char* text, uint8_t temp[], uint8_t qrcode[], int ecl, int min_version, int max_version, int mask, bool boost_ecl);
++int qrcodegen_getSize(const uint8_t qrcode[]);
++bool qrcodegen_getModule(const uint8_t qrcode[], int x, int y);
++}
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +69,46 @@ public:
+@@ -56,23 +78,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -214,7 +223,7 @@ index 88b2d83..1f0f502 100644
      }
  };
  
-@@ -125,6 +161,813 @@ public:
+@@ -125,6 +170,901 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -245,6 +254,7 @@ index 88b2d83..1f0f502 100644
 +        if (!idle) panels_.Close();
 +        // An approval waits: Approve and Deny stay up through what is said, until a tap, an answer, or another alert.
 +        bool approve = strcmp(status, "Approve?") == 0;
++        ShowWifiQr(strcmp(status, Lang::Strings::WIFI_CONFIG_MODE) == 0);
 +        if (approve || (!idle && !listening && !speaking && strcmp(status, Lang::Strings::CONNECTING) != 0)) ShowApprove(approve);
 +        if (idle || listening) panels_.chat.Turn();
 +        speaking_ = speaking;
@@ -255,7 +265,7 @@ index 88b2d83..1f0f502 100644
 +            Phase(true, 0, false);
 +            if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        } else if (speaking) {
-+            Phase(false, 0x6FF0BF, true);
++            Phase(false, 0x6FF0BF, false);
 +        } else {
 +            Phase(false, 0, approving_);   // an approval keeps the character up, clear of its words and buttons
 +        }
@@ -415,6 +425,9 @@ index 88b2d83..1f0f502 100644
 +        SpiLcdDisplay::SetChatMessage(role, content);
 +        DisplayLockGuard lock(this);
 +        bool user = strcmp(role, "user") == 0;
++        // A conversation is not written on the face (swipe down for the chat); the charm's own notes are.
++        said_ = strcmp(role, "system") == 0 && content != nullptr && content[0] != '\0';
++        if (!said_ && bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        // An approval's words go on its card, not across the bottom of the screen.
 +        if (approving_ && strcmp(role, "system") == 0 && content != nullptr) FillApproveCard(content);
 +        // Whatever is said meanwhile stays off the card: the bottom bar comes back when it is answered.
@@ -431,10 +444,9 @@ index 88b2d83..1f0f502 100644
 +                lv_label_set_long_mode(chat_message_label_, LV_LABEL_LONG_MODE_DOTS);
 +            }
 +        }
-+        // The words heard: the mic is done, and the answer is being thought
-+        // of. The character moves up, as for the answer, so they clear it.
++        // The words heard: the mic is done, and the answer is being thought of.
 +        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
-+            Phase(false, 0xE07BFF, true);
++            Phase(false, 0xE07BFF, false);
 +            Behave(Act::Pace);
 +        }
 +    }
@@ -505,7 +517,82 @@ index 88b2d83..1f0f502 100644
 +    // The card holds the question while it waits; the subtitles come back after.
 +    void QuestionOnCard(bool on) {
 +        if (approve_card_ != nullptr) lv_obj_set_flag(approve_card_, LV_OBJ_FLAG_HIDDEN, !on);
-+        if (bottom_bar_ != nullptr) lv_obj_set_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN, on);
++        if (bottom_bar_ != nullptr) lv_obj_set_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN, on || !said_);
++    }
++    bool said_ = false;   // the bottom line holds the charm's own note, not the conversation
++
++    // Its set-up hotspot as a QR code: a phone's camera joins it, and the
++    // phone opens the set-up page by itself (the hotspot answers every
++    // address with it), where you pick your Wi-Fi and type its password.
++    lv_obj_t* wifi_qr_ = nullptr;
++    lv_image_dsc_t qr_ = {};
++
++    // The code as an RGB565 image: black modules on white, 6 px each, with the
++    // four-module white margin a camera needs.
++    bool QrImage(const std::string& text) {
++        static uint8_t code[qr_bytes], temp[qr_bytes];
++        if (!qrcodegen_encodeText(text.c_str(), temp, code, 0, 1, 10, -1, true)) return false;
++        int n = qrcodegen_getSize(code), unit = 6, side = (n + 8) * unit;
++        heap_caps_free(const_cast<uint8_t*>(qr_.data));
++        auto* px = static_cast<uint16_t*>(heap_caps_malloc(side * side * 2, MALLOC_CAP_SPIRAM));
++        if (px == nullptr) return false;
++        for (int y = 0; y < side; y++) {
++            for (int x = 0; x < side; x++) {
++                int mx = x / unit - 4, my = y / unit - 4;
++                bool dark = mx >= 0 && my >= 0 && mx < n && my < n && qrcodegen_getModule(code, mx, my);
++                px[y * side + x] = dark ? 0x0000 : 0xFFFF;
++            }
++        }
++        lv_image_cache_drop(&qr_);
++        qr_ = lv_image_dsc_t{};
++        qr_.header.magic = LV_IMAGE_HEADER_MAGIC;
++        qr_.header.cf = LV_COLOR_FORMAT_RGB565;
++        qr_.header.w = side;
++        qr_.header.h = side;
++        qr_.header.stride = side * 2;
++        qr_.data_size = side * side * 2;
++        qr_.data = reinterpret_cast<const uint8_t*>(px);
++        return true;
++    }
++    static constexpr size_t qr_bytes = ((10 * 4 + 17) * (10 * 4 + 17) + 7) / 8 + 1;   // up to version 10
++    void ShowWifiQr(bool on) {
++        if (!on) {
++            if (wifi_qr_ != nullptr) lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++            return;
++        }
++        std::string ssid = WifiManager::GetInstance().GetApSsid();
++        if (ssid.empty()) {   // not started yet: the name it will have (WifiBoard's prefix and the MAC)
++            uint8_t mac[6] = {};
++            esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
++            char name[32];
++            snprintf(name, sizeof(name), "Xiaozhi-%02X%02X", mac[4], mac[5]);
++            ssid = name;
++        }
++        if (wifi_qr_ == nullptr) {
++            wifi_qr_ = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(wifi_qr_);
++            lv_obj_set_size(wifi_qr_, LV_HOR_RES, LV_VER_RES);
++            lv_obj_set_style_bg_color(wifi_qr_, lv_color_black(), 0);
++            lv_obj_set_style_bg_opa(wifi_qr_, LV_OPA_COVER, 0);
++            lv_obj_set_flex_flow(wifi_qr_, LV_FLEX_FLOW_COLUMN);
++            lv_obj_set_flex_align(wifi_qr_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_row(wifi_qr_, 14, 0);
++            lv_obj_t* title = lv_label_create(wifi_qr_);
++            lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_style_text_color(title, lv_color_white(), 0);
++            lv_label_set_text(title, "Set up Wi-Fi");
++            lv_image_create(wifi_qr_);
++            lv_obj_t* how = lv_label_create(wifi_qr_);
++            lv_obj_set_width(how, LV_HOR_RES * 8 / 10);
++            lv_obj_set_style_text_font(how, &font_noto_sans_basic_20_4, 0);
++            lv_obj_set_style_text_color(how, lv_color_hex(0xB8B5C8), 0);
++            lv_obj_set_style_text_align(how, LV_TEXT_ALIGN_CENTER, 0);
++            lv_label_set_long_mode(how, LV_LABEL_LONG_MODE_WRAP);
++        }
++        std::string join = "WIFI:T:nopass;S:" + ssid + ";;";
++        if (QrImage(join)) lv_image_set_src(lv_obj_get_child(wifi_qr_, 1), &qr_);
++        lv_label_set_text_fmt(lv_obj_get_child(wifi_qr_, 2), "Scan with your phone's camera, then pick your Wi-Fi.\nOr join %s", ssid.c_str());
++        lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
 +    }
 +
 +    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
@@ -749,18 +836,19 @@ index 88b2d83..1f0f502 100644
 +    Act act_ = Act::Stand;
 +    const void* face_ = nullptr;      // the emotion's PNG, as SetEmotion left it
 +    const void* neutral_ = nullptr;   // blinks fit only the open eyes
-+    const void* poses_[5] = {};       // blink, walk-r1, walk-r2, walk-l1, walk-l2
-+    static constexpr const char* kPoses[5] = {"blink", "walk-r1", "walk-r2", "walk-l1", "walk-l2"};
++    // blink, then four steps each way: contact, passing, contact, passing
++    static constexpr const char* kPoses[9] = {"blink", "walk-r1", "walk-r2", "walk-r3", "walk-r4", "walk-l1", "walk-l2", "walk-l3", "walk-l4"};
++    const void* poses_[9] = {};
 +    lv_timer_t* life_ = nullptr;
 +    bool alive_ = true;
-+    int32_t x_ = 0, dir_ = 1;
++    int32_t x_ = 0, dir_ = 1, stride_ = 12;
 +    uint32_t blink_at_ = 0, blink_end_ = 0, wander_at_ = 0;
 +
 +    void Cast() {
 +        auto faces = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
 +        auto find = [&](const char* name) -> const void* { auto* image = faces != nullptr ? faces->GetEmojiImage(name) : nullptr; return image != nullptr && !image->IsGif() ? image->image_dsc() : nullptr; };
 +        neutral_ = find("neutral");
-+        for (int i = 0; i < 5; i++) poses_[i] = find(kPoses[i]);
++        for (int i = 0; i < 9; i++) poses_[i] = find(kPoses[i]);
 +        if (emoji_image_ != nullptr && face_ == nullptr) face_ = lv_image_get_src(emoji_image_);
 +    }
 +
@@ -774,15 +862,21 @@ index 88b2d83..1f0f502 100644
 +        lv_image_set_scale(emoji_image_, 256);
 +    }
 +
-+    // A step at x: legs follow the distance walked (a stride every 14 px), so the feet never slide.
++    // A step at x: the frame follows the distance walked (one every stride_ px), so the feet
++    // never slide; on the passing frames (a leg under it) the body is one pixel-art unit higher.
 +    static void Walk(void* self, int32_t x) {
 +        auto* d = static_cast<CustomLcdDisplay*>(self);
 +        d->x_ = x;
++        int phase = ((x + 100000) / d->stride_) % 4;
++        if (d->dir_ < 0) phase = 3 - phase;   // walking left counts down
 +        lv_obj_set_style_translate_x(d->emoji_image_, x, 0);
-+        d->Pose(d->poses_[(d->dir_ > 0 ? 1 : 3) + ((x + 14000) / 14) % 2]);
++        bool passing = phase % 2 == 1 && d->poses_[1] != nullptr;
++        lv_obj_set_style_translate_y(d->emoji_image_, passing ? -(d->base_ == kSmall ? 4 : 7) : 0, 0);
++        d->Pose(d->poses_[(d->dir_ > 0 ? 1 : 5) + phase]);
 +    }
 +
 +    void Move(int32_t to, int32_t speed, lv_anim_completed_cb_t done) {
++        stride_ = speed > 150 ? 22 : 12;   // a run takes longer steps
 +        lv_anim_delete(this, Walk);
 +        blink_end_ = 0;
 +        dir_ = to >= x_ ? 1 : -1;
@@ -793,6 +887,7 @@ index 88b2d83..1f0f502 100644
 +        lv_anim_set_values(&a, x_, to);
 +        lv_anim_set_duration(&a, std::max<int32_t>(1, std::abs(to - x_) * 1000 / speed));
 +        lv_anim_set_completed_cb(&a, done);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);   // it sets off and slows to a stop
 +        lv_anim_start(&a);
 +    }
 +
@@ -804,7 +899,7 @@ index 88b2d83..1f0f502 100644
 +        if (want == act_) return;
 +        act_ = want;
 +        if (want == Act::Pace) Move(x_ > 0 ? -kPace : kPace, 45, Paced);
-+        else Move(0, 320, Settled);   // a run
++        else Move(0, 280, Settled);   // a run
 +    }
 +    static void Paced(lv_anim_t* a) {
 +        auto* d = static_cast<CustomLcdDisplay*>(a->var);
@@ -813,11 +908,12 @@ index 88b2d83..1f0f502 100644
 +    static void Wandered(lv_anim_t* a) {   // off one side: in from the other
 +        auto* d = static_cast<CustomLcdDisplay*>(a->var);
 +        Walk(d, -d->x_);
-+        d->Move(0, 90, Settled);
++        d->Move(0, 60, Settled);
 +    }
 +    static void Settled(lv_anim_t* a) { static_cast<CustomLcdDisplay*>(a->var)->Settle(); }
 +    void Settle() {
 +        act_ = Act::Stand;
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_y(emoji_image_, 0, 0);
 +        Pose(face_);
 +        uint32_t now = lv_tick_get();
 +        blink_at_ = now + 1200;
@@ -826,6 +922,7 @@ index 88b2d83..1f0f502 100644
 +    void Halt() {
 +        lv_anim_delete(this, Walk);
 +        if (emoji_image_ != nullptr) lv_obj_set_style_translate_x(emoji_image_, 0, 0);
++        if (emoji_image_ != nullptr) lv_obj_set_style_translate_y(emoji_image_, 0, 0);
 +        x_ = 0;
 +        act_ = Act::Stand;
 +        blink_end_ = 0;
@@ -848,7 +945,7 @@ index 88b2d83..1f0f502 100644
 +        // Only awake: asleep (power save shows "sleepy") it stays put.
 +        if (d->idle_ && d->face_ == d->neutral_ && !d->up_ && !d->approving_ && d->blink_end_ == 0 && now >= d->wander_at_ && d->wander_at_ != 0) {
 +            d->act_ = Act::Wander;
-+            d->Move(esp_random() % 2 ? kOff : -kOff, 90, Wandered);
++            d->Move(esp_random() % 2 ? kOff : -kOff, 60, Wandered);
 +        }
 +    }
 +
@@ -949,7 +1046,7 @@ index 88b2d83..1f0f502 100644
 +        preparing_ = lv_timer_create([](lv_timer_t* t) {
 +            static const char* names[] = {"neutral", "happy", "thinking", "laughing", "funny", "sad", "angry", "crying", "loving", "embarrassed", "surprised",
 +                                          "shocked", "winking", "cool", "relaxed", "delicious", "kissy", "confident", "sleepy", "silly", "confused",
-+                                          "blink", "walk-r1", "walk-r2", "walk-l1", "walk-l2"};
++                                          "blink", "walk-r1", "walk-r2", "walk-r3", "walk-r4", "walk-l1", "walk-l2", "walk-l3", "walk-l4"};
 +            auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
 +            auto faces = static_cast<LvglTheme*>(self->current_theme_)->emoji_collection();
 +            while (faces != nullptr && self->prepared_ < sizeof(names) / sizeof(names[0]) && heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > 768 * 1024) {
@@ -1028,7 +1125,7 @@ index 88b2d83..1f0f502 100644
      }
  };
  
-@@ -157,52 +1000,29 @@ private:
+@@ -157,52 +1097,29 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1093,7 +1190,7 @@ index 88b2d83..1f0f502 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1178,12 @@ private:
+@@ -358,7 +1275,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1107,7 +1204,7 @@ index 88b2d83..1f0f502 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1211,11 @@ public:
+@@ -386,6 +1308,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1119,7 +1216,7 @@ index 88b2d83..1f0f502 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1243,7 @@ public:
+@@ -413,7 +1340,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
