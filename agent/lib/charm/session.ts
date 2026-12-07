@@ -10,6 +10,26 @@ export const APOLOGY = "Sorry, something went wrong. Try again?";
 /** Said when Approve or Deny is tapped and nothing waits any more. */
 export const NOTHING_WAITING = "Nothing is waiting for your OK now.";
 
+/**
+ * What was heard, without the wake word the board says it woke on ("Hi, ESP. Approve." is "Approve.").
+ * Matched on letters alone, so "Hi,ESP" from the board finds "Hi, E.S.P." from speech to text.
+ */
+export function withoutWake(words: string, wake: string | null): string {
+  const want = (wake ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (want === "") return words;
+  let at = 0;
+  let matched = 0;
+  while (at < words.length && matched < want.length) {
+    const char = words[at]!.toLowerCase();
+    if (/[\p{L}\p{N}]/u.test(char)) {
+      if (char !== want[matched]) return words;
+      matched += 1;
+    }
+    at += 1;
+  }
+  return matched === want.length ? words.slice(at).replace(/^[\s\p{P}]+/u, "") : words;
+}
+
 export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
 
 /**
@@ -38,6 +58,8 @@ export class CharmSession {
   /** Loudness for a board whose packets carry no voice flag (./vad), loaded at hello. */
   private meter: { level(packet: Uint8Array): number; close(): void } | null = null;
   private readonly speaker: Speaker;
+  /** The wake word the board last woke on: said before a request, and nothing to answer on its own. */
+  private wake: string | null = null;
   /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
   private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
   /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
@@ -79,6 +101,8 @@ export class CharmSession {
       // Approve or Deny tapped on the screen: the board says it as a wake word, then starts listening.
       this.tapped = true;
       void this.answer([], message.text);
+    } else if (message.type === "listen" && message.state === "detect") {
+      this.wake = message.text;
     } else if (message.type === "listen" && message.state === "start") {
       if (this.tapped) return;
       this.abort("the charm listened again");
@@ -154,7 +178,8 @@ export class CharmSession {
       return this.speaker.say(sentence, turn.signal, subtitle);
     };
     try {
-      const words = tap ?? (packets.length === 0 ? "" : (await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim());
+      // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
+      const words = tap ?? (packets.length === 0 ? "" : withoutWake((await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }))).trim(), this.wake));
       marks.heard = this.timers.now();
       if (turn.signal.aborted) return;
       if (words === "") {

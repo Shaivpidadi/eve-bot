@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CharmSession } from "../agent/lib/charm/session";
+import { CharmSession, withoutWake } from "../agent/lib/charm/session";
 import { realTimers, type CharmAsk, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** A charm session when its turn waits on a question or an approval (plan C5.2). */
@@ -53,6 +53,19 @@ function rig(ask: CharmAsk, heard: string[], open: CharmAsk[] = []) {
 }
 
 describe("asks in a charm session", () => {
+  it("never takes the wake word alone as the answer: a pause after it, then the yes, approves", async () => {
+    const r = rig(QUESTION, ["Hi, E.S.P.", "Hi ESP, approve."], [MAC]);
+    r.session.onText('{"type":"listen","state":"detect","text":"Hi,ESP"}');
+    await r.press();
+    expect(r.spoken).toEqual([]);
+    expect(r.answers).toEqual([]);
+    await r.press();
+    expect(r.answers).toEqual([{ requestId: "m1", optionId: "approve" }]);
+    expect(withoutWake("Hi, ESP. What's next?", "Hi,ESP")).toBe("What's next?");
+    expect(withoutWake("Highest tide today?", "Hi,ESP")).toBe("Highest tide today?");
+  });
+
+
   it("answers an approval still waiting in the room before any new request, and never queues one behind it", async () => {
     const r = rig(QUESTION, ["what's the weather", "yes, go ahead"], [MAC]);
     await r.press();
