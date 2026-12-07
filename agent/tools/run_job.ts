@@ -289,15 +289,28 @@ async function runCycle(
       ? settledEarly !== null
         ? Promise.resolve(settledEarly)
         : new Promise<Settled>(() => undefined)
-      : ctx
-          .agent("teammate")
-          .send(claim.brief, { signal: stop.signal })
-          .then((response) => response.result())
-          .then(
-            (result): Settled =>
-              result.status === "failed" ? { ok: false, error: result.error?.message ?? "The bot's turn failed." } : { ok: true, raw: result.data ?? result.reply ?? null },
-            (error: unknown): Settled => ({ ok: false, error: describeError(error) }),
-          );
+      : (async (): Promise<Settled> => {
+          const teammate = ctx.agent("teammate");
+          const turn = (message: string): Promise<Settled> =>
+            teammate
+              .send(message, { signal: stop.signal })
+              .then((response) => response.result())
+              .then(
+                (result): Settled =>
+                  result.status === "failed" ? { ok: false, error: result.error?.message ?? "The bot's turn failed." } : { ok: true, raw: result.data ?? result.reply ?? null },
+                (error: unknown): Settled => ({ ok: false, error: describeError(error) }),
+              );
+          let last = await turn(claim.brief);
+          // A Bot that ends its turn without finish_job (smaller models say "writing it now" and stop) is sent
+          // back, in the same session, a few times at most: only then is a result assembled from what it left.
+          for (let again = 0; again < UNFINISHED_TRIES; again += 1) {
+            if (!last.ok || stop.signal.aborted || (await resultRecordedSince(workspaceId, jobId, claim.token, claim.resultAtClaim, claim.startedAt)) !== null) break;
+            const next = await turn(UNFINISHED);
+            if (!next.ok) break;
+            last = next;
+          }
+          return last;
+        })();
 
   // Heartbeat: while the bot works, look at the job every 20 seconds and keep
   // the lease fresh, so the watchdog never mistakes a long job for a dead one
@@ -633,6 +646,12 @@ async function claimForRun(
     startedAt: new Date().toISOString(),
   };
 }
+
+/** How many times a Bot whose turn ended without finish_job is sent back to finish. */
+const UNFINISHED_TRIES = 3;
+/** Sent to a Bot whose turn ended without finish_job. */
+export const UNFINISHED =
+  "Your turn ended, but the job is not closed: finish_job was never called. Do not describe the next step: call its tool now. Carry on from where you stopped and do the remaining steps of the brief, then call finish_job with the result. If you cannot go on (something refused, a fact only the owner knows), call finish_job now with what you did and set needsHuman.";
 
 const SALVAGE_TEXT_CHARS = 8_000;
 const SALVAGE_ARTIFACT_CHARS = 6_000;
