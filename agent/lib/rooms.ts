@@ -43,11 +43,18 @@ export const DUE_JOB_MESSAGE = /^Job (job_[a-z0-9]+) is due: "(.*)"\./;
 /** How a routine's run opens the report it posts after each cycle (see `run_job`). */
 export const ROUTINE_REPORT_PREFIX = "Routine report:";
 
+/** How the runtime opens a follow-up to a reply that said an action was starting but started nothing. */
+export const FOLLOW_THROUGH_PREFIX = "Follow-through:";
+
+export const followThroughMessage = (reply: string): string =>
+  `${FOLLOW_THROUGH_PREFIX} your last reply on the charm was "${reply.trim().slice(0, 400)}", but no tool ran in that turn, so nothing started. Do it now, as you said, or say plainly that you cannot. The person is not watching: they hear the result later.`;
+
 /** Messages the runtime wrote into a room rather than a person. */
 export function isSystemMessage(text: string): boolean {
   return (
     DUE_JOB_MESSAGE.test(text) ||
     text.startsWith(ROUTINE_REPORT_PREFIX) ||
+    text.startsWith(FOLLOW_THROUGH_PREFIX) ||
     text.startsWith("Write the daily standup") ||
     /^Teammate message from .+? \[mail_[a-z0-9]+\]:\n/.test(text) ||
     // eve's background-task notifications: completed, failed, update, authorization.

@@ -1,3 +1,4 @@
+import { followThroughMessage } from "../rooms";
 import type { CharmAsk, CharmHub, HubEvent } from "./types";
 
 /**
@@ -95,7 +96,9 @@ export function httpHub(options: HubClientOptions): CharmHub {
           mine = ours(event);
           continue;
         }
-        if (event.type === "model.started" && typeof data.modelId === "string") {
+        if (event.type === "call.started") {
+          yield { kind: "call" };
+        } else if (event.type === "model.started" && typeof data.modelId === "string") {
           yield { kind: "engine", name: engineName(data.modelId) };
         } else if (event.type === "content.delta") {
           const part = String(data.partId ?? "");
@@ -147,6 +150,16 @@ export function httpHub(options: HubClientOptions): CharmHub {
       return { said: said.filter((text) => text !== ""), end: length, waiting: [...waiting.values()] };
     },
     position: () => cursor,
+    async followThrough(reply) {
+      const base = options.baseUrl.replace(/\/+$/, "");
+      const judged = await fetcher(`${base}/bot/v1/charm/promised`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${await options.token()}`, "content-type": "application/json" },
+        body: JSON.stringify({ reply }),
+      });
+      if (!judged.ok || ((await judged.json()) as { promised?: unknown }).promised !== true) return;
+      await call("/messages", { method: "POST", body: JSON.stringify({ message: followThroughMessage(reply) }) });
+    },
     async waiting(signal) {
       const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown }[] };
       // eve's approvals offer Approve and Deny; the hub keeps only their id, kind and prompt.

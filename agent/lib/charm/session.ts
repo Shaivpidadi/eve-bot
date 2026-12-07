@@ -208,6 +208,8 @@ export class CharmSession {
         events = (signal) => this.hub.answer(asked.requestId, answer, signal);
       }
       const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
+      // A reply that said something was starting, from a turn that started nothing: HQ is told to do it.
+      if (reply.end === "done" && reply.acted === false && (reply.said ?? "").trim() !== "") void this.hub.followThrough?.(reply.said!).catch(this.report);
       if (reply.ask !== null && !turn.signal.aborted) {
         const plan = planAsk(reply.ask);
         if (plan.alert !== undefined) this.send(plan.alert);

@@ -1258,6 +1258,16 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ on: speechConfig(await effectiveEnv(gate.access.workspaceId)) !== null });
     }),
 
+    /** A charm reply from a turn that called no tool: did it say an action was starting now? (agent/lib/charm/promised.ts) */
+    POST("/bot/v1/charm/promised", async (request) => {
+      const gate = await authenticate(request);
+      if (!gate.ok) return denied(gate);
+      const body = await readJson(request);
+      const reply = typeof body?.reply === "string" ? body.reply : "";
+      const { promisedAction } = await import("../lib/charm/promised");
+      return json({ promised: await promisedAction(gate.access.workspaceId, reply) });
+    }),
+
     POST("/bot/v1/voice/transcribe", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);

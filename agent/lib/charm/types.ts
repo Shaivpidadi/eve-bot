@@ -32,6 +32,8 @@ export type HubEvent =
   | { readonly kind: "text"; readonly delta: string }
   | { readonly kind: "engine"; readonly name: string }
   | { readonly kind: "ask"; readonly ask: CharmAsk }
+  /** The turn called a tool: it did something, not only said something. */
+  | { readonly kind: "call" }
   | { readonly kind: "done" };
 
 export interface CharmHub {
@@ -45,6 +47,11 @@ export interface CharmHub {
   waiting?(signal: AbortSignal): Promise<readonly CharmAsk[]>;
   /** How far this conversation has read the room. */
   position(): number;
+  /**
+   * A reply from a turn that called no tool: the hub asks a model whether it said an action was
+   * starting now, and if so tells HQ to do it. Best effort, in the background.
+   */
+  followThrough?(reply: string): Promise<void>;
 }
 
 export interface CharmTimers {

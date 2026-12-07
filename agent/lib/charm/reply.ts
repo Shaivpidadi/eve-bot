@@ -10,6 +10,9 @@ export interface Reply {
   readonly end: ReplyEnd;
   /** What the turn ended up waiting on, if anything. */
   readonly ask: CharmAsk | null;
+  /** Whether the turn called any tool, and what it said: a reply that acted on nothing is checked (see CharmHub.followThrough). */
+  readonly acted?: boolean;
+  readonly said?: string;
 }
 
 /** The engine as the screen shows it: "nemotron-3.5-super-vl:free" is "Nemotron", "Claude" stays. */
@@ -48,6 +51,8 @@ export async function followReply(input: {
   let engine: string | null = null;
   let first = true;
   let ask: CharmAsk | null = null;
+  let acted = false;
+  let said = "";
   const follow = new AbortController();
   const stopFollowing = () => follow.abort();
   input.signal.addEventListener("abort", stopFollowing, { once: true });
@@ -67,7 +72,11 @@ export async function followReply(input: {
       if (follow.signal.aborted) break;
       if (event.kind === "engine") engine = engineLabel(event.name);
       else if (event.kind === "ask") ask = event.ask;
-      else if (event.kind === "text") await sayAll(stream.push(event.delta));
+      else if (event.kind === "call") acted = true;
+      else if (event.kind === "text") {
+        said += event.delta;
+        await sayAll(stream.push(event.delta));
+      }
       else break;
     }
   } catch (error) {
@@ -82,5 +91,5 @@ export async function followReply(input: {
     return { end: "handed-off", ask: null };
   }
   await sayAll(stream.flush());
-  return { end: "done", ask };
+  return { end: "done", ask, acted: acted || ask !== null, said };
 }

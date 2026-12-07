@@ -182,6 +182,16 @@ describe("CharmSession", () => {
     expect(order.slice(-2)).toEqual(["tts:stop", "alert"]);
   });
 
+  it("asks the hub to follow through only on a reply from a turn that called no tool", async () => {
+    const checked: string[] = [];
+    const hub = (events: HubEvent[]): CharmHub => ({ ...replying(events), followThrough: async (reply: string) => void checked.push(reply) });
+    const r1 = rig({ hub: hub([{ kind: "text", delta: "Committing that now." }, { kind: "done" }]) });
+    await talk(r1);
+    const r2 = rig({ hub: hub([{ kind: "call" }, { kind: "text", delta: "Done." }, { kind: "done" }]) });
+    await talk(r2);
+    expect(checked).toEqual(["Committing that now."]);
+  });
+
   it("logs one line per turn on where its time went: hearing, HQ's first sentence, the voice", async () => {
     const lines: string[] = [];
     const slow = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));

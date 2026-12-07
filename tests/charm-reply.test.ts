@@ -37,9 +37,16 @@ function run(hub: CharmHub, signal = new AbortController().signal) {
 }
 
 describe("followReply", () => {
+  it("knows a turn that called a tool acted, whatever it said", async () => {
+    const r = run(replying([{ kind: "text", delta: "Committing it now." }, { kind: "call" }, { kind: "done" }]));
+    expect(await r.end).toMatchObject({ acted: true, said: "Committing it now." });
+  });
+
+
   it("says each sentence as it completes, naming the engine on the first subtitle only", async () => {
     const r = run(replying([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "Hi there. Sec" }, { kind: "text", delta: "ond one" }, { kind: "done" }]));
-    expect(await r.end).toEqual({ end: "done", ask: null });
+    // No tool was called: what it said comes back, for the follow-through check.
+    expect(await r.end).toEqual({ end: "done", ask: null, acted: false, said: "Hi there. Second one" });
     expect(r.said).toEqual([
       ["Hi there.", "Claude · Hi there."],
       ["Second one", "Second one"],
@@ -49,7 +56,7 @@ describe("followReply", () => {
   it("says the reply, then returns what the turn ended up waiting on", async () => {
     const ask = { requestId: "q", type: "question", prompt: "Which?", options: [{ id: "a", label: "A" }] };
     const r = run(replying([{ kind: "text", delta: "Let me check." }, { kind: "ask", ask }, { kind: "done" }]));
-    expect(await r.end).toEqual({ end: "done", ask });
+    expect(await r.end).toMatchObject({ end: "done", ask, acted: true });
     expect(r.said).toEqual([["Let me check.", "Let me check."]]);
   });
 
