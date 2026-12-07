@@ -10,6 +10,8 @@ export interface PendingInput {
   readonly kind: string;
   readonly prompt: string;
   readonly at: string;
+  /** A question's choices ("Approve", "Send back"), so a device that answers by voice can match them. */
+  readonly options?: readonly { readonly id: string; readonly label: string }[];
 }
 
 export interface AnsweredInput {

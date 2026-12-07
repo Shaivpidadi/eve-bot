@@ -49,6 +49,16 @@ describe("httpHub", () => {
     ]);
   });
 
+  it("keeps a waiting question's own choices, so a job's sign-off can be answered by voice", async () => {
+    const signOff = { requestId: "ask-1", kind: "question", prompt: "HQ finished it but needs you.", options: [{ id: "accept", label: "Approve" }, { id: "revise", label: "Send back" }] };
+    const fetcher = (async () => Response.json({ room: "charm", length: 9, pending: [signOff] })) as unknown as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    const [ask] = await client.waiting!(new AbortController().signal);
+    expect(ask).toEqual({ requestId: "ask-1", type: "question", prompt: "HQ finished it but needs you.", options: signOff.options });
+    const { matchAnswer } = await import("../agent/lib/charm/asks");
+    expect(matchAnswer("Approve.", ask!)).toMatchObject({ optionId: "accept" });
+  });
+
   it("brings news back with the approvals still waiting, not the ones answered", async () => {
     const opened = (id: string, title: string) => line("interaction.opened", { interactionId: id, request: { kind: "approval", prompt: title, title } });
     const { client } = hub([

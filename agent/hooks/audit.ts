@@ -82,7 +82,8 @@ export default defineHook({
       const at = new Date().toISOString();
       const { interactionId, request } = event.data;
       const prompt = (request.title ?? request.prompt).split("\n")[0]?.slice(0, 200) ?? "";
-      await quietly(() => notePending(who.workspaceId, who.room, [{ requestId: interactionId, kind: request.kind, prompt, at }]));
+      const options = (request.options ?? []).flatMap((option: { id?: unknown; label?: unknown }) => (typeof option.id === "string" && typeof option.label === "string" ? [{ id: option.id, label: option.label.slice(0, 80) }] : [])).slice(0, 8);
+      await quietly(() => notePending(who.workspaceId, who.room, [{ requestId: interactionId, kind: request.kind, prompt, at, ...(options.length > 0 ? { options } : {}) }]));
       await quietly(() =>
         record({
           workspaceId: who.workspaceId,

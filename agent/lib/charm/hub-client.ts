@@ -161,12 +161,14 @@ export function httpHub(options: HubClientOptions): CharmHub {
       await call("/messages", { method: "POST", body: JSON.stringify({ message: followThroughMessage(reply) }) });
     },
     async waiting(signal) {
-      const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown }[] };
-      // eve's approvals offer Approve and Deny; the hub keeps only their id, kind and prompt.
+      const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown; options?: unknown }[] };
+      // A question's own choices when the hub kept them (a job's sign-off: Approve, Send back); an approval's are Approve and Deny.
+      const choices = (p: { kind?: unknown; options?: unknown }) => {
+        const kept = Array.isArray(p.options) ? p.options.filter((o): o is { id: string; label: string } => typeof o?.id === "string" && typeof o?.label === "string") : [];
+        return kept.length > 0 ? kept : p.kind === "approval" ? [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] : [];
+      };
       return (body.pending ?? []).flatMap((p) =>
-        typeof p.requestId === "string" && typeof p.prompt === "string"
-          ? [{ requestId: p.requestId, type: String(p.kind ?? "question"), prompt: p.prompt, options: p.kind === "approval" ? [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] : [] }]
-          : [],
+        typeof p.requestId === "string" && typeof p.prompt === "string" ? [{ requestId: p.requestId, type: String(p.kind ?? "question"), prompt: p.prompt, options: choices(p) }] : [],
       );
     },
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
