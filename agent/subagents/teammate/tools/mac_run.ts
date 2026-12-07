@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 
@@ -11,13 +13,31 @@ const inputSchema = z.object({
 });
 type Input = z.infer<typeof inputSchema>;
 
-const plan = (input: Input): MacPlan => ({
-  tool: "run",
-  args: { argv: input.argv, cwd: input.cwd },
-  request: { kind: "command", argv: input?.argv ?? [], cwd: input?.cwd },
-});
+/**
+ * `git -C <folder> status` as `git status` run in that folder: the same command, but one the
+ * Mac's checks can read (its folder checked, its subcommand known). Left as it was, the option
+ * before the subcommand made a read like `rev-parse` an action that "cannot be undone".
+ */
+export function inFolder(input: { readonly argv: readonly string[]; readonly cwd: string }): { argv: string[]; cwd: string } {
+  let argv = [...input.argv];
+  let cwd = input.cwd;
+  // Only to an absolute folder: a relative one with no absolute base stays as given, and the Mac refuses it.
+  while (argv[0] === "git" && argv[1] === "-C" && argv[2] !== undefined && argv[2] !== "" && (posix.isAbsolute(argv[2]) || posix.isAbsolute(cwd))) {
+    cwd = posix.resolve(cwd, argv[2]);
+    argv = ["git", ...argv.slice(3)];
+  }
+  return { argv, cwd };
+}
+
+const plan = (given: Input): MacPlan => {
+  const { argv, cwd } = inFolder({ argv: given?.argv ?? [], cwd: given?.cwd ?? "" });
+  return { tool: "run", args: { argv, cwd }, request: { kind: "command", argv, cwd } };
+};
 // Short enough to read aloud on the charm: the folder's name, not its path.
-const label = ({ argv, cwd }: Input) => `On the Mac, in ${cwd.split("/").filter(Boolean).pop() ?? cwd}: ${argv.join(" ")}`;
+const label = (given: Input) => {
+  const { argv, cwd } = inFolder(given);
+  return `On the Mac, in ${cwd.split("/").filter(Boolean).pop() ?? cwd}: ${argv.join(" ")}`;
+};
 
 export default defineTool({
   description:

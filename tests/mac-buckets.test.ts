@@ -448,3 +448,16 @@ describe("the companion's check of the bucket", () => {
     expect(await runCall(list, "classify", { call: { tool: "write", args: { path: "/Users/me/Code/a.md" } } }, clean)).toMatchObject({ bucket: 2 });
   });
 });
+
+describe("mac_run with git -C", () => {
+  it("runs git -C <folder> as git in that folder, so a read stays a read", async () => {
+    const { inFolder } = await import("../agent/subagents/teammate/tools/mac_run");
+    const plain = inFolder({ argv: ["git", "-C", "/Users/me/site", "rev-parse", "--show-toplevel"], cwd: "/Users/me" });
+    expect(plain).toEqual({ argv: ["git", "rev-parse", "--show-toplevel"], cwd: "/Users/me/site" });
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    expect(classifyCommand(OPEN_LIST, ["git", "-C", "/Users/me/site", "rev-parse"]).bucket).toBe(3);
+    expect(classifyCommand(OPEN_LIST, plain.argv).bucket).toBe(1);
+    expect(inFolder({ argv: ["git", "-C", "app", "-C", "src", "status"], cwd: "/Users/me" })).toEqual({ argv: ["git", "status"], cwd: "/Users/me/app/src" });
+    expect(inFolder({ argv: ["git", "-C", "app", "status"], cwd: "relative" })).toEqual({ argv: ["git", "-C", "app", "status"], cwd: "relative" });
+  });
+});
