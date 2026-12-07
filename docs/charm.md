@@ -25,8 +25,13 @@ and choose Local with its address, for example
 | Speech model | `speaches-ai/Kokoro-82M-v1.0-ONNX-int8` |
 | Voice | `af_heart` |
 
-(`docker run -p 127.0.0.1:8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu`,
-then `curl -X POST localhost:8000/v1/models/<model>` once for each model.)
+On a Mac, run it natively: `scripts/voice-mac.sh install` once, then
+`scripts/voice-mac.sh run`. It is several times faster than Docker there
+(measured on an M4 Max: a 52-letter sentence spoken in 0.26 s instead of
+about 2 s, a short request heard in 0.55 s instead of 1.6 s), which is most
+of the wait before the charm answers. Elsewhere, Docker:
+`docker run -p 127.0.0.1:8000:8000 ghcr.io/speaches-ai/speaches:latest-cpu`,
+then `curl -X POST localhost:8000/v1/models/<model>` once for each model.
 Speaches cannot send Opus, so the hub asks it for WAV and encodes Opus
 itself. whisper.cpp's server can hear for the charm if started **with
 `--convert`** (it needs ffmpeg to read Ogg Opus), but it cannot speak.
