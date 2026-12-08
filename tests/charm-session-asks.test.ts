@@ -108,6 +108,19 @@ describe("asks in a charm session", () => {
     expect(none.turns).toEqual([]);
   });
 
+  it("hears the next press after a tapped answer is cut short by the button below", async () => {
+    const r = rig(QUESTION, ["what time is it"], [MAC]);
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.answer = async function* (_id, _response, signal) {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      yield { kind: "done" } as HubEvent;
+    };
+    await r.tap("approve");
+    r.session.onText('{"type":"abort"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await r.press();
+    expect(r.texts.filter((t) => t.type === "stt").map((t) => t.text)).toEqual(["what time is it"]);
+  });
+
   it("never sends a bare yes or no as a request when nothing waits, so it cannot reach HQ late", async () => {
     const r = rig(QUESTION, ["Yes, approved.", "No.", "yes, turn the lights on"]);
     await r.press();

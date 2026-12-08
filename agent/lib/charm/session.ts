@@ -55,6 +55,8 @@ export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaki
  */
 export class CharmSession {
   state: SessionState = "hello";
+  /** Turns begun on this connection: news read before one began is stale once it has. */
+  turns = 0;
   private packets: Uint8Array[] = [];
   private timer: unknown = null;
   private turn: AbortController | null = null;
@@ -194,6 +196,7 @@ export class CharmSession {
     this.disarm();   // the listen's clock: a turn takes as long as it takes, and ends in toIdle's timer
     const turn = new AbortController();
     this.turn = turn;
+    this.turns += 1;
     const marks: { start: number; heard?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
     this.marks = marks;
     const say = (sentence: string, subtitle: string) => {
@@ -304,6 +307,8 @@ export class CharmSession {
     if (turn === null) return;
     this.report(new Error(`Turn cut while ${this.state}: ${why}.`));
     this.turn = null;
+    // A cut tap's turn never reaches its own reset: left set, every press after it would be ignored.
+    this.tapped = false;
     turn.abort();
     this.speaker.stop();
     this.toIdle();

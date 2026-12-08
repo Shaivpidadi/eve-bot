@@ -175,7 +175,8 @@ export function httpHub(options: HubClientOptions): CharmHub {
     },
     waiting,
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
-      const from = cursor;
+      // Tapped before the news was read, it knows no place in the room yet: from the end, not the room's first line.
+      const from = cursor > 0 ? cursor : ((await (await call("/length", { signal })).json()) as { length: number }).length;
       await call("/respond", { method: "POST", body: JSON.stringify({ responses: [{ requestId, ...response }] }), signal });
       // Approvals asked together settle together: while another still waits, this one does not settle,
       // and following it would hang. The next one is asked instead; the last answer follows the turn.

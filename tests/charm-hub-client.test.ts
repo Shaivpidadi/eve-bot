@@ -170,6 +170,12 @@ describe("httpHub", () => {
     expect(calls.some((call) => call.startsWith("GET /stream"))).toBe(false);
   });
 
+  it("follows a tap answered before the news was read from the room's end, not its first line", async () => {
+    const { client, calls } = hub([line("interaction.settled", { interactionId: "a1" }), line("content.completed", { kind: "text", value: "Sent." })]);
+    await collect(client.answer("a1", { optionId: "approve" }, new AbortController().signal)).catch(() => []);   // where it reads from is what counts
+    expect(calls.filter((c) => c.path.startsWith("/stream")).map((c) => c.path)[0]).toBe("/stream?startIndex=8");
+  });
+
   it("names engines as people say them", () => {
     expect(engineName("custom/anthropic/claude-haiku-5.5")).toBe("Claude");
     expect(engineName("openai/gpt-5-mini")).toBe("ChatGPT");

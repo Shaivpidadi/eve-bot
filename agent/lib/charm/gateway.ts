@@ -86,11 +86,14 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
   );
   // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
   const news = async () => {
+    const turns = session.turns;
     const { said, end } = await hub.news(prepared.heard ?? Number.MAX_SAFE_INTEGER, AbortSignal.timeout(10_000));
     const open = await waiting().catch(() => []);
     const last = said.at(-1);
     const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 157)}…` : text);
     // An approval that opened while it was away outranks news: it is offered, for a word or a tap to answer.
+    // A press or a tap got in first: that turn read the room for itself, and what was read here may be settled since.
+    if (session.turns !== turns) return;
     if (open.length > 0) session.offer(open.at(-1)!);
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
     heard(Math.min(end, session.openAskCursor() ?? Number.MAX_SAFE_INTEGER));   // never past an ask still open
