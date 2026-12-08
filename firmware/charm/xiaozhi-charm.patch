@@ -64,10 +64,18 @@ index 300a36c..e2d7a36 100644
  
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..c2c2703 100644
+index 866c2a7..aaf09c2 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -97,6 +97,10 @@ public:
+@@ -8,6 +8,7 @@
+ 
+ #include <string>
+ #include <mutex>
++#include <atomic>
+ #include <deque>
+ #include <memory>
+ #include <functional>
+@@ -97,6 +98,10 @@ public:
       * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
       */
      void ToggleChatState();
@@ -78,13 +86,13 @@ index 866c2a7..c2c2703 100644
  
      /**
       * Start listening (event-based, thread-safe)
-@@ -158,6 +162,9 @@ private:
+@@ -158,6 +163,9 @@ private:
      bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
 +    // When audio last came in while speaking (or speaking began): a board left "speaking" with
 +    // nothing to play, after something went wrong on the server's side, goes idle on its own.
-+    int64_t speaking_heard_us_ = 0;
++    std::atomic<int64_t> speaking_heard_us_{0};   // written by the network's task, read by the main loop: never half of each
      TaskHandle_t activation_task_handle_ = nullptr;
  
  
@@ -167,7 +175,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..813df0b 100644
+index 88b2d83..abd55cc 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -266,7 +274,7 @@ index 88b2d83..813df0b 100644
      }
  };
  
-@@ -123,8 +170,1022 @@ public:
+@@ -123,8 +170,1028 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -679,6 +687,10 @@ index 88b2d83..813df0b 100644
 +    // set-up on the phone. With no network saved there is nothing to go back to: it stays. False if it is not showing.
 +    bool LeaveWifiSetup() {
 +        if (wifi_qr_ == nullptr || lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN)) return false;
++        if (!WifiManager::GetInstance().IsConfigMode()) {   // shown by the QA console, on the network: only the code goes
++            lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++            return true;
++        }
 +        if (SsidManager::GetInstance().GetSsidList().empty()) return true;
 +        SetStatus(Lang::Strings::CONNECTING);   // takes the code away
 +        Application::GetInstance().Schedule([]() { WifiManager::GetInstance().StopConfigAp(); });
@@ -734,6 +746,7 @@ index 88b2d83..813df0b 100644
 +        QrImage(join);
 +        bool known = !SsidManager::GetInstance().GetSsidList().empty();
 +        lv_label_set_text_fmt(lv_obj_get_child(wifi_qr_, 2), "Scan with your phone's camera,\nor join %s%s", ssid.c_str(), known ? "\nPress below to go back" : "");
++        lv_obj_move_foreground(wifi_qr_);   // above any sheet made since it was
 +        lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
 +    }
 +
@@ -1163,6 +1176,7 @@ index 88b2d83..813df0b 100644
 +
 +    static void Free(lv_image_dsc_t* image) {
 +        if (image == nullptr) return;
++        lv_image_cache_drop(image);   // nothing cached keeps pointing at it
 +        heap_caps_free(const_cast<uint8_t*>(image->data));
 +        delete image;
 +    }
@@ -1289,7 +1303,7 @@ index 88b2d83..813df0b 100644
      }
  };
  
-@@ -157,52 +1218,30 @@ private:
+@@ -157,52 +1224,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1355,12 +1369,17 @@ index 88b2d83..813df0b 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1397,15 @@ private:
+@@ -358,7 +1403,20 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
 -        lvgl_port_add_touch(&touch_cfg);
 +        lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
++        if (indev == nullptr) {
++            ESP_LOGE(TAG, "Touch panel: no input device");
++            return;
++        }
++        DisplayLockGuard lock(display_);   // LVGL's task is already running
 +        // A swipe is 50 px of travel however slowly it is made. LVGL's default forgets the travel on every
 +        // read slower than 3 px (about 200 px/s): a deliberate pull never added up, and a sheet seemed stuck.
 +        lv_indev_set_gesture_min_velocity(indev, 0);
@@ -1372,7 +1391,7 @@ index 88b2d83..813df0b 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1433,11 @@ public:
+@@ -386,6 +1444,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1384,7 +1403,7 @@ index 88b2d83..813df0b 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1465,7 @@ public:
+@@ -413,7 +1476,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1550,10 +1569,10 @@ index 0000000..c3f2757
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
 new file mode 100644
-index 0000000..7d5a37b
+index 0000000..5a32f5f
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,89 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -1583,6 +1602,8 @@ index 0000000..7d5a37b
 +            history_.push_back({user, content});
 +            while (history_.size() > 20) history_.pop_front();
 +            if (list_ != nullptr) Line(list_, content, user ? kDim : kReply, user ? LV_TEXT_ALIGN_RIGHT : LV_TEXT_ALIGN_LEFT);
++            // Open while it talks: the open list keeps what is kept, no more.
++            while (list_ != nullptr && lv_obj_get_child_count(list_) > history_.size()) lv_obj_delete(lv_obj_get_child(list_, 0));
 +        }
 +        turn_ = false;
 +        if (list_ != nullptr) {   // open while it talks: the newest stays in view
@@ -1733,7 +1754,7 @@ index 0000000..e19aa48
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..2f1fe42
+index 0000000..2de0ce6
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 @@ -0,0 +1,186 @@
@@ -1780,8 +1801,10 @@ index 0000000..2f1fe42
 +        static const char* apps[] = {"chat-app", "settings", "wifi", "about"};
 +        if (what.rfind("app ", 0) == 0) {   // as a tap on the open Apps sheet
 +            if (sheet_ == nullptr || !apps_ || page_ != nullptr) return false;
++            int app = atoi(what.c_str() + 4);
++            if (app < 0 || app > 3) return false;
 +            Quiet quiet;
-+            Open(atoi(what.c_str() + 4));
++            Open(app);
 +            return true;
 +        }
 +        Quiet quiet;
@@ -1846,17 +1869,15 @@ index 0000000..2f1fe42
 +        // that was the top layer, never the sheet, and no sheet could be swiped away.
 +        lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +        lv_obj_add_event_cb(p, OnGesture, LV_EVENT_GESTURE, this);
++        // Once the sheet covers the face, the face is hidden and the character stops, unseen. Stopped as the
++        // sheet set off (inside the caller's Quiet) it jumped home un-redrawn, half old and half new above the sheet.
 +        lv_obj_add_event_cb(p, [](lv_event_t* e) {
++            auto* self = (Panels*)lv_event_get_user_data(e);
++            if (self->sheet_ != lv_event_get_current_target_obj(e)) return;
 +            Quiet quiet;
-+            ((Panels*)lv_event_get_user_data(e))->Cover(true);
++            self->Cover(true);
++            if (self->onFace) self->onFace(false);
 +        }, LV_EVENT_READY, this);
-+        // The character stops on the next tick, out of the caller's Quiet: stopped inside it, where it
-+        // stood and where it stops were never redrawn, and the face showed half of each as the sheet came.
-+        lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
-+            auto* self = (Panels*)lv_timer_get_user_data(t);
-+            if (self->sheet_ != nullptr && self->onFace) self->onFace(false);
-+        }, 0, this);
-+        lv_timer_set_repeat_count(t, 1);
 +        Slide(p, 0, apps ? LV_VER_RES : -LV_VER_RES, false);
 +    }
 +
@@ -1925,10 +1946,10 @@ index 0000000..2f1fe42
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..2835e47
+index 0000000..985f318
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,146 @@
 +#pragma once
 +
 +#include <lvgl.h>
@@ -2028,11 +2049,16 @@ index 0000000..2835e47
 +        // Gone from view, deleted without a redraw: on the next tick, not inside its own animation.
 +        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) {
 +            lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
-+                if (!Wipes()) return lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));   // drawn whole: its place is redrawn
++                auto* o = (lv_obj_t*)lv_timer_get_user_data(t);
++                if (o == nullptr) return;   // deleted with its parent meanwhile (a page, as its sheet closed)
++                if (!Wipes()) return lv_obj_delete(o);   // drawn whole: its place is redrawn
 +                Quiet quiet;
-+                lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));
++                lv_obj_delete(o);
 +            }, 0, a->var);
 +            lv_timer_set_repeat_count(t, 1);
++            lv_obj_add_event_cb((lv_obj_t*)a->var, [](lv_event_t* e) {
++                lv_timer_set_user_data((lv_timer_t*)lv_event_get_user_data(e), nullptr);
++            }, LV_EVENT_DELETE, t);
 +        });
 +    }
 +    lv_anim_start(&a);
