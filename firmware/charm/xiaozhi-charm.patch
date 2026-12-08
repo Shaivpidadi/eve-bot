@@ -167,7 +167,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..2d36138 100644
+index 88b2d83..ab4ffa9 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -266,7 +266,7 @@ index 88b2d83..2d36138 100644
      }
  };
  
-@@ -125,6 +172,999 @@ public:
+@@ -125,6 +172,1003 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -350,7 +350,7 @@ index 88b2d83..2d36138 100644
 +
 +    // The QA console's commands (muse_console.h): show <sheet>, status
 +    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
-+    // tap <approve|deny>, wifiqr <on|off>, and state: the device's state, and
++    // tap <approve|deny>, wifiqr <on|off>, wipes <on|off>, and state: the device's state, and
 +    // whether the screen still answers.
 +    // Frame pacing, for "perf" on the QA console: when each frame started rendering, and how long it took.
 +    // The loop too: a timer at the refresh period runs beside the animations; how often it got its turn while
@@ -488,6 +488,10 @@ index 88b2d83..2d36138 100644
 +            return out;
 +        }
 +        DisplayLockGuard lock(this);
++        if (verb == "wipes" && (rest == "on" || rest == "off")) {
++            muse::Wipes() = rest == "on";
++            return "ok";
++        }
 +        if (verb == "wifiqr") {   // the set-up code as Wi-Fi set-up shows it, without leaving the network: for a snapshot to decode
 +            ShowWifiQr(rest != "off");
 +            return "ok";
@@ -1266,7 +1270,7 @@ index 88b2d83..2d36138 100644
      }
  };
  
-@@ -157,52 +1197,30 @@ private:
+@@ -157,52 +1201,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1332,7 +1336,7 @@ index 88b2d83..2d36138 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1376,12 @@ private:
+@@ -358,7 +1380,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1346,7 +1350,7 @@ index 88b2d83..2d36138 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1409,11 @@ public:
+@@ -386,6 +1413,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1358,7 +1362,7 @@ index 88b2d83..2d36138 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1441,7 @@ public:
+@@ -413,7 +1445,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1707,10 +1711,10 @@ index 0000000..e19aa48
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..98b66ba
+index 0000000..2f1fe42
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,186 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -1824,7 +1828,13 @@ index 0000000..98b66ba
 +            Quiet quiet;
 +            ((Panels*)lv_event_get_user_data(e))->Cover(true);
 +        }, LV_EVENT_READY, this);
-+        if (onFace) onFace(false);
++        // The character stops on the next tick, out of the caller's Quiet: stopped inside it, where it
++        // stood and where it stops were never redrawn, and the face showed half of each as the sheet came.
++        lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++            auto* self = (Panels*)lv_timer_get_user_data(t);
++            if (self->sheet_ != nullptr && self->onFace) self->onFace(false);
++        }, 0, this);
++        lv_timer_set_repeat_count(t, 1);
 +        Slide(p, 0, apps ? LV_VER_RES : -LV_VER_RES, false);
 +    }
 +
@@ -1893,10 +1903,10 @@ index 0000000..98b66ba
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..f46de34
+index 0000000..2835e47
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,141 @@
 +#pragma once
 +
 +#include <lvgl.h>
@@ -1928,12 +1938,17 @@ index 0000000..f46de34
 +// whole screen every frame, 25-50 ms on this chip; a wipe keeps to 60 fps.
 +// While it moves, a sheet's user data holds the edge (above 16 bits) and how
 +// far in it is.
++// For the QA console's "wipes off": a sheet is drawn whole and redrawn whole, no strips and no
++// clipping, to tell a wipe's fault from the panel's on the device itself.
++inline bool& Wipes() { static bool on = true; return on; }
++
 +inline void Wipe(void* var, int32_t v) {
 +    auto* o = (lv_obj_t*)var;
 +    uintptr_t u = (uintptr_t)lv_obj_get_user_data(o);
 +    int edge = (int)(u >> 16) - 1;
 +    int32_t was = (int32_t)(u & 0xffff), lo = LV_MIN(was, v), hi = LV_MAX(was, v);
 +    lv_obj_set_user_data(o, (void*)(((uintptr_t)(edge + 1) << 16) | (uintptr_t)v));
++    if (!Wipes()) { lv_obj_invalidate(o); return; }
 +    lv_area_t c, s;
 +    lv_obj_get_coords(o, &c);
 +    s = c;
@@ -1947,7 +1962,7 @@ index 0000000..f46de34
 +inline void Clip(lv_event_t* e) {
 +    auto* o = lv_event_get_current_target_obj(e);
 +    uintptr_t u = (uintptr_t)lv_obj_get_user_data(o);
-+    if (u == 0) return;
++    if (u == 0 || !Wipes()) return;
 +    int edge = (int)(u >> 16) - 1;
 +    int32_t v = (int32_t)(u & 0xffff);
 +    lv_area_t c;
@@ -1991,6 +2006,7 @@ index 0000000..f46de34
 +        // Gone from view, deleted without a redraw: on the next tick, not inside its own animation.
 +        lv_anim_set_completed_cb(&a, [](lv_anim_t* a) {
 +            lv_timer_t* t = lv_timer_create([](lv_timer_t* t) {
++                if (!Wipes()) return lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));   // drawn whole: its place is redrawn
 +                Quiet quiet;
 +                lv_obj_delete((lv_obj_t*)lv_timer_get_user_data(t));
 +            }, 0, a->var);
