@@ -67,8 +67,10 @@ export async function addDevice(input: { workspaceId: string; deviceId: string; 
     apiClientId: client.id,
   };
   await createDoc(recordKey(input.workspaceId, id), record);
-  // A board paired again moves to its newest record; the older one stops at its next check.
+  const older = (await readDoc<{ workspaceId: string; id: string }>(indexKey(input.deviceId)))?.value;
+  // A board paired again moves to its newest record, and the older is revoked: its token, wherever it went, stops.
   await writeDoc(indexKey(input.deviceId), { workspaceId: input.workspaceId, id });
+  if (older !== undefined && older.id !== id) await revokeDevice(older.workspaceId, older.id);
   return publicDevice(record);
 }
 

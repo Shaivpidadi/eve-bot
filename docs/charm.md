@@ -95,10 +95,12 @@ after 8 s of silence the charm goes back to sleep. After an answer it listens
 - **Longer work:** it becomes a job; HQ says what it started.
 - **Questions:** when HQ needs you to choose ("Which calendar? Say Work or
   Home."), press and say the choice, or "never mind".
-- **Approvals:** anything that sends, posts, deletes, buys or touches your Mac
-  is **never approved by voice**, because anyone near the charm can speak. The
-  charm says what is waiting and shows it; approve it in the console or on
-  Telegram.
+- **Approvals:** what waits for your OK (a change on your Mac, an email) is
+  said and shown with Approve and Deny: say "approve" or "deny", or tap. Anyone
+  near the charm can do that, as anyone holding it can. A Mac action that
+  cannot be undone is always asked, and the charm says so; what can be undone
+  runs without asking ([mac.md](mac.md)). A budget, or anything without
+  choices, stays in the console.
 
 The charm's conversation is the `charm` thread in the console.
 

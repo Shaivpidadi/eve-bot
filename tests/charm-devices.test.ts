@@ -83,7 +83,9 @@ describe("charm devices", () => {
 
   it("move a board paired again to its newest record, and rename", async () => {
     const { devices, added } = await paired();
+    const first = (await devices.deviceForBoard(MAC, CLIENT))!.token;
     const again = await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "", by: "owner" });
+    expect(await devices.verifyDeviceToken(first)).toBeNull();   // the older token stops: only the newest works
     expect(again.name).toBe("Charm");
     expect((await devices.deviceForBoard(MAC, CLIENT))?.record.id).toBe(again.id);
     await devices.revokeDevice("acme", added.id);
