@@ -31,6 +31,8 @@ export interface DeviceRecord {
   /** The language its firmware speaks, from its boot check ("en"): speech to text is told it, not left to guess. */
   readonly language?: string;
   readonly heard?: number;
+  /** The room's generation that place is in: a room started over is a new stream, read from its start. */
+  readonly heardGeneration?: number;
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -100,12 +102,19 @@ export async function renameDevice(workspaceId: string, id: string, name: string
 }
 
 /** Moves the charm's place in its room forward (never back). */
-export async function noteHeard(workspaceId: string, id: string, cursor: number): Promise<number | null> {
-  const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) =>
-    current === null || current.revoked || cursor <= (current.heard ?? 0) ? null : { ...current, heard: Math.floor(cursor) },
-  );
+export async function noteHeard(workspaceId: string, id: string, cursor: number, generation = 0): Promise<number | null> {
+  const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) => {
+    if (current === null || current.revoked) return null;
+    // Only forward within one generation of the room; a room started over begins again from its start.
+    const same = (current.heardGeneration ?? 0) === generation;
+    if (same && cursor <= (current.heard ?? 0)) return null;
+    return { ...current, heard: Math.floor(cursor), heardGeneration: generation };
+  });
   return next?.heard ?? null;
 }
+
+/** Where the charm had heard its room to, if that was in the room as it now stands (not one since started over). */
+export const heardIn = (device: DeviceRecord, generation: number): number | null => ((device.heardGeneration ?? 0) === generation ? (device.heard ?? null) : null);
 
 /** Whether any workspace has a charm paired and not revoked: `npm start` runs the charm's socket server only then. */
 export async function anyCharmPaired(): Promise<boolean> {

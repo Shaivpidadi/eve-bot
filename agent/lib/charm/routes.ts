@@ -1,9 +1,10 @@
 import type { Access } from "../access";
 import { CHARM_ROOM } from "../rooms";
+import { roomGeneration } from "../roomstate";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
-import { listDevices, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
+import { heardIn, listDevices, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode } from "./pairing";
 
@@ -60,7 +61,8 @@ export async function charmHeard(request: Request): Promise<Response> {
   if (device === null) return json({ error: "unauthorized" }, 401);
   const body = (await request.json().catch(() => null)) as { cursor?: unknown } | null;
   if (typeof body?.cursor !== "number" || !Number.isFinite(body.cursor) || body.cursor < 0) return json({ error: "cursor is required" }, 400);
-  return json({ heard: (await noteHeard(device.workspaceId, device.id, body.cursor)) ?? device.heard ?? 0 });
+  const generation = await roomGeneration(device.workspaceId, CHARM_ROOM);
+  return json({ heard: (await noteHeard(device.workspaceId, device.id, body.cursor, generation)) ?? heardIn(device, generation) ?? 0 });
 }
 
 export async function charmSession(request: Request): Promise<Response> {
@@ -69,7 +71,7 @@ export async function charmSession(request: Request): Promise<Response> {
   const client = device === null ? null : await readClient(device.apiClientId);
   if (device === null || client === null || client.disabled) return json({ error: "unauthorized" }, 401);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
-  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: device.heard ?? null, language: device.language ?? null });
+  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: heardIn(device, await roomGeneration(device.workspaceId, CHARM_ROOM)), language: device.language ?? null });
 }
 
 /** Settings → Devices, for the signed-in workspace. */
