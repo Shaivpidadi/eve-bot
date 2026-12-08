@@ -167,7 +167,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..cf185a8 100644
+index 88b2d83..aab8138 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -265,7 +265,7 @@ index 88b2d83..cf185a8 100644
      }
  };
  
-@@ -125,6 +171,952 @@ public:
+@@ -125,6 +171,967 @@ public:
          DisplayLockGuard lock(this);
          lv_obj_set_style_pad_left(status_bar_, LV_HOR_RES * 0.1, 0);
          lv_obj_set_style_pad_right(status_bar_, LV_HOR_RES * 0.1, 0);
@@ -348,7 +348,8 @@ index 88b2d83..cf185a8 100644
 +
 +    // The QA console's commands (muse_console.h): show <sheet>, status
 +    // <idle|listening|speaking|any text>, chat <role> <text>, emotion <name>,
-+    // tap <approve|deny>.
++    // tap <approve|deny>, wifiqr <on|off>, and state: the device's state, and
++    // whether the screen still answers.
 +    // Frame pacing, for "perf" on the QA console: when each frame started rendering, and how long it took.
 +    // The loop too: a timer at the refresh period runs beside the animations; how often it got its turn while
 +    // anything animated is how often an animation could step (fps), counting frames that never came.
@@ -474,7 +475,21 @@ index 88b2d83..cf185a8 100644
 +            SetEmotion(rest.c_str());
 +            return "ok";
 +        }
++        if (verb == "state") {   // a stuck screen or a stuck chip: the console answers either way, and says which
++            auto& app = Application::GetInstance();
++            std::string out = std::string("device ") + DeviceStateMachine::GetStateName(app.GetDeviceState()) +
++                              "  wifi-setup " + (WifiManager::GetInstance().IsConfigMode() ? "on" : "off") +
++                              "  internal-free " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + "K";
++            if (!Lock(1000)) return out + "  ui HUNG (display lock held over 1 s)";
++            out += std::string("  ui ok  open ") + panels_.Showing() + "  qr " + (wifi_qr_ != nullptr && !lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN) ? "shown" : "hidden") + "  approve " + (approving_ ? "up" : "down");
++            Unlock();
++            return out;
++        }
 +        DisplayLockGuard lock(this);
++        if (verb == "wifiqr") {   // the set-up code as Wi-Fi set-up shows it, without leaving the network: for a snapshot to decode
++            ShowWifiQr(rest != "off");
++            return "ok";
++        }
 +        if (verb == "wander" || verb == "blink") {   // now, not when it comes
 +            (verb == "wander" ? wander_at_ : blink_at_) = 1;
 +            return "ok";
@@ -1218,7 +1233,7 @@ index 88b2d83..cf185a8 100644
      }
  };
  
-@@ -157,52 +1149,29 @@ private:
+@@ -157,52 +1164,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1237,6 +1252,7 @@ index 88b2d83..cf185a8 100644
 +                    DisplayLockGuard lock(self->display_);
 +                    back = self->display_->Back();
 +                }
++                ESP_LOGI(TAG, "Back button: %s", back ? "closed what was open" : "nothing open, the conversation ends");
 +                if (!back) Application::GetInstance().CancelChat();
              }
              vTaskDelay(pdMS_TO_TICKS(100));
@@ -1283,7 +1299,7 @@ index 88b2d83..cf185a8 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1327,12 @@ private:
+@@ -358,7 +1343,12 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1297,7 +1313,7 @@ index 88b2d83..cf185a8 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1360,11 @@ public:
+@@ -386,6 +1376,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1309,7 +1325,7 @@ index 88b2d83..cf185a8 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1392,7 @@ public:
+@@ -413,7 +1408,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1658,10 +1674,10 @@ index 0000000..e19aa48
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..fc47848
+index 0000000..98b66ba
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,180 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -1721,6 +1737,9 @@ index 0000000..fc47848
 +        }
 +        return false;
 +    }
++
++    // What is open, for the QA console's "state".
++    const char* Showing() const { return page_ != nullptr ? "app" : sheet_ == nullptr ? "face" : apps_ ? "apps" : "chat"; }
 +
 +    // A sheet is sliding, or has only just stopped.
 +    bool Moving() const { return lv_tick_elaps(LastSlide()) < 500; }

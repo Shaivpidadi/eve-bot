@@ -3,7 +3,10 @@
     python3 qa.py /dev/cu.usbmodem101 "show settings" "wait:0.8" "snap:settings"
 
 Each argument is a command: "snap:NAME" saves the screen to NAME.png,
-"wait:S" sleeps S seconds, and anything else goes to the board as a line:
+"qr:NAME" reads the QR code in NAME.png as a phone would (needs
+opencv-python), "wait:S" sleeps S seconds, and anything else goes to the
+board as a line: state (the device's state, and whether the screen still
+answers), wifiqr on|off (the Wi-Fi set-up code, staying on the network),
 show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
 Apps sheet), status idle|listening|speaking, chat user|assistant <text>,
 emotion <name>, tap approve|deny, and perf: frame timing since the last
@@ -32,6 +35,10 @@ def read_until(pred, seconds):
 for cmd in sys.argv[2:]:
     if cmd.startswith("wait:"):
         time.sleep(float(cmd[5:])); continue
+    if cmd.startswith("qr:"):
+        import cv2
+        text = cv2.QRCodeDetector().detectAndDecode(cv2.imread(cmd[3:] + ".png"))[0]
+        print(cmd, "->", repr(text) if text else "NOT READ"); continue
     if cmd.startswith("snap:"):
         p.reset_input_buffer(); p.write(b"snap\n")
         lines = read_until(lambda t: t.startswith("SNAP END") or t == "SNAP FAIL", 60)
