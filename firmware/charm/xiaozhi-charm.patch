@@ -167,7 +167,7 @@ index 735d527..0ec3119 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..932ed1d 100644
+index 88b2d83..813df0b 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -266,7 +266,7 @@ index 88b2d83..932ed1d 100644
      }
  };
  
-@@ -123,8 +170,1016 @@ public:
+@@ -123,8 +170,1022 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -418,28 +418,32 @@ index 88b2d83..932ed1d 100644
 +        }
 +    }
 +
-+    // A finger for the QA console: pressed a little before the middle, it moves 180 px in 9 reads, then lifts.
-+    struct Swipe { lv_indev_t* indev = nullptr; int step = -1, dx = 0, dy = 0; lv_point_t at = {0, 0}; };
++    // A finger for the QA console: pressed a little before the middle, it moves 180 px, 20 px a read
++    // (or 2, slowly, as a deliberate pull), then lifts.
++    struct Swipe { lv_indev_t* indev = nullptr; int step = -1, dx = 0, dy = 0, px = 20; lv_point_t at = {0, 0}; };
 +    Swipe swipe_;
-+    void Finger(int dx, int dy) {
++    void Finger(int dx, int dy, int px) {
 +        if (swipe_.indev == nullptr) {
 +            swipe_.indev = lv_indev_create();
 +            lv_indev_set_type(swipe_.indev, LV_INDEV_TYPE_POINTER);
 +            lv_indev_set_display(swipe_.indev, lv_display_get_default());
 +            lv_indev_set_user_data(swipe_.indev, &swipe_);
++            lv_indev_set_gesture_min_velocity(swipe_.indev, 0);   // as the touch panel's
 +            lv_indev_set_read_cb(swipe_.indev, [](lv_indev_t* indev, lv_indev_data_t* data) {
 +                auto* f = static_cast<Swipe*>(lv_indev_get_user_data(indev));
-+                if (f->step >= 0 && f->step <= 9) {
-+                    f->at.x = LV_HOR_RES / 2 + f->dx * (f->step * 20 - 90);
-+                    f->at.y = LV_VER_RES / 2 + f->dy * (f->step * 20 - 90);
++                int reads = 180 / f->px;
++                if (f->step >= 0 && f->step <= reads) {
++                    f->at.x = LV_HOR_RES / 2 + f->dx * (f->step * f->px - 90);
++                    f->at.y = LV_VER_RES / 2 + f->dy * (f->step * f->px - 90);
 +                }
 +                data->point = f->at;
-+                data->state = f->step >= 0 && f->step <= 9 ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-+                if (f->step >= 0) f->step = f->step < 10 ? f->step + 1 : -1;
++                data->state = f->step >= 0 && f->step <= reads ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
++                if (f->step >= 0) f->step = f->step <= reads ? f->step + 1 : -1;
 +            });
 +        }
 +        swipe_.dx = dx;
 +        swipe_.dy = dy;
++        swipe_.px = px;
 +        swipe_.step = 0;
 +    }
 +
@@ -514,8 +518,10 @@ index 88b2d83..932ed1d 100644
 +            return "ok";
 +        }
 +        if (verb == "show" && panels_.Qa(rest)) return "ok";
++        bool slow = verb == "swipe" && rest.size() > 5 && rest.compare(rest.size() - 5, 5, " slow") == 0;   // "swipe up slow"
++        if (slow) rest.resize(rest.size() - 5);
 +        if (verb == "swipe" && (rest == "up" || rest == "down" || rest == "left" || rest == "right")) {   // as a finger would, through LVGL's own gestures
-+            Finger(rest == "right" ? 1 : rest == "left" ? -1 : 0, rest == "down" ? 1 : rest == "up" ? -1 : 0);
++            Finger(rest == "right" ? 1 : rest == "left" ? -1 : 0, rest == "down" ? 1 : rest == "up" ? -1 : 0, slow ? 2 : 20);
 +            return "ok";
 +        }
 +        if (verb == "tap" && (rest == "approve" || rest == "deny")) {   // as a finger on the button would
@@ -1283,7 +1289,7 @@ index 88b2d83..932ed1d 100644
      }
  };
  
-@@ -157,52 +1212,30 @@ private:
+@@ -157,52 +1218,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1349,12 +1355,15 @@ index 88b2d83..932ed1d 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1391,12 @@ private:
+@@ -358,7 +1397,15 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
 -        lvgl_port_add_touch(&touch_cfg);
 +        lv_indev_t* indev = lvgl_port_add_touch(&touch_cfg);
++        // A swipe is 50 px of travel however slowly it is made. LVGL's default forgets the travel on every
++        // read slower than 3 px (about 200 px/s): a deliberate pull never added up, and a sheet seemed stuck.
++        lv_indev_set_gesture_min_velocity(indev, 0);
 +        // A touch wakes a dimmed screen, as the buttons do.
 +        lv_indev_add_event_cb(indev, [](lv_event_t* e) {
 +            auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(lv_event_get_user_data(e));
@@ -1363,7 +1372,7 @@ index 88b2d83..932ed1d 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1424,11 @@ public:
+@@ -386,6 +1433,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1375,7 +1384,7 @@ index 88b2d83..932ed1d 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1456,7 @@ public:
+@@ -413,7 +1465,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
