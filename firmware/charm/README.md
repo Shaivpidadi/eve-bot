@@ -71,7 +71,8 @@ passed over, 2-4 ms, so it keeps up with the screen.
 Settings has the volume, the brightness (both kept across restarts) and a
 restart. Wi-Fi shows the network, its signal and the address; **Join a
 network** opens the charm's own hotspot: join it from a phone and pick a
-network on the page it shows. About has the version, battery, address, free
+network on the page it shows. Changed your mind? The button below (or a
+swipe right or down) closes the hotspot and it joins the network it knew. About has the version, battery, address, free
 memory and MAC. When the charm listens, thinks or answers, the face comes back.
 Stock firmware sent that button's press to Waveshare's launcher partition,
 which this build does not have.

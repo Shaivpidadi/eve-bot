@@ -64,7 +64,8 @@ on its next press.
    in [firmware/charm](../firmware/charm/README.md) shows a QR code for it:
    scan it with the phone's camera and the page opens by itself. To add a
    network later, such as your phone's hotspot, open Apps → Wi-Fi → Join a
-   network; the charm keeps several and joins whichever is in range.)
+   network; the charm keeps several and joins whichever is in range. The
+   button below the screen backs out of it to the network it knew.)
 3. Choose your Wi-Fi. Under the advanced **OTA** settings, set **Custom OTA
    URL** to:
    - Mac: `http://<your Mac's address>:3000/bot/v1/charm/ota`
