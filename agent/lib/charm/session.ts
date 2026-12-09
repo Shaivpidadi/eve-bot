@@ -130,6 +130,7 @@ export class CharmSession {
     } else if (message.type === "listen" && message.state === "start") {
       if (this.tapped) return;
       this.abort("the charm listened again");
+      this.againUntil = null;   // a new press: its own window
       // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
       this.followUp = this.replied;
       this.listen(message.mode, this.replied ? 5_000 : 8_000);
@@ -215,8 +216,14 @@ export class CharmSession {
       if (turn.signal.aborted) return;
       if (words === "") {
         // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
+        const listening = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime");
         this.againUntil ??= this.timers.now() + 8_000;
-        this.again = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime") && this.againUntil - this.timers.now() >= 1_000;
+        this.again = listening && this.againUntil - this.timers.now() >= 1_000;
+        if (listening && !this.again) {
+          // The window ran out on sounds alone: as with no speech, the board's mic is let go, not left open.
+          this.onClose();
+          this.socket.close(1000, "no speech");
+        }
         return;
       }
       this.againUntil = null;
@@ -317,6 +324,7 @@ export class CharmSession {
     this.turn = null;
     // A cut tap's turn never reaches its own reset: left set, every press after it would be ignored.
     this.tapped = false;
+    this.againUntil = null;
     turn.abort();
     this.speaker.stop();
     this.toIdle();

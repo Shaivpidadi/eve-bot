@@ -137,7 +137,15 @@ describe("CharmSession", () => {
       await vi.advanceTimersByTimeAsync(3_000);
     }
     expect(r.heard.length).toBeLessThan(6);
-    expect(r.session.state).not.toBe("listening");
+    // Let go as no speech, so the board's mic is not left open.
+    expect(r.closed).toEqual(["no speech"]);
+    // A new press later starts its own window.
+    const again = rig({ words: "" });
+    again.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    again.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    for (const packet of recorded) if (again.session.state === "listening") again.session.onBinary(packet);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(again.session.state).toBe("listening");
   });
 
   it("runs no turn for silence, and closes after 45 s idle", async () => {
