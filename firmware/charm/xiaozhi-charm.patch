@@ -207,7 +207,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..2dfca23 100644
+index 88b2d83..132e8b5 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -308,7 +308,7 @@ index 88b2d83..2dfca23 100644
      }
  };
  
-@@ -123,8 +172,1067 @@ public:
+@@ -123,8 +172,1152 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -542,9 +542,13 @@ index 88b2d83..2dfca23 100644
 +                              "  wifi-setup " + (WifiManager::GetInstance().IsConfigMode() ? "on" : "off") +
 +                              "  internal-free " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + "K";
 +            if (!Lock(1000)) return out + "  ui HUNG (display lock held over 1 s)";
-+            out += std::string("  ui ok  open ") + panels_.Showing() + "  qr " + (wifi_qr_ != nullptr && !lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN) ? "shown" : "hidden") + "  approve " + (approving_ ? "up" : "down");
++            out += std::string("  ui ok  open ") + panels_.Showing() + "  qr " + (wifi_qr_ != nullptr && !lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN) ? "shown" : "hidden") + "  app-setup " + (app_setup_ != nullptr && !lv_obj_has_flag(app_setup_, LV_OBJ_FLAG_HIDDEN) ? "shown" : "hidden") + "  approve " + (approving_ ? "up" : "down");
 +            Unlock();
 +            return out;
++        }
++        if (verb == "setup" && rest == "phone") {   // as "Use phone instead" on the set-up screen
++            Application::GetInstance().Schedule([this]() { LeaveAppSetup(true); });
++            return "ok";
 +        }
 +        if (verb == "setup" && (rest == "on" || rest == "off")) {   // Bluetooth set-up alone, without the screen's part
 +            if (rest == "on") setup_.Begin(); else setup_.End();
@@ -746,8 +750,6 @@ index 88b2d83..2dfca23 100644
 +        return true;
 +    }
 +
-+    // Back from Wi-Fi set-up, to the network it knows: the hotspot closes and it joins again, as after
-+    // set-up on the phone. With no network saved there is nothing to go back to: it stays. False if it is not showing.
 +    MuseSetup setup_;
 +
 +    static std::string Memory() {
@@ -757,7 +759,90 @@ index 88b2d83..2dfca23 100644
 +               std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + "K";
 +    }
 +
++public:
++    // Wi-Fi set-up with the eve app: Bluetooth and the code on the screen, the app's password for it.
++    // "Use phone instead" hands over to the hotspot; the two are never on at once.
++    lv_obj_t* app_setup_ = nullptr;
++    std::function<void()> use_phone_;   // the board's hotspot, as set-up was before the app
++
++    void BeginAppSetup(std::function<void()> use_phone) {
++        use_phone_ = use_phone;
++        muse_setup::Radio::Get().Begin();
++        setup_.on_code = [this](const std::string& code) { DisplayLockGuard lock(this); ShowCode(code); };
++        setup_.on_timeout = [this]() { Application::GetInstance().Schedule([this]() { LeaveAppSetup(SsidManager::GetInstance().GetSsidList().empty()); }); };   // out of time: back to its network, else the phone
++        setup_.Begin();
++        DisplayLockGuard lock(this);
++        ShowCode("");
++    }
++
++    // Out of the app's set-up: back to a network it knows (a restart, the radio as boot leaves it),
++    // else, when asked or out of time, to the phone's hotspot. False when there is nowhere to go.
++    bool LeaveAppSetup(bool to_phone) {
++        bool known = !SsidManager::GetInstance().GetSsidList().empty();
++        if (!to_phone && !known) return false;
++        setup_.End();
++        muse_setup::Radio::Get().End();
++        if (known && !to_phone) esp_restart();
++        { DisplayLockGuard lock(this); if (app_setup_ != nullptr) lv_obj_add_flag(app_setup_, LV_OBJ_FLAG_HIDDEN); }
++        if (use_phone_) use_phone_();
++        return true;
++    }
++
++    void ShowCode(const std::string& code) {
++        if (app_setup_ == nullptr) {
++            app_setup_ = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(app_setup_);
++            lv_obj_set_size(app_setup_, LV_HOR_RES, LV_VER_RES);
++            lv_obj_set_style_bg_color(app_setup_, lv_color_black(), 0);
++            lv_obj_set_style_bg_opa(app_setup_, LV_OPA_COVER, 0);
++            lv_obj_set_flex_flow(app_setup_, LV_FLEX_FLOW_COLUMN);
++            lv_obj_set_flex_align(app_setup_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_row(app_setup_, 14, 0);
++            lv_obj_remove_flag(app_setup_, LV_OBJ_FLAG_GESTURE_BUBBLE);
++            lv_obj_add_event_cb(app_setup_, [](lv_event_t* e) {
++                lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
++                if (dir == LV_DIR_RIGHT || dir == LV_DIR_BOTTOM) static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->LeaveWifiSetup();
++            }, LV_EVENT_GESTURE, this);
++            const char* texts[] = {"Set up with eve", "", "On your Mac, open eve,\nchoose Add a charm,\nand type this code"};
++            for (int i = 0; i < 3; i++) {
++                lv_obj_t* label = lv_label_create(app_setup_);
++                lv_obj_set_style_text_font(label, &font_noto_sans_basic_20_4, 0);
++                lv_obj_set_style_text_color(label, lv_color_hex(i == 2 ? 0xB8B5C8 : 0xFFFFFF), 0);
++                lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
++                lv_label_set_text(label, texts[i]);
++            }
++            lv_obj_t* digits = lv_obj_get_child(app_setup_, 1);   // the one font, drawn large
++            lv_obj_set_style_transform_scale(digits, 640, 0);
++            lv_obj_set_style_transform_pivot_x(digits, lv_pct(50), 0);
++            lv_obj_set_style_transform_pivot_y(digits, lv_pct(50), 0);
++            lv_obj_set_style_pad_ver(digits, 26, 0);
++            lv_obj_t* phone = lv_button_create(app_setup_);
++            lv_obj_set_style_bg_color(phone, lv_color_hex(0x2A2838), 0);
++            lv_obj_set_style_radius(phone, LV_RADIUS_CIRCLE, 0);
++            lv_obj_set_style_pad_hor(phone, 22, 0);
++            lv_obj_t* text = lv_label_create(phone);
++            lv_obj_set_style_text_font(text, &font_noto_sans_basic_20_4, 0);
++            lv_label_set_text(text, "Use phone instead");
++            lv_obj_add_event_cb(phone, [](lv_event_t* e) {
++                auto* self = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++                Application::GetInstance().Schedule([self]() { self->LeaveAppSetup(true); });
++            }, LV_EVENT_CLICKED, this);
++        }
++        std::string shown = code.size() == 6 ? code.substr(0, 3) + " " + code.substr(3) : "...";
++        lv_label_set_text(lv_obj_get_child(app_setup_, 1), shown.c_str());
++        lv_obj_move_foreground(app_setup_);
++        lv_obj_remove_flag(app_setup_, LV_OBJ_FLAG_HIDDEN);
++    }
++
++private:
++
++    // Back from Wi-Fi set-up, to the network it knows: the hotspot closes and it joins again, as after
++    // set-up on the phone. With no network saved there is nothing to go back to: it stays. False if it is not showing.
 +    bool LeaveWifiSetup() {
++        if (app_setup_ != nullptr && !lv_obj_has_flag(app_setup_, LV_OBJ_FLAG_HIDDEN)) {   // under the display lock: leave from the app's task
++            Application::GetInstance().Schedule([this]() { LeaveAppSetup(false); });
++            return true;
++        }
 +        if (wifi_qr_ == nullptr || lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN)) return false;
 +        if (!WifiManager::GetInstance().IsConfigMode()) {   // shown by the QA console, on the network: only the code goes
 +            lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
@@ -1376,7 +1461,7 @@ index 88b2d83..2dfca23 100644
      }
  };
  
-@@ -157,52 +1265,30 @@ private:
+@@ -157,52 +1350,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1442,7 +1527,7 @@ index 88b2d83..2dfca23 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1444,20 @@ private:
+@@ -358,11 +1529,31 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1464,7 +1549,18 @@ index 88b2d83..2dfca23 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1485,11 @@ public:
+     // 初始化工具
++    // Wi-Fi set-up starts with the eve app over Bluetooth; the hotspot is the way the screen offers for a phone.
++    void StartWifiConfigMode() override {
++        in_config_mode_ = true;
++        Application::GetInstance().SetDeviceState(kDeviceStateWifiConfiguring);
++        static_cast<CustomLcdDisplay*>(display_)->BeginAppSetup([this]() { WifiBoard::StartWifiConfigMode(); });
++    }
++
+     void InitializeTools() {
+         auto &mcp_server = McpServer::GetInstance();
+         mcp_server.AddTool("self.system.reconfigure_wifi",
+@@ -386,6 +1577,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1476,7 +1572,7 @@ index 88b2d83..2dfca23 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1517,7 @@ public:
+@@ -413,7 +1609,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
