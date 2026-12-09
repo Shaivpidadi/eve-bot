@@ -44,6 +44,18 @@ public struct HubLink: Codable, Equatable, Sendable {
     }
 }
 
+public struct HubCharm: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    public let deviceId: String
+    /// When its socket last reached the hub (written at most once a minute).
+    public let connectedAt: Date?
+
+    public init(id: String, name: String, deviceId: String, connectedAt: Date?) {
+        self.id = id; self.name = name; self.deviceId = deviceId; self.connectedAt = connectedAt
+    }
+}
+
 public enum PairResult: Equatable, Sendable {
     /// The charm has not asked the hub yet (it is restarting onto its network): ask again shortly.
     case waiting
@@ -73,6 +85,20 @@ public final class HubClient: @unchecked Sendable {
         case 409: return .otherWorkspace
         case 403: throw SetupError.refused("this Mac's key may not pair charms: give it charms:write")
         default: throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)")
+        }
+    }
+
+    /// The workspace's charms, and when each last reached the hub.
+    public func charms() async throws -> [HubCharm] {
+        var request = URLRequest(url: link.url.appending(path: "/bot/v1/charm/devices"))
+        request.setValue("Bearer \(try await token())", forHTTPHeaderField: "authorization")
+        let (data, response) = try await http.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw SetupError.refused("the hub would not list charms") }
+        let dates = ISO8601DateFormatter()
+        dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return (json["devices"] as? [[String: Any]] ?? []).compactMap { item in
+            guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
+            return HubCharm(id: id, name: name, deviceId: item["deviceId"] as? String ?? "", connectedAt: (item["connectedAt"] as? String).flatMap(dates.date(from:)))
         }
     }
 

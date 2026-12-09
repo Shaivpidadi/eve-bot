@@ -6,6 +6,8 @@ public struct NearbyCharm: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let name: String
     public let rssi: Int
+
+    public init(id: UUID, name: String, rssi: Int) { self.id = id; self.name = name; self.rssi = rssi }
 }
 
 /// The charms near this Mac, and the connection to one. protocomm's BLE transport names each endpoint by a

@@ -13,6 +13,10 @@ public struct Network: Equatable, Sendable {
     public let secure: Bool
     /// The charm already has its password.
     public let known: Bool
+
+    public init(ssid: String, rssi: Int, secure: Bool, known: Bool) {
+        self.ssid = ssid; self.rssi = rssi; self.secure = secure; self.known = known
+    }
 }
 
 public enum JoinState: Equatable, Sendable {
