@@ -11,7 +11,7 @@ enum Snapshots {
         let hub = HubClient(link: HubLink(url: URL(string: "http://localhost:3000")!, clientId: "default.cli_preview"), secret: "")
         let now = Date()
         let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5))]
-        let nearby = [NearbyCharm(id: UUID(), name: "PROV_eve_AABC", rssi: -48)]
+        let nearby = [NearbyCharm(id: UUID(), name: "PROV_eve_AABC", rssi: -48), NearbyCharm(id: UUID(), name: "PROV_eve_10F2", rssi: -73)]
         let networks = [Network(ssid: "Home", rssi: -52, secure: true, known: true), Network(ssid: "Home-5G", rssi: -60, secure: true, known: false), Network(ssid: "Cafe guest", rssi: -78, secure: false, known: false)]
         let screens: [(String, AnyView)] = [
             ("connect", AnyView(ConnectView().environmentObject(AppModel()).frame(width: 560, height: 620))),
@@ -20,6 +20,8 @@ enum Snapshots {
             ("add-find", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby)) {})),
             ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code).typed("4030")) {})),
             ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
+            ("add-name", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .name, networks: networks)) {})),
+            ("add-failed", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: AddCharmFlow.explain(SetupError.broken("the charm stopped answering")))) {})),
             ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),
             ("companion", AnyView(HStack(spacing: 0) { ForEach([Companion.Mood.idle, .searching, .working, .happy, .sad], id: \.self) { Companion(mood: $0, size: 64) } }.padding(20).background(Theme.canvas))),
             ("add-done", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .done("Charm AABC"))) {})),

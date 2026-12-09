@@ -6,10 +6,10 @@ import Foundation
 @MainActor
 final class AddCharmFlow: ObservableObject {
     enum Step: Equatable {
-        case finding, code, wifi
+        case finding, code, wifi, name
         case working(String)
         case done(String)
-        case failed(String)
+        case failed(String, detail: String? = nil)   // what happened, as a person would say it; the error itself behind it
     }
 
     @Published var step = Step.finding
@@ -63,8 +63,32 @@ final class AddCharmFlow: ObservableObject {
                 }
             }
         } catch {
-            step = .failed("\(error)")
+            step = Self.explain(error)
         }
+    }
+
+    /// An error as the owner reads it: what to do first, the exact words a click away.
+    static func explain(_ error: Error) -> Step {
+        let raw = "\(error)"
+        if raw.contains("Bluetooth") { return .failed("eve needs Bluetooth. " + raw.prefix(1).uppercased() + raw.dropFirst() + ".", detail: nil) }
+        if error is SetupError { return .failed("Lost the charm. Keep it close and in set-up, then try again.", detail: raw) }
+        return .failed("Couldn't reach your hub. Is it running, and on this Mac's network?", detail: raw)
+    }
+
+    /// Back to the start after a failure: a new search, nothing kept from before.
+    func restart() {
+        cancel()
+        session = nil
+        identity = nil
+        nearby = []
+        networks = []
+        code = ""
+        codeProblem = nil
+        wifiProblem = nil
+        notice = nil
+        wrongCodes = 0
+        step = .finding
+        Task { await find() }
     }
 
     func choose(_ charm: NearbyCharm) {
@@ -157,7 +181,7 @@ final class AddCharmFlow: ObservableObject {
                 step = .wifi
             }
         } catch {
-            if !Task.isCancelled { step = .failed("\(error)") }
+            if !Task.isCancelled { step = Self.explain(error) }
         }
     }
 

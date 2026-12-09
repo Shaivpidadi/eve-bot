@@ -1,7 +1,7 @@
 import EveSetupKit
 import SwiftUI
 
-/// Adding a charm: find it, type its code, choose its Wi-Fi, and it is ready.
+/// Adding a charm: find it, type its code, choose its Wi-Fi, name it, and it is ready.
 struct AddCharmView: View {
     @StateObject var flow: AddCharmFlow
     @Environment(\.snapshotting) private var snapshotting
@@ -15,25 +15,28 @@ struct AddCharmView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Steps(current: index).padding(.top, 20)
-            Companion(mood: mood, size: 54).padding(.top, 2)
+            Steps(current: index, stopped: mood == .sad).padding(.top, 20)
+            Companion(mood: mood, size: isDone ? 84 : 54).padding(.vertical, isDone ? 22 : 10)
             Group {
                 switch flow.step {
                 case .finding: finding
                 case .code: code
                 case .wifi: wifi
-                case .working(let text): Centered(symbol: nil, title: text, detail: "Keep the charm close.") { ProgressView() }
-                case .done(let name): Centered(symbol: "checkmark.circle.fill", title: "\(name) is ready", detail: "It is on its network and talks to your hub. Say hello.") { EmptyView() }
-                case .failed(let why): Centered(symbol: "exclamationmark.triangle", title: "Set-up stopped", detail: why) { EmptyView() }
+                case .name: naming
+                case .working(let text): Moment(title: text, detail: "Keep the charm close.") { ProgressView().controlSize(.small) }
+                case .done(let name): Moment(title: "Say hello to \(name)", detail: "It's on its Wi-Fi and talking to your hub.") { EmptyView() }
+                case .failed(let why, let detail): failed(why, detail: detail)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.horizontal, 32)
-            .id(index)   // each step slides in fresh
+            .id(key)   // each step slides in fresh
             .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
             HStack {
-                Button(isDone ? "Done" : "Cancel") { flow.cancel(); close() }.keyboardShortcut(.cancelAction)
-                    .buttonStyle(.plain).foregroundStyle(Theme.dim)
+                if !isDone {
+                    Button(flow.step == .name ? "Back" : "Cancel") { flow.step == .name ? (flow.step = .wifi) : { flow.cancel(); close() }() }
+                        .keyboardShortcut(.cancelAction).buttonStyle(.plain).foregroundStyle(Theme.dim)
+                }
                 Spacer()
                 primary
             }
@@ -41,7 +44,7 @@ struct AddCharmView: View {
         }
         .frame(width: 500, height: 600)
         .background(Theme.canvas)
-        .animation(Theme.spring, value: index)
+        .animation(Theme.spring, value: key)
         .task { if !snapshotting { await flow.find() } }
     }
 
@@ -49,17 +52,19 @@ struct AddCharmView: View {
         switch flow.step {
         case .finding: return 0
         case .code: return 1
-        case .wifi, .working: return 2
+        case .wifi, .name, .working: return 2
         case .done, .failed: return 3
         }
     }
+
+    var key: String { if case .working = flow.step { return "working" } else { return "\(flow.step)" } }
 
     /// eve's face follows the step: looking, waiting on the code, working, pleased, or stuck.
     var mood: Companion.Mood {
         switch flow.step {
         case .finding: return .searching
         case .code: return flow.busy ? .working : .idle
-        case .wifi: return .idle
+        case .wifi, .name: return .idle
         case .working: return .working
         case .done: return .happy
         case .failed: return .sad
@@ -68,15 +73,23 @@ struct AddCharmView: View {
 
     var isDone: Bool { if case .done = flow.step { return true } else { return false } }
 
+    var needsPassword: Bool { flow.chosenNetwork?.secure != false && flow.chosenNetwork?.known != true }
+
     @ViewBuilder var primary: some View {
         switch flow.step {
         case .code:
             Button("Continue") { flow.submitCode() }
                 .buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction).disabled(flow.code.count != 6 || flow.busy)
         case .wifi:
-            Button("Join") { flow.join() }
+            Button("Next") { flow.wifiProblem = nil; flow.step = .name }
                 .buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction)
-                .disabled(flow.ssid.isEmpty || (flow.chosenNetwork?.secure != false && flow.chosenNetwork?.known != true && flow.password.isEmpty))
+                .disabled(flow.ssid.isEmpty || (needsPassword && flow.password.isEmpty))
+        case .name:
+            Button("Join \(flow.ssid)") { flow.join() }.buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction)
+        case .done:
+            Button("Done") { close() }.buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction)
+        case .failed:
+            Button("Try again") { flow.restart() }.buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction)
         default: EmptyView()
         }
     }
@@ -177,6 +190,42 @@ struct AddCharmView: View {
         }
         .padding(.top, 8)
     }
+
+    var naming: some View {
+        VStack(spacing: 18) {
+            Header(title: "What should we call it?", detail: "You'll see this name in eve and the console.")
+            TextField("Charm", text: $flow.name)
+                .textFieldStyle(.plain).font(Theme.title(24)).multilineTextAlignment(.center)
+                .padding(.vertical, 14).card(padding: 0).frame(maxWidth: 320)
+                .onSubmit { flow.join() }
+        }
+    }
+
+    func failed(_ why: String, detail: String?) -> some View {
+        VStack(spacing: 12) {
+            Header(title: "That didn't work", detail: why)
+            if let detail {
+                DisclosureGroup("Details") {
+                    Text(detail).font(.caption.monospaced()).foregroundStyle(Theme.dim).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+                }
+                .font(.callout).tint(Theme.dim).frame(maxWidth: 360)
+            }
+        }
+    }
+}
+
+/// A step with nothing to choose: what is happening, centred under eve.
+private struct Moment<Accessory: View>: View {
+    let title: String
+    let detail: String
+    @ViewBuilder let accessory: Accessory
+    var body: some View {
+        VStack(spacing: 12) {
+            Header(title: title, detail: detail)
+            accessory
+        }
+    }
 }
 
 private struct Header: View {
@@ -192,24 +241,10 @@ private struct Header: View {
     }
 }
 
-private struct Centered<Accessory: View>: View {
-    let symbol: String?
-    let title: String
-    let detail: String
-    @ViewBuilder let accessory: Accessory
-    var body: some View {
-        VStack(spacing: 14) {
-            if let symbol { Image(systemName: symbol).font(.system(size: 48, weight: .light)).foregroundStyle(symbol.hasPrefix("checkmark") ? .green : .orange) }
-            accessory
-            Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
-            Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 380)
-        }
-    }
-}
-
 /// Find, Code, Wi-Fi, Ready: where this is, as a row of pills that fill.
 private struct Steps: View {
     let current: Int
+    var stopped = false
     static let labels = ["Find", "Code", "Wi-Fi", "Ready"]
     var body: some View {
         VStack(spacing: 6) {
@@ -219,7 +254,7 @@ private struct Steps: View {
                         .frame(width: index == current ? 34 : 18, height: 6)
                 }
             }
-            Text(Self.labels[min(current, Self.labels.count - 1)]).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(Theme.dim)
+            Text(stopped ? "Stopped" : Self.labels[min(current, Self.labels.count - 1)]).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(Theme.dim)
         }
         .accessibilityElement().accessibilityLabel("Step \(current + 1) of 4, \(Self.labels[min(current, 3)])")
     }
