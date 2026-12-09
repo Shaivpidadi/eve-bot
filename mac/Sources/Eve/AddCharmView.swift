@@ -95,30 +95,37 @@ struct AddCharmView: View {
     }
 
     var finding: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Header(title: "Put your charm in set-up", detail: "A new charm starts there. Otherwise, on the charm open Apps, then Wi-Fi, then Join a network. It shows “Set up with eve”.")
-            if let notice = flow.notice { Label(notice, systemImage: "info.circle").foregroundStyle(.secondary).font(.callout) }
-            if flow.nearby.isEmpty {
-                HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Looking for charms nearby…").foregroundStyle(.secondary) }
-                    .frame(maxWidth: .infinity, minHeight: 120)
-            } else {
-                ForEach(flow.nearby) { charm in
-                    Button { flow.choose(charm) } label: {
-                        HStack {
-                            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.tint)
-                            Text(AddCharmFlow.title(charm)).font(.headline)
-                            Text("\(charm.rssi) dBm").font(.caption).foregroundStyle(.tertiary)
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-                        }
-                        .padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
-                    }
-                    .buttonStyle(.plain)
-                }
+        VStack(spacing: 14) {
+            Header(title: "Looking for your charm", detail: "Bring it close, with “Set up with eve” on its screen.")
+            if let notice = flow.notice {
+                Label(notice, systemImage: "clock").font(.callout).foregroundStyle(Theme.warn).frame(maxWidth: .infinity, alignment: .leading).card(padding: 12)
             }
-            Spacer()
+            ForEach(flow.nearby) { charm in
+                Button { flow.choose(charm) } label: {
+                    HStack(spacing: 14) {
+                        Image(systemName: "circle.circle.fill").font(.system(size: 22)).foregroundStyle(Theme.accent)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(AddCharmFlow.title(charm)).font(.system(size: 15, weight: .semibold, design: .rounded))
+                            Text(Self.closeness(charm.rssi)).font(.callout).foregroundStyle(Theme.dim)
+                        }
+                        Spacer()
+                        Bars(level: charm.rssi > -55 ? 3 : charm.rssi > -70 ? 2 : 1)
+                        Image(systemName: "chevron.right").foregroundStyle(Theme.dim)
+                    }
+                    .card(padding: 14).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Bluetooth signal \(charm.rssi) dBm")
+            }
+            DisclosureGroup("Not seeing it?") {
+                Text("Turn the charm on. A new one starts in set-up; otherwise, on the charm open Apps, then Wi-Fi, then Join a network. Bluetooth must be on, and eve allowed to use it.")
+                    .font(.callout).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+            }
+            .font(.callout).tint(Theme.accent)
         }
     }
+
+    static func closeness(_ rssi: Int) -> String { rssi > -55 ? "Right next to you" : rssi > -70 ? "Nearby" : "A little far: bring it closer" }
 
     var code: some View {
         VStack(spacing: 18) {
@@ -162,33 +169,33 @@ struct AddCharmView: View {
     }
 
     var wifi: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Header(title: "Choose its Wi-Fi", detail: "The networks the charm hears. It saves one only once it has joined.")
-            List(flow.networks, id: \.ssid, selection: $flow.ssid) { network in
-                HStack {
-                    Image(systemName: network.rssi > -75 ? "wifi" : "wifi.exclamationmark").foregroundStyle(network.rssi > -75 ? .primary : .secondary)
-                    Text(network.ssid)
-                    Spacer()
-                    if network.known { Text("Known").font(.caption).foregroundStyle(.secondary) }
-                    if network.secure { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.secondary) }
-                }
-            }
-            .frame(minHeight: 150).clipShape(RoundedRectangle(cornerRadius: 8))
-            Grid(alignment: .leading, verticalSpacing: 10) {
-                if flow.chosenNetwork?.secure != false {
-                    GridRow {
-                        Text("Password").foregroundStyle(.secondary)
-                        SecureField(flow.chosenNetwork?.known == true ? "Known to the charm: type to change it" : "Required", text: $flow.password).textFieldStyle(.roundedBorder)
+        VStack(spacing: 12) {
+            Header(title: "Choose its Wi-Fi", detail: "The networks your charm can hear.")
+            ScrollView {
+                VStack(spacing: 6) {
+                    ForEach(flow.networks, id: \.ssid) { network in
+                        Button { flow.ssid = network.ssid; flow.password = "" } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "wifi").foregroundStyle(network.rssi > -75 ? Theme.accent : Theme.dim)
+                                Text(network.ssid).font(.system(size: 14, weight: .medium, design: .rounded))
+                                if network.known { Text("Saved").font(.caption.weight(.semibold)).foregroundStyle(Theme.ok) }
+                                Spacer()
+                                if network.secure { Image(systemName: "lock.fill").font(.caption).foregroundStyle(Theme.dim) }
+                                Image(systemName: flow.ssid == network.ssid ? "checkmark.circle.fill" : "circle").foregroundStyle(flow.ssid == network.ssid ? Theme.accent : Theme.dim.opacity(0.5))
+                            }
+                            .card(pressed: flow.ssid == network.ssid, padding: 12).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                GridRow {
-                    Text("Name").foregroundStyle(.secondary)
-                    TextField("Charm", text: $flow.name).textFieldStyle(.roundedBorder)
-                }
+                .padding(4)
             }
-            if let problem = flow.wifiProblem { Text(problem).foregroundStyle(.red).font(.callout) }
+            if needsPassword || flow.chosenNetwork?.known == true {
+                SecureField(flow.chosenNetwork?.known == true ? "Saved on the charm: type to change it" : "Password for \(flow.ssid)", text: $flow.password)
+                    .textFieldStyle(.plain).padding(12).card(padding: 0)
+            }
+            if let problem = flow.wifiProblem { Text(problem).foregroundStyle(Theme.problem).font(.callout) }
         }
-        .padding(.top, 8)
     }
 
     var naming: some View {
@@ -225,6 +232,19 @@ private struct Moment<Accessory: View>: View {
             Header(title: title, detail: detail)
             accessory
         }
+    }
+}
+
+/// Signal strength as one to three bars.
+private struct Bars: View {
+    let level: Int
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(1...3, id: \.self) { i in
+                Capsule().fill(i <= level ? Theme.accent : Theme.dim.opacity(0.3)).frame(width: 3.5, height: CGFloat(4 + i * 4))
+            }
+        }
+        .accessibilityLabel("Signal \(level) of 3")
     }
 }
 
