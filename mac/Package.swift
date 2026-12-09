@@ -8,6 +8,7 @@ let package = Package(
     products: [
         .library(name: "EveSetupKit", targets: ["EveSetupKit"]),
         .executable(name: "eve-setup", targets: ["eve-setup"]),
+        .executable(name: "Eve", targets: ["Eve"]),
     ],
     dependencies: [
         // Big integers for SRP6a's 3072-bit group: a reviewed library, not one of our own.
@@ -16,6 +17,8 @@ let package = Package(
     targets: [
         .target(name: "EveSetupKit", dependencies: [.product(name: "BigInt", package: "BigInt")]),
         .executableTarget(name: "eve-setup", dependencies: ["EveSetupKit"]),
+        // The app itself: scripts/build-app.sh wraps it in eve.app with the Bluetooth usage string.
+        .executableTarget(name: "Eve", dependencies: ["EveSetupKit"]),
         .testTarget(name: "EveSetupKitTests", dependencies: ["EveSetupKit", .product(name: "BigInt", package: "BigInt")]),
     ]
 )
