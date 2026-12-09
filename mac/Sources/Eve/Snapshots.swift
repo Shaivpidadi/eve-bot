@@ -1,0 +1,48 @@
+import AppKit
+import EveSetupKit
+import SwiftUI
+
+/// `eve --snapshot <dir>`: each screen drawn off-screen to a PNG, with made-up charms and networks,
+/// to look at the app without Bluetooth, a hub, or a window on the screen.
+@MainActor
+enum Snapshots {
+    static func write(to directory: String) {
+        _ = NSApplication.shared
+        let hub = HubClient(link: HubLink(url: URL(string: "http://localhost:3000")!, clientId: "default.cli_preview"), secret: "")
+        let now = Date()
+        let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5))]
+        let nearby = [NearbyCharm(id: UUID(), name: "PROV_eve_AABC", rssi: -48)]
+        let networks = [Network(ssid: "Home", rssi: -52, secure: true, known: true), Network(ssid: "Home-5G", rssi: -60, secure: true, known: false), Network(ssid: "Cafe guest", rssi: -78, secure: false, known: false)]
+        let screens: [(String, AnyView)] = [
+            ("connect", AnyView(ConnectView().environmentObject(AppModel()).frame(width: 560, height: 620))),
+            ("home", AnyView(HomeView().environmentObject(AppModel().showing(charms)).frame(width: 560, height: 620))),
+            ("home-empty", AnyView(HomeView().environmentObject(AppModel().showing([])).frame(width: 560, height: 620))),
+            ("add-find", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby)) {})),
+            ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code)) {})),
+            ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
+            ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),
+            ("add-done", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .done("Charm AABC"))) {})),
+        ]
+        for (name, view) in screens {
+            // The window's own background, which caching the view alone leaves out.
+            let host = NSHostingView(rootView: view.environment(\.snapshotting, true).background(Color(nsColor: .windowBackgroundColor)))
+            host.frame = CGRect(origin: .zero, size: host.fittingSize)
+            let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { continue }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appending(path: "\(name).png"))
+        }
+    }
+}
+
+private struct SnapshottingKey: EnvironmentKey { static let defaultValue = false }
+extension EnvironmentValues {
+    /// True while drawn for a snapshot: nothing starts Bluetooth or asks the hub.
+    var snapshotting: Bool {
+        get { self[SnapshottingKey.self] }
+        set { self[SnapshottingKey.self] = newValue }
+    }
+}
