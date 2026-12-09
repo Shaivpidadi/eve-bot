@@ -17,7 +17,7 @@ struct Companion: View {
                 if mood == .searching { ripples(t) }
                 pebble(t)
             }
-            .frame(width: size * 1.9, height: size * 1.85)   // room for the widest ripple
+            .frame(width: size * 1.6, height: size * 1.35)   // the ripples reach past it, drawn over what is around
         }
         .accessibilityLabel(label)
     }

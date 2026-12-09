@@ -14,7 +14,6 @@ enum Theme {
     static let ok = dynamic(light: 0x1FA97A, dark: 0x6FF0BF)
     static let warn = dynamic(light: 0xC77A00, dark: 0xFFB547)
     static let problem = dynamic(light: 0xC62828, dark: 0xFF6B6B)
-    static let blush = dynamic(light: 0xF3A6C8, dark: 0xE07BFF)
     static let pebbleTop = dynamic(light: 0x7B5CE0, dark: 0x8F6FE6)      // eve's body: deeper at night, so its eyes stand out
     static let pebbleBottom = dynamic(light: 0xF3A6C8, dark: 0xB45ED6)
     static let edge = dynamic(light: 0x000000, dark: 0xFFFFFF)          // a card's hairline, used faintly

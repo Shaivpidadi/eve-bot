@@ -83,8 +83,8 @@ struct HomeView: View {
                 Spacer()
                 Menu {
                     Button("Disconnect from this hub", role: .destructive) { model.disconnect() }
-                } label: { Image(systemName: "ellipsis.circle").foregroundStyle(Theme.dim) }
-                .menuStyle(.borderlessButton).fixedSize()
+                } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Hub options")
             }
             .padding([.horizontal, .top], 18)
             Companion(mood: model.problem != nil ? .sad : .idle, size: 78)
@@ -92,9 +92,11 @@ struct HomeView: View {
                 HStack(spacing: 7) {
                     Circle().fill(model.problem != nil ? Theme.problem : awake > 0 || model.charms.isEmpty ? Theme.ok : Theme.dim).frame(width: 8, height: 8)
                     Text(status).font(.system(size: 13, weight: .medium, design: .rounded))
+                    Image(systemName: model.problem != nil ? "info.circle" : "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Theme.dim)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 7)
                 .background(Theme.card, in: Capsule())
+                .overlay(Capsule().stroke(Theme.edge.opacity(0.06), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .popover(isPresented: $details, arrowEdge: .bottom) { hubDetails }
@@ -141,7 +143,10 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Hub").font(.headline)
             Text(model.hub?.link.url.absoluteString ?? "Not connected").font(.callout.monospaced()).textSelection(.enabled)
-            if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(Theme.problem).textSelection(.enabled) }
+            if let problem = model.problem {
+                Text(problem).font(.callout).foregroundStyle(Theme.problem).textSelection(.enabled)
+                Button("Try again") { Task { await model.refresh() } }.buttonStyle(PillButtonStyle(prominent: false))
+            }
         }
         .padding(16).frame(width: 300, alignment: .leading)
     }
@@ -159,8 +164,8 @@ struct CharmRow: View {
     var body: some View {
         HStack(spacing: 14) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accentSoft).frame(width: 40, height: 40)
-                Image(systemName: "circle.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.accent)
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(charm.online ? Theme.accentSoft : Theme.edge.opacity(0.05)).frame(width: 40, height: 40)
+                Image(systemName: "circle.circle.fill").font(.system(size: 18)).foregroundStyle(charm.online ? Theme.accent : Theme.dim)
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(charm.name).font(.system(size: 15, weight: .semibold, design: .rounded))
