@@ -38,6 +38,7 @@ struct ConnectView: View {
     @EnvironmentObject var model: AppModel
     @State private var code = ""
     @State private var busy = false
+    @FocusState private var pasting: Bool
 
     var body: some View {
         VStack(spacing: 20) {
@@ -59,6 +60,7 @@ struct ConnectView: View {
             SecureField("eve-hub:…", text: $code)
                 .textFieldStyle(.plain).font(.body.monospaced()).padding(12).card(padding: 0).frame(maxWidth: 380)
                 .onSubmit(connect)
+                .focused($pasting).onAppear { pasting = true }   // ready for ⌘V
             if let problem = model.problem {
                 Text(problem).foregroundStyle(Theme.problem).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 380)
             }

@@ -74,7 +74,7 @@ struct AddCharmView: View {
 
     var isDone: Bool { if case .done = flow.step { return true } else { return false } }
 
-    var needsPassword: Bool { flow.chosenNetwork?.secure != false && flow.chosenNetwork?.known != true }
+    var needsPassword: Bool { flow.chosenNetwork.map { $0.secure && !$0.known } ?? false }
 
     @ViewBuilder var primary: some View {
         switch flow.step {
@@ -174,6 +174,13 @@ struct AddCharmView: View {
     var wifi: some View {
         VStack(spacing: 12) {
             Header(title: "Choose its Wi-Fi", detail: "The networks your charm can hear.")
+            if flow.networks.isEmpty {
+                VStack(spacing: 10) {
+                    Text("The charm hears no Wi-Fi yet. Move it nearer your router.").font(.callout).foregroundStyle(Theme.dim).multilineTextAlignment(.center)
+                    Button("Look again") { flow.rescan() }.buttonStyle(PillButtonStyle(prominent: false)).disabled(flow.busy)
+                }
+                .card()
+            }
             ScrollView {
                 VStack(spacing: 6) {
                     ForEach(flow.networks, id: \.ssid) { network in

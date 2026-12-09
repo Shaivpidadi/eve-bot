@@ -40,9 +40,8 @@ struct PillButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 14, weight: .semibold, design: .rounded))
             .padding(.horizontal, 22).padding(.vertical, 10)
-            .foregroundStyle(prominent ? Theme.onAccent : Theme.accent)
-            .background(prominent ? Theme.accent : Theme.accentSoft, in: Capsule())
-            .opacity(enabled ? 1 : 0.4)
+            .foregroundStyle(!enabled ? Theme.dim : prominent ? Theme.onAccent : Theme.accent)
+            .background(!enabled ? Theme.edge.opacity(0.08) : prominent ? Theme.accent : Theme.accentSoft, in: Capsule())   // disabled: neutral, readable in both modes
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
     }

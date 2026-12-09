@@ -20,6 +20,7 @@ enum Snapshots {
             ("add-find", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby)) {})),
             ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code).typed("4030")) {})),
             ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
+            ("add-wifi-none", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi)) {})),
             ("add-name", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .name, networks: networks)) {})),
             ("add-failed", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: AddCharmFlow.explain(SetupError.broken("the charm stopped answering")))) {})),
             ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),

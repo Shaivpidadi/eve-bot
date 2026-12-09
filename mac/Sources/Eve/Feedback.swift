@@ -20,6 +20,7 @@ enum Feedback {
 
     private static func play(_ name: String) {
         guard soundsOn, let sound = NSSound(named: NSSound.Name(name)) else { return }
+        sound.stop()   // a shared instance: one still playing would swallow this one
         sound.volume = 0.35
         sound.play()
     }

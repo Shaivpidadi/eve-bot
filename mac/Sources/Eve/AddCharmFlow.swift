@@ -106,6 +106,15 @@ final class AddCharmFlow: ObservableObject {
     func submitCode() { run { await self.checkCode() } }
     func join() { run { await self.joinNetwork() } }
 
+    /// The charm's networks again, when it heard none.
+    func rescan() {
+        run {
+            guard let session = self.session else { return }
+            do { self.networks = try await Charm(session: session).networks() } catch { if !Task.isCancelled { self.step = Self.explain(error) } }
+            self.ssid = self.networks.first(where: \.known)?.ssid ?? self.networks.first?.ssid ?? ""
+        }
+    }
+
     private func run(_ job: @escaping () async -> Void) {
         guard !busy else { return }
         busy = true
