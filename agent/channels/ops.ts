@@ -146,8 +146,11 @@ async function restartWedgedRoom(
   attachSession: (sessionId: string) => { cancel(options?: { turnId?: string }): Promise<unknown> },
   why: "wedged" | "gone" | "branch" = "wedged",
 ): Promise<number> {
-  const old = (await getRoomState(workspaceId, room))?.sessionId ?? null;
-  const generation = await restartRoom(workspaceId, room);
+  const before = await getRoomState(workspaceId, room);
+  const old = before?.sessionId ?? null;
+  const from = before?.generation ?? 0;
+  const generation = await restartRoom(workspaceId, room, from);
+  if (generation === from) return generation;   // someone else restarted it a moment ago
   if (old !== null) {
     await within(attachSession(old).cancel(), 5_000).catch(() => undefined);
   }

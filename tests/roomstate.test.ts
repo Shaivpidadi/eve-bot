@@ -65,6 +65,14 @@ describe("a thread's earlier sessions", () => {
     expect(await rooms.getRoomState("ws", "desk")).toMatchObject({ sessionId: null, sessions: [] });
   });
 
+  it("restarts a room once when two senders find it wedged together", async () => {
+    const rooms = await import("../agent/lib/roomstate");
+    const from = (await rooms.getRoomState("ws", "twice"))?.generation ?? 0;
+    expect(await rooms.restartRoom("ws", "twice", from)).toBe(from + 1);
+    expect(await rooms.restartRoom("ws", "twice", from)).toBe(from + 1);
+    expect(await rooms.getRoomState("ws", "twice")).toMatchObject({ generation: from + 1, restarts: 1 });
+  });
+
   it("remembers when a stream stalled, through the runtime's notes and later sends into the same stall", async () => {
     const rooms = await import("../agent/lib/roomstate");
     await rooms.noteSent("ws", "stall", at(0), 349);

@@ -247,10 +247,15 @@ export function noteTurnStarted(workspaceId: string, room: string, at: string = 
  * message opens a new session under a new generation, while what the person
  * saw stays in the console. For a session that stopped answering.
  */
-export async function restartRoom(workspaceId: string, room: string): Promise<number> {
+export async function restartRoom(workspaceId: string, room: string, from?: number): Promise<number> {
   let generation = 1;
   await updateDoc<RoomState>(key(workspaceId, room), (current) => {
     const state = current ?? { workspaceId, room, preview: null, pending: [], active: false, updatedAt: "" };
+    // Another sender moved it on first (two saw it wedged at once): one restart, not two, or the first one's message is left behind.
+    if (from !== undefined && (state.generation ?? 0) !== from) {
+      generation = state.generation ?? 0;
+      return state;
+    }
     generation = (state.generation ?? 0) + 1;
     return {
       ...state,
