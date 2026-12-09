@@ -2334,10 +2334,10 @@ index 0000000..9f2deba
 +};
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
 new file mode 100644
-index 0000000..3c38915
+index 0000000..5314efd
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,243 @@
 +// The charm's own set-up endpoints, inside the Security 2 session (eve-bot docs/decisions/0006):
 +// small JSON both ways. protocomm decrypts before they run and encrypts what they answer.
 +#pragma once
@@ -2358,6 +2358,9 @@ index 0000000..3c38915
 +#include "system_info.h"
 +
 +namespace muse_setup {
++
++// protocomm's Bluetooth transport refuses an answer over 512 bytes (one characteristic); Security 2 adds a 16-byte tag.
++constexpr size_t kReplyMax = 512 - 16;
 +
 +inline esp_err_t Reply(cJSON* json, uint8_t** out, ssize_t* out_len) {
 +    char* text = cJSON_PrintUnformatted(json);
@@ -2433,13 +2436,23 @@ index 0000000..3c38915
 +        cJSON* answer = cJSON_CreateObject();
 +        cJSON_AddBoolToObject(answer, "scanning", scanning_);
 +        cJSON* list = cJSON_AddArrayToObject(answer, "networks");
-+        for (auto& [ssid, rssi, secure] : networks_) {
-+            cJSON* item = cJSON_CreateObject();
-+            cJSON_AddStringToObject(item, "ssid", ssid.c_str());
-+            cJSON_AddNumberToObject(item, "rssi", rssi);
-+            cJSON_AddBoolToObject(item, "secure", secure);
-+            cJSON_AddBoolToObject(item, "known", Saved(ssid) != nullptr);   // the charm has its password: none to ask for
-+            cJSON_AddItemToArray(list, item);
++        // One Bluetooth answer is at most 512 bytes, the cipher's tag included: the networks it knows, then the strongest, while they fit.
++        size_t used = 48;   // {"scanning":false,"networks":[]} and room to spare
++        for (bool known : {true, false}) {
++            for (auto& [ssid, rssi, secure] : networks_) {
++                if ((Saved(ssid) != nullptr) != known) continue;
++                cJSON* item = cJSON_CreateObject();
++                cJSON_AddStringToObject(item, "ssid", ssid.c_str());
++                cJSON_AddNumberToObject(item, "rssi", rssi);
++                cJSON_AddBoolToObject(item, "secure", secure);
++                cJSON_AddBoolToObject(item, "known", known);   // the charm has its password: none to ask for
++                char* text = cJSON_PrintUnformatted(item);
++                size_t size = text == nullptr ? kReplyMax : strlen(text) + 1;
++                cJSON_free(text);
++                if (used + size > kReplyMax) { cJSON_Delete(item); continue; }   // a shorter one further down may still fit
++                used += size;
++                cJSON_AddItemToArray(list, item);
++            }
 +        }
 +        return answer;
 +    }
