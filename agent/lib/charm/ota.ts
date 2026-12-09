@@ -1,4 +1,4 @@
-import { deviceForBoard } from "./devices";
+import { deviceForBoard, noteConnected } from "./devices";
 import { startPairing } from "./pairing";
 
 /**
@@ -44,7 +44,11 @@ export function socketUrl(request: Request, env: Readonly<Record<string, string 
 export async function otaAnswer(board: BoardHeaders, socket: string, now = Date.now()): Promise<Record<string, unknown>> {
   const serverTime = { timestamp: now, timezone_offset: 0 };
   const paired = await deviceForBoard(board.deviceId, board.clientId);
-  if (paired !== null) return { server_time: serverTime, websocket: { url: socket, token: paired.token, version: 1 } };
+  if (paired !== null) {
+    // Its check at boot is the charm reaching the hub: its socket opens only when someone talks to it.
+    await noteConnected(paired.record, now);
+    return { server_time: serverTime, websocket: { url: socket, token: paired.token, version: 1 } };
+  }
   const pending = await startPairing(board.deviceId, board.clientId, now);
   return {
     server_time: serverTime,

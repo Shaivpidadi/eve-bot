@@ -42,4 +42,12 @@ describe("POST /bot/v1/charm/devices/board", () => {
     expect(response.status).toBe(200);
     expect(Date.parse((await devices.listDevices("acme"))[0]?.connectedAt ?? "")).toBeGreaterThan(0);
   });
+  it("marks it connected when it checks in at boot, which is what a charm just set up does first", async () => {
+    const devices = await import("../agent/lib/charm/devices");
+    const { otaAnswer } = await import("../agent/lib/charm/ota");
+    await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "Desk", by: "owner" });
+    const at = Date.parse("2026-12-09T10:00:00Z");
+    expect(await otaAnswer({ deviceId: MAC, clientId: CLIENT }, "ws://hub/charm/v1/ws", at)).toHaveProperty("websocket");
+    expect((await devices.listDevices("acme"))[0]?.connectedAt).toBe(new Date(at).toISOString());
+  });
 });

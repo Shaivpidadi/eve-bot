@@ -45,7 +45,8 @@ that also holds the hub.
    pending record matching both), or answers with the device already paired
    to this workspace (setting up again). Pairing is made idempotent and safe
    against a crash between its two writes, for typed codes too. "Ready" in the
-   app means the charm's socket reached the gateway (`lastConnectedAt`).
+   app means the charm reached the hub after set-up began (`connectedAt`): its
+   check at boot, since its socket opens only when someone talks to it.
 5. **Hotspot stays, as a fallback, never at the same time.** Setup mode is
    Bluetooth by default; a button on the screen switches to the hotspot and
    QR for people without the app. Bluetooth is fully deinitialised whenever

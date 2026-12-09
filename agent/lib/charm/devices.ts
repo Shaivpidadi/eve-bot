@@ -111,7 +111,7 @@ export async function renameDevice(workspaceId: string, id: string, name: string
   return next === null ? null : publicDevice(next);
 }
 
-/** The charm's gateway started a session for it; written at most once a minute. */
+/** The charm reached the hub: its check at boot, or its gateway starting a session. Written at most once a minute. */
 export async function noteConnected(device: DeviceRecord, now = Date.now()): Promise<void> {
   if (device.connectedAt !== undefined && now - Date.parse(device.connectedAt) < 60_000) return;
   await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, connectedAt: new Date(now).toISOString() }));
