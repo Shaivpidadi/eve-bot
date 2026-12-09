@@ -19,6 +19,12 @@ const SESSION_TTL_S = 15 * 60;
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const byAddress = rateLimiter(30, 60_000);
+/**
+ * The gateway calls for every board it holds, all from its one address: a looser limit there
+ * (it still stops a token being guessed), and each board's own after its token checks out.
+ */
+const byGateway = rateLimiter(240, 60_000);
+const byDevice = rateLimiter(30, 60_000);
 const byBoard = rateLimiter(12, 60_000);
 const claims = rateLimiter(5, 10 * 60_000);
 
@@ -56,9 +62,10 @@ async function deviceOf(request: Request): Promise<DeviceRecord | null> {
 
 /** POST /bot/v1/charm/heard: the gateway moves the charm's place in its room forward. */
 export async function charmHeard(request: Request): Promise<Response> {
-  if (!byAddress(callerAddress(request))) return json({ error: "Too many requests." }, 429);
+  if (!byGateway(callerAddress(request))) return json({ error: "Too many requests." }, 429);
   const device = await deviceOf(request);
   if (device === null) return json({ error: "unauthorized" }, 401);
+  if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
   const body = (await request.json().catch(() => null)) as { cursor?: unknown } | null;
   if (typeof body?.cursor !== "number" || !Number.isFinite(body.cursor) || body.cursor < 0) return json({ error: "cursor is required" }, 400);
   const generation = await roomGeneration(device.workspaceId, CHARM_ROOM);
@@ -66,10 +73,11 @@ export async function charmHeard(request: Request): Promise<Response> {
 }
 
 export async function charmSession(request: Request): Promise<Response> {
-  if (!byAddress(callerAddress(request))) return json({ error: "Too many requests." }, 429);
+  if (!byGateway(callerAddress(request))) return json({ error: "Too many requests." }, 429);
   const device = await deviceOf(request);
   const client = device === null ? null : await readClient(device.apiClientId);
   if (device === null || client === null || client.disabled) return json({ error: "unauthorized" }, 401);
+  if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
   return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: heardIn(device, await roomGeneration(device.workspaceId, CHARM_ROOM)), language: device.language ?? null });
 }
