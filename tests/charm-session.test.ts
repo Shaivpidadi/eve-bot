@@ -126,6 +126,20 @@ describe("CharmSession", () => {
     expect(r.closed).toEqual([]);
   });
 
+  it("listens on after sounds without words for 8 s in all, not 8 s more per knock", async () => {
+    const r = rig({ words: "" });
+    r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
+    const recorded = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    // Knock after knock, each heard as nothing: the listening ends within the one window.
+    for (let round = 0; round < 6 && r.session.state === "listening"; round += 1) {
+      for (const packet of recorded) if (r.session.state === "listening") r.session.onBinary(packet);
+      await vi.advanceTimersByTimeAsync(3_000);
+    }
+    expect(r.heard.length).toBeLessThan(6);
+    expect(r.session.state).not.toBe("listening");
+  });
+
   it("runs no turn for silence, and closes after 45 s idle", async () => {
     const r = rig({ words: "  " });
     await talk(r);

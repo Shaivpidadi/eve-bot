@@ -67,6 +67,14 @@ describe("Speaker", () => {
     expect(r.speaker.speaking).toBe(false);
   });
 
+  it("makes no voice at all for a turn already stopped", async () => {
+    let asked = 0;
+    const voice = { transcribe: async () => "", speak: async () => ((asked += 1), [new Uint8Array([0xf8])]) };
+    const speaker = new Speaker({ sendText: () => undefined, sendBinary: () => undefined, close: () => undefined }, voice, realTimers, () => undefined);
+    await speaker.say("Too late.", AbortSignal.abort());
+    expect(asked).toBe(0);
+  });
+
   it("sends nothing more once aborted mid-sentence", async () => {
     const r = rig(100);
     const turn = new AbortController();

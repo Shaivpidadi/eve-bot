@@ -77,6 +77,8 @@ export class CharmSession {
   private readonly speaker: Speaker;
   /** The wake word the board last woke on: said before a request, and nothing to answer on its own. */
   private wake: string | null = null;
+  /** When listening on after sounds that were not words stops: each knock no longer buys another 8 s. */
+  private againUntil: number | null = null;
   /** This listen is the follow-up window after a reply: no wake word or press started it. */
   private followUp = false;
   /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
@@ -213,9 +215,11 @@ export class CharmSession {
       if (turn.signal.aborted) return;
       if (words === "") {
         // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
-        this.again = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime");
+        this.againUntil ??= this.timers.now() + 8_000;
+        this.again = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime") && this.againUntil - this.timers.now() >= 1_000;
         return;
       }
+      this.againUntil = null;
       if (tap === undefined) this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
       // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
@@ -268,10 +272,12 @@ export class CharmSession {
       if (this.turn === turn && this.again) {
         this.again = false;
         this.turn = null;
-        this.listen(this.mode, 8_000);
+        this.listen(this.mode, Math.max(1_000, (this.againUntil ?? 0) - this.timers.now()));
       } else if (this.turn === turn) {
         this.turn = null;
         this.tapped = false;
+        this.againUntil = null;
+        this.wake = null;   // the next press may come without a wake word: an old one is not taken off its words
         this.speaker.stop();
         this.replied = marks.sentence !== undefined;   // only after something said is the next listen a follow-up
         this.toIdle();

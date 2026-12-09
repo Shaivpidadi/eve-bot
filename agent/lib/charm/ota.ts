@@ -30,7 +30,8 @@ export function socketUrl(request: Request, env: Readonly<Record<string, string 
   const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host") || url.host;
   const secure = (request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim() || url.protocol.replace(":", "")) === "https";
   if (env.VERCEL === "1") return `wss://${host}${CHARM_PATH}`;
-  const hostname = new URL(`http://${host}`).hostname;
+  // A malformed Host header is the request's own host, not a 500 the board cannot read.
+  const hostname = URL.canParse(`http://${host}`) ? new URL(`http://${host}`).hostname : url.hostname;
   const bracketed = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
   return `${secure ? "wss" : "ws"}://${bracketed}:${CHARM_LOCAL_PORT}${CHARM_PATH}`;
 }

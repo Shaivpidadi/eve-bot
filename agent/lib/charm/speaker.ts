@@ -69,6 +69,8 @@ export class Speaker {
 
   /** A sentence's voice, given up on after `LIMITS.voiceMs`. */
   private async voiced(sentence: string, signal: AbortSignal): Promise<readonly Uint8Array[]> {
+    // Already stopped: its abort will never fire, and the voice would be made for nothing for up to the limit.
+    if (signal.aborted) throw new Error("Stopped.");
     const limit = new AbortController();
     const stopLimit = () => limit.abort();
     signal.addEventListener("abort", stopLimit, { once: true });
