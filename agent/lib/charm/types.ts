@@ -12,7 +12,7 @@ export interface CharmSocket {
 export interface CharmVoice {
   /** Ogg Opus in, the words out. */
   /** The words, or the words with how sure the model was they were speech (see speech/index.ts, Heard). */
-  transcribe(ogg: Uint8Array): Promise<string | { readonly text: string; readonly noSpeech?: number; readonly logprob?: number }>;
+  transcribe(ogg: Uint8Array, signal?: AbortSignal): Promise<string | { readonly text: string; readonly noSpeech?: number; readonly logprob?: number }>;
   /** Words in, Opus packets of `SERVER_AUDIO.frame_duration` out. */
   speak(text: string, signal: AbortSignal): Promise<Uint8Array[]>;
 }
@@ -67,8 +67,11 @@ export const realTimers: CharmTimers = {
   now: () => Date.now(),
   sleep: (ms, signal) =>
     new Promise((resolve, reject) => {
-      const id = setTimeout(resolve, ms);
-      signal?.addEventListener("abort", () => (clearTimeout(id), reject(new Error("aborted"))), { once: true });
+      if (signal?.aborted) return reject(new Error("aborted"));   // an abort already done never fires again
+      const stop = () => (clearTimeout(id), reject(new Error("aborted")));
+      // Its listener goes with it: a turn sleeps once a packet, and kept, they piled up on the turn's signal.
+      const id = setTimeout(() => (signal?.removeEventListener("abort", stop), resolve()), ms);
+      signal?.addEventListener("abort", stop, { once: true });
     }),
   setTimeout: (run, ms) => setTimeout(run, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -79,6 +82,8 @@ export const LIMITS = {
   idleMs: 45_000,
   /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
   handOffMs: 240_000,
+  /** The longest the words heard may take to come back: a stalled speech server ends the turn, not the charm. */
+  transcribeMs: 25_000,
   /** Packets sent at once before pacing starts. */
   prebuffer: 3,
   /** About a minute of 60 ms packets; a longer press is cut there. */

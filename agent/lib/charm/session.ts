@@ -119,6 +119,8 @@ export class CharmSession {
       this.abort("the charm sent abort");
     } else if (message.type === "listen" && message.state === "detect" && (message.text === "approve" || message.text === "deny")) {
       // Approve or Deny tapped on the screen: the board says it as a wake word, then starts listening.
+      // A turn still speaking (the question's own line) stops first: two turns never share the speaker.
+      this.abort("Approve or Deny was tapped");
       this.tapped = true;
       void this.answer([], message.text);
     } else if (message.type === "listen" && message.state === "detect") {
@@ -206,7 +208,7 @@ export class CharmSession {
     };
     try {
       // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
-      const words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets), this.wake));
+      const words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
       marks.heard = this.timers.now();
       if (turn.signal.aborted) return;
       if (words === "") {
@@ -271,7 +273,7 @@ export class CharmSession {
         this.turn = null;
         this.tapped = false;
         this.speaker.stop();
-        this.replied = true;
+        this.replied = marks.sentence !== undefined;   // only after something said is the next listen a follow-up
         this.toIdle();
         this.afterTurn();
       }
@@ -279,8 +281,8 @@ export class CharmSession {
   }
 
   /** What was said, or nothing for a sound the model doubts was speech in the follow-up window (logged with why). */
-  private async heard(packets: readonly Uint8Array[]): Promise<string> {
-    const got = await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }));
+  private async heard(packets: readonly Uint8Array[], signal: AbortSignal): Promise<string> {
+    const got = await this.voice.transcribe(oggFromPackets(packets, { frameMs: 60 }), AbortSignal.any([signal, AbortSignal.timeout(LIMITS.transcribeMs)]));
     const heard = typeof got === "string" ? { text: got } : got;
     const text = heard.text.trim();
     const doubted = (heard.noSpeech ?? 0) >= FOLLOW_UP_NO_SPEECH || (heard.logprob ?? 0) <= FOLLOW_UP_LOGPROB;

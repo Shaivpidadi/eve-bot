@@ -121,6 +121,29 @@ describe("asks in a charm session", () => {
     expect(r.texts.filter((t) => t.type === "stt").map((t) => t.text)).toEqual(["what time is it"]);
   });
 
+  it("stops a turn still speaking when Approve is tapped, so two turns never share the speaker", async () => {
+    const r = rig(QUESTION, ["send the notes"], [MAC]);
+    let cut = false;
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.turn = async function* (_words, signal) {
+      yield { kind: "text", delta: "Working on it." } as HubEvent;
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      cut = true;
+      yield { kind: "done" } as HubEvent;
+    };
+    (r as unknown as { session: { waiting: () => Promise<CharmAsk[]> } }).session.waiting = async () => [];
+    await r.press();
+    await r.tap("approve");
+    expect(cut).toBe(true);
+  });
+
+  it("gives the speech server a signal, so a stalled one cannot hold the turn", async () => {
+    const r = rig(QUESTION, []);
+    let given: AbortSignal | undefined;
+    (r as unknown as { session: { voice: { transcribe: (ogg: Uint8Array, signal?: AbortSignal) => Promise<string> } } }).session.voice.transcribe = async (_ogg, signal) => ((given = signal), "");
+    await r.press();
+    expect(given).toBeInstanceOf(AbortSignal);
+  });
+
   it("never sends a bare yes or no as a request when nothing waits, so it cannot reach HQ late", async () => {
     const r = rig(QUESTION, ["Yes, approved.", "No.", "yes, turn the lights on"]);
     await r.press();
