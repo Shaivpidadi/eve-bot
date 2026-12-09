@@ -58,6 +58,13 @@ export interface RoomState {
   clearedAt?: string | null;
   /** When a message was last handed to the room's session by the console or the API. */
   sentAt?: string | null;
+  /**
+   * How long the session's stream was just before that message, when a turn was open: an open turn
+   * records a message the moment it takes it in, so a stream no longer than this never took it.
+   */
+  sentLine?: number | null;
+  /** When the stream was first found at `sentLine`: later messages into a stream that did not move keep this time. */
+  sentLineAt?: string | null;
   /** When the room's session last started a turn. Older than `sentAt` for too long means the session is wedged. */
   turnAt?: string | null;
   /** How many times the room's session was restarted because it stopped answering. */
@@ -106,10 +113,22 @@ export const WEDGED_AFTER_MS = 45_000;
  * is what this reads: the last message went in, no turn has started since,
  * and long enough has passed that one would have.
  */
-export function isWedged(state: (Pick<RoomState, "sentAt" | "turnAt"> & { readonly active?: boolean }) | null, now: number = Date.now(), graceMs: number = WEDGED_AFTER_MS): boolean {
+export function isWedged(
+  state: (Pick<RoomState, "sentAt" | "turnAt"> & { readonly active?: boolean; readonly sentLine?: number | null; readonly sentLineAt?: string | null }) | null,
+  now: number = Date.now(),
+  graceMs: number = WEDGED_AFTER_MS,
+  /** The session's stream length now; only read while a turn is open. */
+  length?: number,
+): boolean {
   // A turn still open takes a new message into itself without starting one: since
-  // eve 0.79 a turn stays open while a job's run works, so that is not wedged.
-  if (state?.active === true) return false;
+  // eve 0.79 a turn stays open while a job's run works, so that is not wedged. Unless
+  // the message never reached its stream: a turn paused on a sign-off whose run died
+  // (the dev runtime restarted under it) stays open for good and takes nothing in.
+  if (state?.active === true) {
+    if (length === undefined || typeof state.sentLine !== "number" || length > state.sentLine) return false;
+    const since = Date.parse(state.sentLineAt ?? state.sentAt ?? "");
+    return Number.isFinite(since) && now - since >= graceMs;
+  }
   const sentAt = state?.sentAt ?? null;
   if (sentAt === null) return false;
   const sent = Date.parse(sentAt);
@@ -201,8 +220,13 @@ export function noteActive(workspaceId: string, room: string, active: boolean): 
 }
 
 /** A message went to the room's session; the watchdog now expects a turn. */
-export function noteSent(workspaceId: string, room: string, at: string = new Date().toISOString()): Promise<void> {
-  return updateRoom(workspaceId, room, (state) => ({ ...state, sentAt: at }));
+export function noteSent(workspaceId: string, room: string, at: string = new Date().toISOString(), line?: number | null): Promise<void> {
+  // No line given (the runtime's own notes, sent every minute while a job is due): the one recorded stands.
+  return updateRoom(workspaceId, room, (state) => {
+    if (line === undefined) return { ...state, sentAt: at };
+    const still = line !== null && state.sentLine === line;
+    return { ...state, sentAt: at, sentLine: line, sentLineAt: line === null ? null : still ? (state.sentLineAt ?? at) : at };
+  });
 }
 
 /** A turn started: the room is busy, and whatever was sent has been picked up. */

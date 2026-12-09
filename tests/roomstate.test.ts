@@ -36,6 +36,21 @@ describe("a thread's earlier sessions", () => {
     vi.stubEnv("BOT_STORE", "memory");
   });
 
+  it("calls an open turn wedged once a message sent into it never reached its stream", () => {
+    const later = t0 + WEDGED_AFTER_MS * 2;
+    const open = { sentAt: at(0), turnAt: null, active: true, sentLine: 349 };
+    // The stream did not move: nothing took the message in (a paused turn whose run died).
+    expect(isWedged(open, later, WEDGED_AFTER_MS, 349)).toBe(true);
+    // The turn took it in: a job still working, never cut off.
+    expect(isWedged(open, later, WEDGED_AFTER_MS, 351)).toBe(false);
+    // Too soon, or nothing known about the stream: left alone.
+    expect(isWedged(open, t0 + 1_000, WEDGED_AFTER_MS, 349)).toBe(false);
+    expect(isWedged(open, later)).toBe(false);
+    expect(isWedged({ ...open, sentLine: null }, later, WEDGED_AFTER_MS, 349)).toBe(false);
+    // The runtime's notes keep arriving every minute: the stream's own time is what counts.
+    expect(isWedged({ ...open, sentAt: at(WEDGED_AFTER_MS * 2 - 1_000), sentLineAt: at(0) }, later, WEDGED_AFTER_MS, 349)).toBe(true);
+  });
+
   it("keeps the sessions a thread moved off, oldest first, and clears them when it starts over", async () => {
     const rooms = await import("../agent/lib/roomstate");
     await rooms.noteSession("ws", "desk", "s1");
@@ -48,6 +63,19 @@ describe("a thread's earlier sessions", () => {
     expect(await rooms.getRoomState("ws", "desk")).toMatchObject({ sessionId: "s3", sessions: ["s1", "s2"] });
     await rooms.resetRoom("ws", "desk");
     expect(await rooms.getRoomState("ws", "desk")).toMatchObject({ sessionId: null, sessions: [] });
+  });
+
+  it("remembers when a stream stalled, through the runtime's notes and later sends into the same stall", async () => {
+    const rooms = await import("../agent/lib/roomstate");
+    await rooms.noteSent("ws", "stall", at(0), 349);
+    await rooms.noteSent("ws", "stall", at(60_000));
+    await rooms.noteSent("ws", "stall", at(90_000), 349);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentAt: at(90_000), sentLine: 349, sentLineAt: at(0) });
+    // The stream moved: the clock starts again; a restart clears it.
+    await rooms.noteSent("ws", "stall", at(120_000), 352);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentLine: 352, sentLineAt: at(120_000) });
+    await rooms.noteSent("ws", "stall", at(130_000), null);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentLine: null, sentLineAt: null });
   });
 });
 

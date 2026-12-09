@@ -28,7 +28,7 @@ import { CATALOG } from "../lib/catalog";
 import { addConnector, completeOAuth, confirmGuessedReads, disconnectOAuth, getConnector, listConnectors, needsConnect, OAUTH_CALLBACK_PATH, publicConnector, recheckConnector, removeConnector, replaceKey, startOAuth, updateConnector } from "../lib/connectors";
 import { hostIsProtected, PROBE_MARKER, PROBE_PATH, requestHost } from "../lib/protection";
 import { botIdForRoom, HQ_ROOM, isRoomName, roomAddress, roomAttributes, roomForBot, TELEGRAM_ROOM } from "../lib/rooms";
-import { getRoomState, isWedged, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
+import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
 import { buildId, overrideBuildId } from "../lib/build";
 import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
@@ -402,6 +402,19 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   return length;
 }
 
+/** The room's stream length while a turn is open there (see `isWedged`); nothing otherwise. */
+async function openTurnLength(
+  state: RoomState | null,
+  resolveSession: (address: string) => Promise<SessionReadable | undefined>,
+  attachSession: (sessionId: string) => SessionReadable,
+  workspaceId: string,
+  room: string,
+): Promise<number | undefined> {
+  if (state?.active !== true || !state.sessionId) return undefined;
+  const live = await resolveSession(await addressOf(workspaceId, room)).catch(() => undefined);
+  return countRecorded(live ?? attachSession(state.sessionId));
+}
+
 /** How many lines a session has recorded so far; not cached, so it suits a live session. */
 async function countRecorded(session: SessionReadable): Promise<number> {
   let length = 0;
@@ -673,7 +686,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ events: await recentTriggers() });
     }),
 
-    POST("/bot/v1/rooms/:room/messages", async (request, { attachSession, from, params, waitUntil, to }) => {
+    POST("/bot/v1/rooms/:room/messages", async (request, { attachSession, from, params, resolveSession, waitUntil, to }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       void noteOrigin(request);
@@ -691,10 +704,12 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       // started a turn is restarted before this one goes in, so an API caller
       // who never sees the console is not stuck behind a dead session.
       const { workspaceId } = gate.access;
-      const recovered = isWedged(await getRoomState(workspaceId, room)) ? await restartWedgedRoom(workspaceId, room, attachSession) : false;
+      const state = await getRoomState(workspaceId, room);
+      const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
+      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) ? await restartWedgedRoom(workspaceId, room, attachSession) : false;
 
       const { sessionId, moved } = await sendToRoom(from, attachSession, workspaceId, room, message, principal(gate.access, room));
-      await noteSent(workspaceId, room).catch(() => undefined);
+      await noteSent(workspaceId, room, undefined, recovered || moved ? null : (line ?? null)).catch(() => undefined);
       waitUntil(deliverNotes(sendInto(from, attachSession, to), { workspaceId }).catch(() => 0));
       return json({ room, sessionId, ...(recovered || moved ? { recovered: true } : {}) });
     }),
@@ -729,7 +744,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * person saw, and sends the message again. Refused while the thread is
      * answering, so a slow reply is never cut off.
      */
-    POST("/bot/v1/rooms/:room/recover", async (request, { attachSession, from, params }) => {
+    POST("/bot/v1/rooms/:room/recover", async (request, { attachSession, from, params, resolveSession }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       const room = await resolveRoom(gate.access, params.room);
@@ -739,7 +754,8 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const message = typeof body?.message === "string" && body.message.trim() !== "" && body.message.length <= MAX_MESSAGE_CHARS ? body.message : null;
 
       const state = await getRoomState(workspaceId, room);
-      if (!isWedged(state)) return json({ error: "The thread is answering; nothing to recover." }, 409);
+      const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
+      if (!isWedged(state, Date.now(), WEDGED_AFTER_MS, line)) return json({ error: "The thread is answering; nothing to recover." }, 409);
       const generation = await restartWedgedRoom(workspaceId, room, attachSession);
       let sessionId: string | null = null;
       if (message !== null) {
