@@ -52,4 +52,17 @@ describe("charm pairing", () => {
     const reflashed = await pairing.startPairing(MAC, "new-client", T0 + 1_000);
     expect(reflashed.clientId).toBe("new-client");
   });
+  it("finishes a claim that stopped half-way, and leaves one that is still running", async () => {
+    const pairing = await import("../agent/lib/charm/pairing");
+    const devices = await import("../agent/lib/charm/devices");
+    const store = await import("../agent/lib/store");
+    const pending = await pairing.startPairing(MAC, CLIENT, T0);
+    // A claim whose process died after its marker and before the device.
+    await store.createDoc(`charm/claimed/${pending.code}-${pending.challenge}.json`, { workspaceId: "acme", at: new Date(T0 + 1_000).toISOString() });
+    expect(await pairing.claimCode({ workspaceId: "acme", code: pending.code, name: "Keychain", by: "owner", now: T0 + 2_000 })).toBeNull();
+    expect(await pairing.claimCode({ workspaceId: "globex", code: pending.code, name: "Theirs", by: "x", now: T0 + 60_000 })).toBeNull();
+    const device = await pairing.claimCode({ workspaceId: "acme", code: pending.code, name: "Keychain", by: "owner", now: T0 + 60_000 });
+    expect(device).toMatchObject({ workspaceId: "acme", name: "Keychain" });
+    expect(await devices.pairedDevice(MAC, CLIENT)).toMatchObject({ id: device!.id });
+  });
 });

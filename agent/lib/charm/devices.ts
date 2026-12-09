@@ -84,6 +84,12 @@ export async function deviceForBoard(deviceId: string, clientId: string): Promis
   return token === null ? null : { record, token };
 }
 
+/** The board's device as Settings shows it, when it is paired with this Client-Id. */
+export async function pairedDevice(deviceId: string, clientId: string): Promise<PublicDevice | null> {
+  const found = await deviceForBoard(deviceId, clientId);
+  return found === null ? null : publicDevice(found.record);
+}
+
 /** The record a device token belongs to, if it is current: right token, not revoked. */
 export async function verifyDeviceToken(token: string): Promise<DeviceRecord | null> {
   const [prefix, workspaceId, id] = token.split(".");
