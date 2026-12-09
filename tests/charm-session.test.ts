@@ -40,8 +40,9 @@ function rig(options: { words?: string; packets?: number; hub?: CharmHub } = {})
     speak: async (text: string) => (spoken.push(text), Array.from({ length: options.packets ?? 2 }, () => new Uint8Array([0xf8]))),
   };
   const hub = options.hub ?? replying([{ kind: "engine", name: "Claude" }, { kind: "text", delta: "Hi there. Second one." }, { kind: "done" }]);
-  const session = new CharmSession(socket, voice, hub, realTimers, "sess_1");
-  return { session, texts, binary, closed, heard, spoken };
+  const reports: unknown[] = [];
+  const session = new CharmSession(socket, voice, hub, realTimers, "sess_1", (error) => reports.push(error));
+  return { session, texts, binary, closed, heard, spoken, reports };
 }
 
 async function talk(r: ReturnType<typeof rig>) {
@@ -137,8 +138,9 @@ describe("CharmSession", () => {
       await vi.advanceTimersByTimeAsync(3_000);
     }
     expect(r.heard.length).toBeLessThan(6);
-    // Let go as no speech, so the board's mic is not left open.
+    // Let go as no speech, so the board's mic is not left open; nothing was cut, so nothing is reported.
     expect(r.closed).toEqual(["no speech"]);
+    expect(r.reports).toEqual([]);
     // A new press later starts its own window.
     const again = rig({ words: "" });
     again.session.onText(JSON.stringify({ type: "hello", version: 1 }));

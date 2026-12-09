@@ -221,6 +221,7 @@ export class CharmSession {
         this.again = listening && this.againUntil - this.timers.now() >= 1_000;
         if (listening && !this.again) {
           // The window ran out on sounds alone: as with no speech, the board's mic is let go, not left open.
+          this.turn = null;   // ended, not cut: nothing to report as a disconnect
           this.onClose();
           this.socket.close(1000, "no speech");
         }
