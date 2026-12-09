@@ -5,6 +5,7 @@ import SwiftUI
 struct AddCharmView: View {
     @StateObject var flow: AddCharmFlow
     @Environment(\.snapshotting) private var snapshotting
+    @FocusState private var typing: Bool
     let close: () -> Void
 
     init(flow: AddCharmFlow, close: @escaping () -> Void) {
@@ -14,7 +15,8 @@ struct AddCharmView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Steps(current: index).padding(.top, 22)
+            Steps(current: index).padding(.top, 20)
+            Companion(mood: mood, size: 54).padding(.top, 2)
             Group {
                 switch flow.step {
                 case .finding: finding
@@ -27,14 +29,19 @@ struct AddCharmView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 32)
+            .id(index)   // each step slides in fresh
+            .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
             HStack {
                 Button(isDone ? "Done" : "Cancel") { flow.cancel(); close() }.keyboardShortcut(.cancelAction)
+                    .buttonStyle(.plain).foregroundStyle(Theme.dim)
                 Spacer()
                 primary
             }
             .padding(22)
         }
-        .frame(width: 500, height: 540)
+        .frame(width: 500, height: 600)
+        .background(Theme.canvas)
+        .animation(Theme.spring, value: index)
         .task { if !snapshotting { await flow.find() } }
     }
 
@@ -47,16 +54,28 @@ struct AddCharmView: View {
         }
     }
 
+    /// eve's face follows the step: looking, waiting on the code, working, pleased, or stuck.
+    var mood: Companion.Mood {
+        switch flow.step {
+        case .finding: return .searching
+        case .code: return flow.busy ? .working : .idle
+        case .wifi: return .idle
+        case .working: return .working
+        case .done: return .happy
+        case .failed: return .sad
+        }
+    }
+
     var isDone: Bool { if case .done = flow.step { return true } else { return false } }
 
     @ViewBuilder var primary: some View {
         switch flow.step {
         case .code:
             Button("Continue") { flow.submitCode() }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(flow.code.count != 6 || flow.busy)
+                .buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction).disabled(flow.code.count != 6 || flow.busy)
         case .wifi:
             Button("Join") { flow.join() }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction)
                 .disabled(flow.ssid.isEmpty || (flow.chosenNetwork?.secure != false && flow.chosenNetwork?.known != true && flow.password.isEmpty))
         default: EmptyView()
         }
@@ -89,21 +108,44 @@ struct AddCharmView: View {
     }
 
     var code: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(spacing: 18) {
             Header(title: "Type the code on its screen", detail: "Six digits under “Set up with eve”. They prove this Mac is next to the charm.")
-            TextField("000000", text: $flow.code)
-                .font(.system(size: 40, weight: .medium, design: .monospaced)).multilineTextAlignment(.center)
-                .textFieldStyle(.plain).padding(.vertical, 12)
-                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
-                .onChange(of: flow.code) { typed in
-                    let digits = String(typed.filter(\.isNumber).prefix(6))
-                    if digits != typed { flow.code = digits; return }   // the cleaned value comes back through here
-                    if digits.count == 6 { flow.submitCode() }
+            ZStack {
+                TextField("", text: $flow.code)   // takes the typing; the boxes show it
+                    .focused($typing).opacity(0.01).frame(width: 1, height: 1)
+                    .onChange(of: flow.code) { typed in
+                        let digits = String(typed.filter(\.isNumber).prefix(6))
+                        if digits != typed { flow.code = digits; return }   // the cleaned value comes back through here
+                        if digits.count == 6 { flow.submitCode() }
+                    }
+                HStack(spacing: 10) {
+                    ForEach(0..<6, id: \.self) { i in digit(i) }
                 }
-            if flow.busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) } }
-            if let problem = flow.codeProblem { Text(problem).foregroundStyle(.red).font(.callout) }
+                .contentShape(Rectangle())
+                .onTapGesture { typing = true }
+            }
+            .shake(flow.shakes)
+            .onAppear { typing = true }
+            .accessibilityElement().accessibilityLabel("Code, \(flow.code.count) of 6 digits")
+            if flow.busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(Theme.dim) } }
+            if let problem = flow.codeProblem { Text(problem).foregroundStyle(Theme.problem).font(.callout).multilineTextAlignment(.center) }
             Spacer()
         }
+    }
+
+    private func digit(_ i: Int) -> some View {
+        let chars = Array(flow.code)
+        let active = typing && i == chars.count && !flow.busy
+        return ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(active ? Theme.accent : flow.codeProblem != nil ? Theme.problem.opacity(0.5) : Theme.edge.opacity(0.08), lineWidth: active ? 2 : 1)
+            if i < chars.count {
+                Text(String(chars[i])).font(Theme.title(30).monospacedDigit()).transition(.scale.combined(with: .opacity))
+            }
+        }
+        .frame(width: 50, height: 62)
+        .animation(.spring(response: 0.25, dampingFraction: 0.6), value: chars.count)
     }
 
     var wifi: some View {
@@ -141,11 +183,12 @@ private struct Header: View {
     let title: String
     let detail: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.title2.weight(.semibold))
-            Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        VStack(spacing: 6) {
+            Text(title).font(Theme.title(22)).multilineTextAlignment(.center)
+            Text(detail).foregroundStyle(Theme.dim).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.top, 18)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 8)
     }
 }
 
@@ -164,17 +207,20 @@ private struct Centered<Accessory: View>: View {
     }
 }
 
-/// Find, Code, Wi-Fi, Ready: where this is.
+/// Find, Code, Wi-Fi, Ready: where this is, as a row of pills that fill.
 private struct Steps: View {
     let current: Int
+    static let labels = ["Find", "Code", "Wi-Fi", "Ready"]
     var body: some View {
-        HStack(spacing: 18) {
-            ForEach(Array(["Find", "Code", "Wi-Fi", "Ready"].enumerated()), id: \.offset) { index, label in
-                HStack(spacing: 6) {
-                    Circle().fill(index <= current ? Color.accentColor : Color.secondary.opacity(0.3)).frame(width: 7, height: 7)
-                    Text(label).font(.caption.weight(index == current ? .semibold : .regular)).foregroundStyle(index == current ? .primary : .secondary)
+        VStack(spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(Self.labels.indices, id: \.self) { index in
+                    Capsule().fill(index <= current ? Theme.accent : Theme.edge.opacity(0.1))
+                        .frame(width: index == current ? 34 : 18, height: 6)
                 }
             }
+            Text(Self.labels[min(current, Self.labels.count - 1)]).font(.system(size: 11, weight: .semibold, design: .rounded)).foregroundStyle(Theme.dim)
         }
+        .accessibilityElement().accessibilityLabel("Step \(current + 1) of 4, \(Self.labels[min(current, 3)])")
     }
 }

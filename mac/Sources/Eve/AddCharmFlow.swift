@@ -24,6 +24,7 @@ final class AddCharmFlow: ObservableObject {
     @Published var wifiProblem: String?
     @Published var busy = false
     @Published var notice: String?
+    @Published var shakes = 0                // bumped on a wrong code: the boxes shake
 
     let hub: HubClient
     private lazy var radio = CharmRadio()   // made when first used: Bluetooth permission is asked then
@@ -42,6 +43,9 @@ final class AddCharmFlow: ObservableObject {
         self.networks = networks
         ssid = networks.first?.ssid ?? ""
     }
+
+    /// For the snapshots: digits already typed.
+    func typed(_ digits: String) -> Self { code = digits; return self }
 
     /// "PROV_eve_AABC" as the owner reads it: the last bytes of its address tell two charms apart.
     static func title(_ charm: NearbyCharm) -> String { "Charm " + charm.name.replacingOccurrences(of: "PROV_eve_", with: "") }
@@ -95,6 +99,7 @@ final class AddCharmFlow: ObservableObject {
             step = .wifi
         } catch SetupError.wrongCode {
             code = ""
+            shakes += 1
             wrongCodes += 1
             guard wrongCodes >= 3 else {
                 codeProblem = "That is not the code on the charm. After three tries it shows a new one."

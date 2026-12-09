@@ -18,7 +18,7 @@ enum Snapshots {
             ("home", AnyView(HomeView().environmentObject(AppModel().showing(charms)).frame(width: 560, height: 620))),
             ("home-empty", AnyView(HomeView().environmentObject(AppModel().showing([])).frame(width: 560, height: 620))),
             ("add-find", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby)) {})),
-            ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code)) {})),
+            ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code).typed("4030")) {})),
             ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
             ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),
             ("companion", AnyView(HStack(spacing: 0) { ForEach([Companion.Mood.idle, .searching, .working, .happy, .sad], id: \.self) { Companion(mood: $0, size: 64) } }.padding(20).background(Theme.canvas))),
