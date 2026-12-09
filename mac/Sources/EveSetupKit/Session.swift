@@ -26,12 +26,15 @@ public enum SetupError: Error, CustomStringConvertible, Equatable {
 /// steps on with every message either way, so the two ends must stay in step.
 public final class SetupSession {
     let transport: SetupTransport
-    private var key: SymmetricKey?
-    private var iv = [UInt8]()
+    var key: SymmetricKey?   // internal for tests
+    var iv = [UInt8]()
+    private var busy = false
+    private let lock = NSLock()
 
     public init(transport: SetupTransport) { self.transport = transport }
 
     public func open(code: String) async throws {
+        lock.withLock { key = nil }
         let srp = SRPClient(user: "wifiprov", password: code)
         var cmd0 = ProtoWriter()
         cmd0.varint(2, 2)   // SecScheme2
@@ -57,9 +60,27 @@ public final class SetupSession {
         iv = [UInt8](nonce)
     }
 
-    /// One encrypted request to an endpoint, and its decrypted answer.
+    /// One encrypted request to an endpoint, and its decrypted answer. One at a time: both ends step
+    /// the same IV counter, so a second request in the middle would take the first's answer's nonce.
+    /// Any failure ends the session (the charm may have stepped on or not); open it again with the code.
     public func call(_ endpoint: String, _ body: Data) async throws -> Data {
-        guard let key else { throw SetupError.broken("no session") }
+        let mine = lock.withLock { () -> Bool in
+            guard !busy, key != nil else { return false }
+            busy = true
+            return true
+        }
+        guard mine else { throw SetupError.broken(key == nil ? "no session" : "one request at a time") }
+        defer { lock.withLock { busy = false } }
+        do {
+            return try await exchange(endpoint, body)
+        } catch {
+            lock.withLock { key = nil }
+            throw error
+        }
+    }
+
+    private func exchange(_ endpoint: String, _ body: Data) async throws -> Data {
+        guard let key, iv[8...].contains(where: { $0 != 0xFF }) else { throw SetupError.broken("the session has run out of nonces") }
         let sealed = try AES.GCM.seal(body, using: key, nonce: AES.GCM.Nonce(data: iv))
         step()
         let answer = try await transport.request(endpoint, sealed.ciphertext + sealed.tag)

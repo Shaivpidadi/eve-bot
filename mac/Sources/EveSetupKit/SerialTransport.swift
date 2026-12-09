@@ -23,8 +23,7 @@ public final class SerialTransport: SetupTransport {
     deinit { Darwin.close(fd) }
 
     public func request(_ endpoint: String, _ data: Data) async throws -> Data {
-        let line = "prov \(endpoint) \(data.base64EncodedString())\n"
-        _ = line.withCString { Darwin.write(fd, $0, strlen($0)) }
+        try write(Array("prov \(endpoint) \(data.base64EncodedString())\n".utf8))
         let deadline = Date().addingTimeInterval(15)
         while Date() < deadline {
             guard let answer = try readLine(until: deadline) else { break }
@@ -36,6 +35,18 @@ public final class SerialTransport: SetupTransport {
             throw SetupError.refused(String(answer.dropFirst(3)))
         }
         throw SetupError.broken("no answer from the console")
+    }
+
+    /// All of it: the port is non-blocking, so a write may take only part, or none until there is room.
+    private func write(_ bytes: [UInt8]) throws {
+        var sent = 0
+        while sent < bytes.count {
+            let n = bytes[sent...].withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+            if n > 0 { sent += n; continue }
+            guard n < 0, errno == EAGAIN || errno == EINTR else { throw SetupError.broken("the console stopped taking data") }
+            var poller = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            _ = poll(&poller, 1, 200)
+        }
     }
 
     private func readLine(until deadline: Date) throws -> String? {

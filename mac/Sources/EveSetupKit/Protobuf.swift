@@ -64,8 +64,8 @@ struct ProtoFields {
             switch key & 7 {
             case 0: varints[field] = try read()
             case 2:
-                let length = Int(try read())
-                guard length >= 0, at + length <= bytes.count else { throw ProtoError(description: "field \(field) runs past the end") }
+                // The peer's length, so neither a number past Int nor one past the end may trap.
+                guard let length = Int(exactly: try read()), length <= bytes.count - at else { throw ProtoError(description: "field \(field) runs past the end") }
                 blobs[field] = Data(bytes[at..<at + length])
                 at += length
             default: throw ProtoError(description: "field \(field) has a wire type these messages never use")

@@ -29,9 +29,8 @@ public struct SRPClient {
     public init(user: String, password: String, secret: Data? = nil) {
         self.user = Data(user.utf8)
         self.password = Data(password.utf8)
-        var random = Data(count: 32)
-        if secret == nil { _ = random.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) } }
-        a = BigUInt(secret ?? random)
+        var system = SystemRandomNumberGenerator()   // the kernel's CSPRNG, which cannot fail the way SecRandomCopyBytes can
+        a = BigUInt(secret ?? Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &system) }))
         publicKey = Self.g.power(a, modulus: Self.N).serialize()
     }
 
@@ -44,7 +43,7 @@ public struct SRPClient {
     /// From the device's B and salt: what to send, what the device must answer, and the session key.
     public func proof(serverKey: Data, salt: Data) throws -> Proof {
         let B = BigUInt(serverKey)
-        guard B % Self.N != 0 else { throw ProtoError(description: "the device's key is not valid") }
+        guard serverKey.count <= Self.length, B % Self.N != 0 else { throw ProtoError(description: "the device's key is not valid") }
         let u = BigUInt(Self.hash(Self.pad(publicKey), Self.pad(serverKey)))
         guard u != 0 else { throw ProtoError(description: "the keys hash to zero") }
         let k = BigUInt(Self.hash(Self.N.serialize(), Self.pad(Self.g.serialize())))

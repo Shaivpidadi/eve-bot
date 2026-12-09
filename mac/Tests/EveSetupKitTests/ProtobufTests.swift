@@ -18,5 +18,8 @@ final class ProtobufTests: XCTestCase {
 
     func testRefusesAFieldThatRunsPastTheEnd() {
         XCTAssertThrowsError(try ProtoFields(Data([0x0A, 0x05, 0x01])))
+        // A length past Int, and one that would overflow at + length: errors, not traps.
+        XCTAssertThrowsError(try ProtoFields(Data([0x0A] + [UInt8](repeating: 0xFF, count: 9) + [0x01])))
+        XCTAssertThrowsError(try ProtoFields(Data([0x0A] + [UInt8](repeating: 0xFF, count: 8) + [0x7F])))
     }
 }
