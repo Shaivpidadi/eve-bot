@@ -169,6 +169,19 @@ index 9d1ff25..e58dfea 100644
  }
  
  esp_err_t I2cDevice::ResetBus(const char* reason) {
+diff --git a/main/boards/common/wifi_board.h b/main/boards/common/wifi_board.h
+index 7ee973c..8de99db 100644
+--- a/main/boards/common/wifi_board.h
++++ b/main/boards/common/wifi_board.h
+@@ -29,7 +29,7 @@ protected:
+     /**
+      * Enter WiFi configuration mode
+      */
+-    void StartWifiConfigMode();
++    virtual void StartWifiConfigMode();
+ 
+     /**
+      * WiFi connection timeout callback
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 index 735d527..66cebe9 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
@@ -2006,10 +2019,10 @@ index 0000000..2de0ce6
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
 new file mode 100644
-index 0000000..a43d6d1
+index 0000000..00f7ea5
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,184 @@
 +// The charm's Bluetooth set-up (eve-bot docs/decisions/0006-charm-setup-app.md): ESP-IDF's protocomm
 +// over BLE with Security 2 (SRP6a, then AES-GCM). The six digits on the screen are the SRP password,
 +// new each time set-up starts and after three wrong tries (then 30 s with none), so seeing the screen
@@ -2144,7 +2157,9 @@ index 0000000..a43d6d1
 +        if (pc_ == nullptr) return Fail("protocomm_new");
 +        if (protocomm_set_security(pc_, "prov-session", &protocomm_security2, &params_) != ESP_OK) return Fail("security");
 +        if (protocomm_set_version(pc_, "proto-ver", R"({"prov":{"ver":"v1.1","sec_ver":2},"eve":{"ver":1}})") != ESP_OK) return Fail("version");
-+        if (protocomm_add_endpoint(pc_, "eve-hub", &muse_setup::OnHub, nullptr) != ESP_OK) return Fail("endpoints");
++        if (protocomm_add_endpoint(pc_, "eve-hub", &muse_setup::OnHub, nullptr) != ESP_OK ||
++            protocomm_add_endpoint(pc_, "eve-scan", &muse_setup::OnScan, nullptr) != ESP_OK ||
++            protocomm_add_endpoint(pc_, "eve-wifi", &muse_setup::OnWifi, nullptr) != ESP_OK) return Fail("endpoints");
 +        static protocomm_ble_name_uuid_t names[] = {
 +            {"prov-session", 0xff51}, {"proto-ver", 0xff53}, {"eve-hub", 0xff54}, {"eve-scan", 0xff55}, {"eve-wifi", 0xff56},
 +        };
@@ -2194,16 +2209,24 @@ index 0000000..a43d6d1
 +};
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
 new file mode 100644
-index 0000000..dc0a1db
+index 0000000..4f31dd7
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,205 @@
 +// The charm's own set-up endpoints, inside the Security 2 session (eve-bot docs/decisions/0006):
 +// small JSON both ways. protocomm decrypts before they run and encrypts what they answer.
 +#pragma once
 +#include <cJSON.h>
++#include <esp_netif.h>
++#include <esp_system.h>
++#include <esp_timer.h>
++#include <esp_wifi.h>
 +#include <protocomm.h>
 +#include <cstring>
++#include <mutex>
++#include <ssid_manager.h>
++#include <string>
++#include <vector>
 +#include <ota_url.h>
 +#include "board.h"
 +#include "settings.h"
@@ -2238,6 +2261,160 @@ index 0000000..dc0a1db
 +    cJSON_AddStringToObject(answer, "deviceId", SystemInfo::GetMacAddress().c_str());
 +    cJSON_AddStringToObject(answer, "clientId", Board::GetInstance().GetUuid().c_str());
 +    return Reply(answer, out, out_len);
++}
++
++// The radio while set-up runs over Bluetooth: xiaozhi's station is stopped, so this owns Wi-Fi,
++// scans for eve-scan and tries the network eve-wifi sends, saving it only once it has joined.
++class Radio {
++public:
++    static Radio& Get() { static Radio radio; return radio; }
++
++    void Begin() {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (netif_ != nullptr) return;
++        netif_ = esp_netif_create_default_wifi_sta();
++        esp_event_handler_instance_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &Radio::OnEvent, this, &wifi_events_);
++        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &Radio::OnEvent, this, &ip_events_);
++        esp_wifi_set_mode(WIFI_MODE_STA);
++        esp_wifi_start();
++        state_ = "idle";
++    }
++
++    // Before xiaozhi's station takes the radio back.
++    void End() {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (netif_ == nullptr) return;
++        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_events_);
++        esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_events_);
++        esp_wifi_scan_stop();
++        esp_wifi_disconnect();
++        esp_wifi_stop();
++        esp_netif_destroy_default_wifi(netif_);
++        netif_ = nullptr;
++        scanning_ = false;
++    }
++
++    cJSON* Scan() {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (netif_ != nullptr && !scanning_ && state_ != "connecting" && esp_timer_get_time() - scanned_at_ > 8000000) scanning_ = esp_wifi_scan_start(nullptr, false) == ESP_OK;
++        cJSON* answer = cJSON_CreateObject();
++        cJSON_AddBoolToObject(answer, "scanning", scanning_);
++        cJSON* list = cJSON_AddArrayToObject(answer, "networks");
++        for (auto& [ssid, rssi, secure] : networks_) {
++            cJSON* item = cJSON_CreateObject();
++            cJSON_AddStringToObject(item, "ssid", ssid.c_str());
++            cJSON_AddNumberToObject(item, "rssi", rssi);
++            cJSON_AddBoolToObject(item, "secure", secure);
++            cJSON_AddBoolToObject(item, "known", Saved(ssid) != nullptr);   // the charm has its password: none to ask for
++            cJSON_AddItemToArray(list, item);
++        }
++        return answer;
++    }
++
++    // A new network to try, unless one is being tried now. With no password, one the charm already knows uses its own.
++    void Join(const std::string& ssid, std::string password, bool given) {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (const std::string* saved = given ? nullptr : Saved(ssid)) password = *saved;
++        if (netif_ == nullptr || state_ == "connecting" || ssid.empty() || ssid.size() > 32 || password.size() > 64) return;
++        wifi_config_t config = {};
++        memcpy(config.sta.ssid, ssid.data(), ssid.size());
++        memcpy(config.sta.password, password.data(), password.size());
++        esp_wifi_scan_stop();
++        scanning_ = false;
++        esp_wifi_disconnect();
++        esp_wifi_set_config(WIFI_IF_STA, &config);
++        ssid_ = ssid;
++        password_ = password;
++        tries_ = 0;
++        reason_.clear();
++        state_ = esp_wifi_connect() == ESP_OK ? "connecting" : "failed";
++        started_ = esp_timer_get_time();
++    }
++
++    cJSON* Status() {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (state_ == "connecting" && esp_timer_get_time() - started_ > 25000000) Fail("no answer from the network");
++        cJSON* answer = cJSON_CreateObject();
++        cJSON_AddStringToObject(answer, "state", state_.c_str());
++        cJSON_AddStringToObject(answer, "ssid", ssid_.c_str());
++        if (!reason_.empty()) cJSON_AddStringToObject(answer, "reason", reason_.c_str());
++        return answer;
++    }
++
++    bool Joined() {
++        std::lock_guard<std::mutex> lock(mutex_);
++        return state_ == "joined";
++    }
++
++private:
++    std::mutex mutex_;
++    esp_netif_t* netif_ = nullptr;
++    esp_event_handler_instance_t wifi_events_ = nullptr, ip_events_ = nullptr;
++    bool scanning_ = false;
++    int64_t scanned_at_ = -10000000, started_ = 0;
++    std::vector<std::tuple<std::string, int, bool>> networks_;
++    std::string state_ = "idle", ssid_, password_, reason_;
++    int tries_ = 0;
++
++    static const std::string* Saved(const std::string& ssid) {
++        for (auto& item : SsidManager::GetInstance().GetSsidList()) {
++            if (item.ssid == ssid) return &item.password;
++        }
++        return nullptr;
++    }
++
++    void Fail(const std::string& why) {
++        state_ = "failed";
++        reason_ = why;
++        esp_wifi_disconnect();
++    }
++
++    static void OnEvent(void* arg, esp_event_base_t base, int32_t id, void* data) {
++        auto* self = static_cast<Radio*>(arg);
++        std::lock_guard<std::mutex> lock(self->mutex_);
++        if (base == IP_EVENT && self->state_ == "connecting") {
++            self->state_ = "joined";
++            SsidManager::GetInstance().AddSsid(self->ssid_, self->password_);   // first in the list: the network it joins next boot
++        } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
++            self->scanning_ = false;
++            self->scanned_at_ = esp_timer_get_time();
++            uint16_t count = 20;
++            std::vector<wifi_ap_record_t> records(count);   // off the event task's small stack
++            if (esp_wifi_scan_get_ap_records(&count, records.data()) != ESP_OK) count = 0;
++            self->networks_.clear();
++            for (int i = 0; i < count; ++i) {
++                std::string ssid(reinterpret_cast<char*>(records[i].ssid), strnlen(reinterpret_cast<char*>(records[i].ssid), 32));
++                bool seen = ssid.empty();
++                for (auto& n : self->networks_) seen = seen || std::get<0>(n) == ssid;   // strongest first, each name once
++                if (!seen) self->networks_.emplace_back(ssid, records[i].rssi, records[i].authmode != WIFI_AUTH_OPEN);
++            }
++        } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED && self->state_ == "connecting") {
++            auto reason = static_cast<wifi_event_sta_disconnected_t*>(data)->reason;
++            bool password = reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_MIC_FAILURE;
++            if (reason == WIFI_REASON_NO_AP_FOUND || ++self->tries_ >= 3) self->Fail(password ? "wrong password" : reason == WIFI_REASON_NO_AP_FOUND ? "network not found" : "could not join (" + std::to_string(reason) + ")");
++            else esp_wifi_connect();
++        }
++    }
++};
++
++// eve-scan: {} in; {"scanning": bool, "networks": [{"ssid", "rssi", "secure"}]} out. Ask again while it scans.
++inline esp_err_t OnScan(uint32_t, const uint8_t*, ssize_t, uint8_t** out, ssize_t* out_len, void*) {
++    return Reply(Radio::Get().Scan(), out, out_len);
++}
++
++// eve-wifi: {"ssid", "password"} tries that network (no password: the one it knows for it, if any); {} asks how it went; {"done": true}, once joined,
++// restarts the charm onto it (Bluetooth goes with the restart).
++inline esp_err_t OnWifi(uint32_t, const uint8_t* in, ssize_t in_len, uint8_t** out, ssize_t* out_len, void*) {
++    cJSON* body = cJSON_ParseWithLength(reinterpret_cast<const char*>(in), in_len);
++    cJSON* ssid = cJSON_GetObjectItemCaseSensitive(body, "ssid");
++    cJSON* password = cJSON_GetObjectItemCaseSensitive(body, "password");
++    bool done = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body, "done"));
++    if (cJSON_IsString(ssid)) Radio::Get().Join(ssid->valuestring, cJSON_IsString(password) ? password->valuestring : "", cJSON_IsString(password));
++    cJSON_Delete(body);
++    if (done && Radio::Get().Joined()) {
++        xTaskCreate([](void*) { vTaskDelay(pdMS_TO_TICKS(1500)); esp_restart(); }, "setup_done", 2048, nullptr, 3, nullptr);
++    }
++    return Reply(Radio::Get().Status(), out, out_len);
 +}
 +
 +}  // namespace muse_setup
