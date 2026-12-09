@@ -54,6 +54,7 @@ public final class SetupSession {
         }
         let reply: Data
         do { reply = try await transport.request("prov-session", cmd1.data) } catch SetupError.refused { throw SetupError.wrongCode }
+        guard !reply.isEmpty else { throw SetupError.wrongCode }   // over Bluetooth a refused proof can come back empty
         let resp1 = try payload(reply, field: 23)
         guard resp1.varint(1) == 0, resp1.bytes(2) == proof.expectedServerProof, let nonce = resp1.bytes(3), nonce.count == 12 else { throw SetupError.wrongCode }
         key = SymmetricKey(data: proof.sessionKey.prefix(32))
