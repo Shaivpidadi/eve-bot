@@ -2115,10 +2115,10 @@ index 0000000..2de0ce6
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
 new file mode 100644
-index 0000000..00f7ea5
+index 0000000..cbc4ce0
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,208 @@
 +// The charm's Bluetooth set-up (eve-bot docs/decisions/0006-charm-setup-app.md): ESP-IDF's protocomm
 +// over BLE with Security 2 (SRP6a, then AES-GCM). The six digits on the screen are the SRP password,
 +// new each time set-up starts and after three wrong tries (then 30 s with none), so seeing the screen
@@ -2155,27 +2155,28 @@ index 0000000..00f7ea5
 +
 +    // Starts set-up on its own task (the verifier takes a moment); the code arrives through on_code.
 +    void Begin() {
-+        {
-+            std::lock_guard<std::mutex> lock(mutex_);
-+            if (pc_ != nullptr || starting_) return;
-+            starting_ = true;
-+            failures_ = 0;
-+        }
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (pc_ != nullptr || starting_) return;
 +        if (deadline_ == nullptr) {
 +            esp_timer_create_args_t args = {.callback = [](void* self) { static_cast<MuseSetup*>(self)->Expire(); }, .arg = this, .dispatch_method = ESP_TIMER_TASK, .name = "setup_deadline", .skip_unhandled_events = true};
 +            esp_timer_create(&args, &deadline_);
 +            esp_event_handler_register(PROTOCOMM_SECURITY_SESSION_EVENT, ESP_EVENT_ANY_ID, &MuseSetup::OnSession, this);
 +        }
++        starting_ = true;
++        failures_ = 0;
++        uint32_t epoch = ++epoch_;
++        deadline_at_ = esp_timer_get_time() + kLifetimeUs;
 +        esp_timer_stop(deadline_);
-+        esp_timer_start_once(deadline_, 10ULL * 60 * 1000000);
-+        Spawn(0);
++        esp_timer_start_once(deadline_, kLifetimeUs);
++        if (!Later(0, [this, epoch]() { StartNow(epoch); })) starting_ = false;
 +    }
 +
 +    // Stops it all and gives the memory back.
 +    void End() {
-+        if (deadline_ != nullptr) esp_timer_stop(deadline_);
 +        std::lock_guard<std::mutex> lock(mutex_);
 +        ++epoch_;   // a start or a rotation still on its way finds it ended
++        if (deadline_ != nullptr) esp_timer_stop(deadline_);
++        starting_ = false;
 +        StopLocked();
 +    }
 +
@@ -2210,36 +2211,39 @@ index 0000000..00f7ea5
 +    char* verifier_ = nullptr;
 +    bool starting_ = false;
 +    bool serial_open_ = false;
++    bool ble_started_ = false;
++    int64_t deadline_at_ = 0;
++    static constexpr int64_t kLifetimeUs = 10LL * 60 * 1000000;
 +    int failures_ = 0;
 +    uint32_t epoch_ = 0;
 +    esp_timer_handle_t deadline_ = nullptr;
 +
-+    void Spawn(int wait_ms) {
-+        struct Job { MuseSetup* self; int wait_ms; uint32_t epoch; };
-+        uint32_t epoch;
-+        {
-+            std::lock_guard<std::mutex> lock(mutex_);
-+            epoch = epoch_;
-+        }
-+        auto* job = new Job{this, wait_ms, epoch};
-+        xTaskCreate([](void* arg) {
-+            auto* job = static_cast<Job*>(arg);
-+            if (job->wait_ms > 0) vTaskDelay(pdMS_TO_TICKS(job->wait_ms));
-+            job->self->StartNow(job->epoch);
++    // Starting, stopping and rotating run on a task of their own: NimBLE's start and stop block, and
++    // must not run on the event loop or the timer task its own callbacks may be waiting on.
++    bool Later(int wait_ms, std::function<void()> work) {
++        struct Job { int wait_ms; std::function<void()> work; };
++        auto* job = new Job{wait_ms, std::move(work)};
++        if (xTaskCreate([](void* arg) {
++                auto* job = static_cast<Job*>(arg);
++                if (job->wait_ms > 0) vTaskDelay(pdMS_TO_TICKS(job->wait_ms));
++                job->work();
++                delete job;
++                vTaskDelete(nullptr);
++            }, "setup_job", 6144, job, 3, nullptr) != pdPASS) {
 +            delete job;
-+            vTaskDelete(nullptr);
-+        }, "setup_start", 6144, job, 3, nullptr);
++            ESP_LOGE("MuseSetup", "no memory for its task");
++            return false;
++        }
++        return true;
 +    }
 +
++    // Under mutex_ throughout, the code shown included: an End() cannot slip in between and be undone.
 +    void StartNow(uint32_t epoch) {
-+        std::string code;
-+        {
-+            std::lock_guard<std::mutex> lock(mutex_);
-+            if (epoch != epoch_) return;
-+            code = StartLocked();
-+            starting_ = false;
-+        }   // the serial console is physical access, as the screen is: the QA tests read the code here
-+        ESP_LOGI("MuseSetup", "code %s", code.empty() ? "none" : code.c_str());
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (epoch != epoch_ || !starting_) return;
++        std::string code = StartLocked();
++        starting_ = false;
++        ESP_LOGI("MuseSetup", "code %s", code.empty() ? "none" : code.c_str());   // the serial console is physical access, as the screen is
 +        if (on_code) on_code(code);
 +    }
 +
@@ -2267,15 +2271,16 @@ index 0000000..00f7ea5
 +        config.nu_lookup = names;
 +        config.nu_lookup_count = sizeof(names) / sizeof(names[0]);
 +        if (protocomm_ble_start(pc_, &config) != ESP_OK) return Fail("ble start");
++        ble_started_ = true;
 +        ESP_LOGI("MuseSetup", "advertising as %s", config.device_name);
 +        return digits;
 +    }
 +
 +    void StopLocked() {
-+        starting_ = false;
 +        serial_open_ = false;
 +        if (pc_ != nullptr) {
-+            protocomm_ble_stop(pc_);
++            if (ble_started_) protocomm_ble_stop(pc_);
++            ble_started_ = false;
 +            protocomm_delete(pc_);
 +            pc_ = nullptr;
 +        }
@@ -2286,21 +2291,40 @@ index 0000000..00f7ea5
 +
 +    std::string Fail(const char* what) { ESP_LOGE("MuseSetup", "could not start: %s", what); StopLocked(); return ""; }
 +
-+    void Expire() { End(); if (on_timeout) on_timeout(); }
++    // The deadline, unless set-up has ended or begun again since this timer was armed.
++    void Expire() {
++        Later(0, [this]() {
++            {
++                std::lock_guard<std::mutex> lock(mutex_);
++                if ((pc_ == nullptr && !starting_) || esp_timer_get_time() < deadline_at_) return;
++                ++epoch_;
++                starting_ = false;
++                StopLocked();
++            }
++            if (on_timeout) on_timeout();
++        });
++    }
++
 +    // Three wrong codes: a new one, after 30 s with none at all.
 +    static void OnSession(void* arg, esp_event_base_t, int32_t id, void*) {
 +        auto* self = static_cast<MuseSetup*>(arg);
 +        if (id != PROTOCOMM_SECURITY_SESSION_CREDENTIALS_MISMATCH) return;
-+        {
-+            std::lock_guard<std::mutex> lock(self->mutex_);
-+            if (++self->failures_ < 3 || self->pc_ == nullptr) return;
-+            self->failures_ = 0;
-+            self->StopLocked();
-+            self->starting_ = true;
-+        }
++        std::lock_guard<std::mutex> lock(self->mutex_);
++        if (++self->failures_ < 3 || self->pc_ == nullptr) return;
++        self->failures_ = 0;
++        self->starting_ = true;
++        uint32_t epoch = ++self->epoch_;
 +        ESP_LOGW("MuseSetup", "three wrong codes: a new one in 30 s");
-+        if (self->on_code) self->on_code("");
-+        self->Spawn(30000);
++        self->starting_ = self->Later(0, [self, epoch]() {
++            {
++                std::lock_guard<std::mutex> lock(self->mutex_);
++                if (epoch != self->epoch_) return;
++                self->StopLocked();
++                if (self->on_code) self->on_code("");
++            }
++            vTaskDelay(pdMS_TO_TICKS(30000));
++            self->StartNow(epoch);
++        });
 +    }
 +};
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
