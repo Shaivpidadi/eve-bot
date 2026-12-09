@@ -4,7 +4,7 @@ import { roomGeneration } from "../roomstate";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
-import { heardIn, listDevices, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
+import { heardIn, listDevices, noteConnected, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode, pairBoard } from "./pairing";
 
@@ -80,6 +80,7 @@ export async function charmSession(request: Request): Promise<Response> {
   const client = device === null ? null : await readClient(device.apiClientId);
   if (device === null || client === null || client.disabled) return json({ error: "unauthorized" }, 401);
   if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
+  await noteConnected(device);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
   return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: heardIn(device, await roomGeneration(device.workspaceId, CHARM_ROOM)), language: device.language ?? null });
 }

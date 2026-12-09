@@ -33,6 +33,8 @@ export interface DeviceRecord {
   readonly heard?: number;
   /** The room's generation that place is in: a room started over is a new stream, read from its start. */
   readonly heardGeneration?: number;
+  /** When its gateway last started a session for it: the charm's socket reached the hub (the Mac app's "ready"). */
+  readonly connectedAt?: string;
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -107,6 +109,12 @@ export async function listDevices(workspaceId: string): Promise<PublicDevice[]> 
 export async function renameDevice(workspaceId: string, id: string, name: string): Promise<PublicDevice | null> {
   const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) => (current === null ? null : { ...current, name: name.trim().slice(0, 60) || current.name }));
   return next === null ? null : publicDevice(next);
+}
+
+/** The charm's gateway started a session for it; written at most once a minute. */
+export async function noteConnected(device: DeviceRecord, now = Date.now()): Promise<void> {
+  if (device.connectedAt !== undefined && now - Date.parse(device.connectedAt) < 60_000) return;
+  await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, connectedAt: new Date(now).toISOString() }));
 }
 
 /** Moves the charm's place in its room forward (never back). */

@@ -30,4 +30,14 @@ describe("POST /bot/v1/charm/devices/board", () => {
     expect(scopeFor("POST", "/bot/v1/charm/devices/board")).toBe("charms:write");
     expect(scopeFor("GET", "/bot/v1/charm/devices")).toBe("charms:write");
   });
+  it("marks the charm connected when its gateway starts a session, so the app can say it is ready", async () => {
+    const devices = await import("../agent/lib/charm/devices");
+    const { charmSession } = await import("../agent/lib/charm/routes");
+    await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "Desk", by: "owner" });
+    expect((await devices.listDevices("acme"))[0]?.connectedAt).toBeUndefined();
+    const { token } = (await devices.deviceForBoard(MAC, CLIENT))!;
+    const response = await charmSession(new Request("http://127.0.0.1:4274/bot/v1/charm/session", { method: "POST", headers: { authorization: `Bearer ${token}` } }));
+    expect(response.status).toBe(200);
+    expect(Date.parse((await devices.listDevices("acme"))[0]?.connectedAt ?? "")).toBeGreaterThan(0);
+  });
 });
