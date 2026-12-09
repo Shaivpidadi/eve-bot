@@ -194,7 +194,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..eb664ec 100644
+index 88b2d83..2dfca23 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -203,7 +203,7 @@ index 88b2d83..eb664ec 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,37 @@
+@@ -17,14 +19,38 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -228,6 +228,7 @@ index 88b2d83..eb664ec 100644
 +#include "muse_console.h"
 +#include "muse_panels.h"
 +#include "muse_setup.h"
++#include <mbedtls/base64.h>
 +#include <numeric>
 +#include <wifi_manager.h>
 +#include <ssid_manager.h>
@@ -241,7 +242,7 @@ index 88b2d83..eb664ec 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +81,46 @@ public:
+@@ -56,23 +82,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -294,7 +295,7 @@ index 88b2d83..eb664ec 100644
      }
  };
  
-@@ -123,8 +171,1056 @@ public:
+@@ -123,8 +172,1067 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -535,6 +536,17 @@ index 88b2d83..eb664ec 100644
 +        if (verb == "setup" && (rest == "on" || rest == "off")) {   // Bluetooth set-up alone, without the screen's part
 +            if (rest == "on") setup_.Begin(); else setup_.End();
 +            return "ok  " + Memory();
++        }
++        if (verb == "prov") {   // "prov <endpoint> <base64>": one set-up request as BLE carries it, answered in base64
++            size_t space = rest.find(' ');
++            std::string in(rest.size(), '\0');
++            size_t n = 0;
++            if (space == std::string::npos || mbedtls_base64_decode(reinterpret_cast<unsigned char*>(in.data()), in.size(), &n, reinterpret_cast<const unsigned char*>(rest.data()) + space + 1, rest.size() - space - 1) != 0) return "bad request";
++            std::string reply = setup_.Request(rest.substr(0, space), in.substr(0, n));
++            if (reply.empty()) return "refused";
++            std::string text(reply.size() * 4 / 3 + 8, '\0');
++            mbedtls_base64_encode(reinterpret_cast<unsigned char*>(text.data()), text.size(), &n, reinterpret_cast<const unsigned char*>(reply.data()), reply.size());
++            return "b64 " + text.substr(0, n);
 +        }
 +        if (verb == "mem") return Memory();
 +        if (verb == "wifisetup") {   // as Apps > Wi-Fi > Join a network
@@ -1351,7 +1363,7 @@ index 88b2d83..eb664ec 100644
      }
  };
  
-@@ -157,52 +1253,30 @@ private:
+@@ -157,52 +1265,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1417,7 +1429,7 @@ index 88b2d83..eb664ec 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1432,20 @@ private:
+@@ -358,7 +1444,20 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1439,7 +1451,7 @@ index 88b2d83..eb664ec 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1473,11 @@ public:
+@@ -386,6 +1485,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1451,7 +1463,7 @@ index 88b2d83..eb664ec 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1505,7 @@ public:
+@@ -413,7 +1517,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1994,10 +2006,10 @@ index 0000000..2de0ce6
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
 new file mode 100644
-index 0000000..6199f6f
+index 0000000..a43d6d1
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,182 @@
 +// The charm's Bluetooth set-up (eve-bot docs/decisions/0006-charm-setup-app.md): ESP-IDF's protocomm
 +// over BLE with Security 2 (SRP6a, then AES-GCM). The six digits on the screen are the SRP password,
 +// new each time set-up starts and after three wrong tries (then 30 s with none), so seeing the screen
@@ -2025,6 +2037,7 @@ index 0000000..6199f6f
 +class MuseSetup {
 +public:
 +    static constexpr const char* kUser = "wifiprov";   // the user name Espressif's clients send for Security 2
++    static constexpr uint32_t kSerialSession = 0x5e7a1;  // the QA console's session, beside BLE's connection handles
 +
 +    // Told the code to show ("" while there is none), from set-up's own task.
 +    std::function<void(const std::string&)> on_code;
@@ -2062,6 +2075,20 @@ index 0000000..6199f6f
 +        return pc_ != nullptr || starting_;
 +    }
 +
++    // One request as BLE would carry it, for the QA console: the same session rules apply.
++    std::string Request(const std::string& endpoint, const std::string& in) {
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (pc_ == nullptr) return "";
++        // A BLE connection opens its session when it connects; the console's opens with its first request.
++        if (!serial_open_ && protocomm_open_session(pc_, kSerialSession) == ESP_OK) serial_open_ = true;
++        uint8_t* out = nullptr;
++        ssize_t out_len = 0;
++        if (protocomm_req_handle(pc_, endpoint.c_str(), kSerialSession, reinterpret_cast<const uint8_t*>(in.data()), in.size(), &out, &out_len) != ESP_OK) return "";
++        std::string reply(reinterpret_cast<char*>(out), out_len);
++        free(out);
++        return reply.empty() ? std::string(1, '\0') : reply;
++    }
++
 +private:
 +    static constexpr int kSaltLen = 16;
 +    // Espressif's provisioning service UUID, little-endian as protocomm wants it.
@@ -2073,6 +2100,7 @@ index 0000000..6199f6f
 +    char* salt_ = nullptr;
 +    char* verifier_ = nullptr;
 +    bool starting_ = false;
++    bool serial_open_ = false;
 +    int failures_ = 0;
 +    uint32_t epoch_ = 0;
 +    esp_timer_handle_t deadline_ = nullptr;
@@ -2134,6 +2162,7 @@ index 0000000..6199f6f
 +
 +    void StopLocked() {
 +        starting_ = false;
++        serial_open_ = false;
 +        if (pc_ != nullptr) {
 +            protocomm_ble_stop(pc_);
 +            protocomm_delete(pc_);
