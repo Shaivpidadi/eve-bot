@@ -207,7 +207,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..132e8b5 100644
+index 88b2d83..8c64656 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -308,7 +308,7 @@ index 88b2d83..132e8b5 100644
      }
  };
  
-@@ -123,8 +172,1152 @@ public:
+@@ -123,8 +172,1157 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -764,22 +764,27 @@ index 88b2d83..132e8b5 100644
 +    // "Use phone instead" hands over to the hotspot; the two are never on at once.
 +    lv_obj_t* app_setup_ = nullptr;
 +    std::function<void()> use_phone_;   // the board's hotspot, as set-up was before the app
++    bool app_active_ = false;           // set as set-up begins; read and cleared on the app's task (Schedule)
 +
 +    void BeginAppSetup(std::function<void()> use_phone) {
 +        use_phone_ = use_phone;
 +        muse_setup::Radio::Get().Begin();
 +        setup_.on_code = [this](const std::string& code) { DisplayLockGuard lock(this); ShowCode(code); };
 +        setup_.on_timeout = [this]() { Application::GetInstance().Schedule([this]() { LeaveAppSetup(SsidManager::GetInstance().GetSsidList().empty()); }); };   // out of time: back to its network, else the phone
++        {
++            DisplayLockGuard lock(this);
++            ShowCode("");   // before it starts: the code it draws must not be covered by the dots
++        }
++        app_active_ = true;
 +        setup_.Begin();
-+        DisplayLockGuard lock(this);
-+        ShowCode("");
 +    }
 +
 +    // Out of the app's set-up: back to a network it knows (a restart, the radio as boot leaves it),
 +    // else, when asked or out of time, to the phone's hotspot. False when there is nowhere to go.
 +    bool LeaveAppSetup(bool to_phone) {
 +        bool known = !SsidManager::GetInstance().GetSsidList().empty();
-+        if (!to_phone && !known) return false;
++        if (!app_active_ || (!to_phone && !known)) return false;   // a second tap, or nowhere to go
++        app_active_ = false;
 +        setup_.End();
 +        muse_setup::Radio::Get().End();
 +        if (known && !to_phone) esp_restart();
@@ -1461,7 +1466,7 @@ index 88b2d83..132e8b5 100644
      }
  };
  
-@@ -157,52 +1350,30 @@ private:
+@@ -157,52 +1355,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1527,7 +1532,7 @@ index 88b2d83..132e8b5 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,11 +1529,31 @@ private:
+@@ -358,11 +1534,31 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1560,7 +1565,7 @@ index 88b2d83..132e8b5 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1577,11 @@ public:
+@@ -386,6 +1582,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1572,7 +1577,7 @@ index 88b2d83..132e8b5 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1609,7 @@ public:
+@@ -413,7 +1614,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -2115,7 +2120,7 @@ index 0000000..2de0ce6
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
 new file mode 100644
-index 0000000..cbc4ce0
+index 0000000..9f2deba
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup.h
 @@ -0,0 +1,208 @@
@@ -2305,20 +2310,20 @@ index 0000000..cbc4ce0
 +        });
 +    }
 +
-+    // Three wrong codes: a new one, after 30 s with none at all.
++    // Three wrong codes: a new one, after 30 s with none at all. Counted on set-up's own task: the event
++    // task takes no lock that a BLE start or stop may hold.
 +    static void OnSession(void* arg, esp_event_base_t, int32_t id, void*) {
 +        auto* self = static_cast<MuseSetup*>(arg);
 +        if (id != PROTOCOMM_SECURITY_SESSION_CREDENTIALS_MISMATCH) return;
-+        std::lock_guard<std::mutex> lock(self->mutex_);
-+        if (++self->failures_ < 3 || self->pc_ == nullptr) return;
-+        self->failures_ = 0;
-+        self->starting_ = true;
-+        uint32_t epoch = ++self->epoch_;
-+        ESP_LOGW("MuseSetup", "three wrong codes: a new one in 30 s");
-+        self->starting_ = self->Later(0, [self, epoch]() {
++        self->Later(0, [self]() {
++            uint32_t epoch;
 +            {
 +                std::lock_guard<std::mutex> lock(self->mutex_);
-+                if (epoch != self->epoch_) return;
++                if (self->pc_ == nullptr || ++self->failures_ < 3) return;
++                self->failures_ = 0;
++                self->starting_ = true;
++                epoch = ++self->epoch_;
++                ESP_LOGW("MuseSetup", "three wrong codes: a new one in 30 s");
 +                self->StopLocked();
 +                if (self->on_code) self->on_code("");
 +            }
@@ -2329,10 +2334,10 @@ index 0000000..cbc4ce0
 +};
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
 new file mode 100644
-index 0000000..4f31dd7
+index 0000000..3c38915
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,230 @@
 +// The charm's own set-up endpoints, inside the Security 2 session (eve-bot docs/decisions/0006):
 +// small JSON both ways. protocomm decrypts before they run and encrypts what they answer.
 +#pragma once
@@ -2397,15 +2402,23 @@ index 0000000..4f31dd7
 +        esp_event_handler_instance_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &Radio::OnEvent, this, &ip_events_);
 +        esp_wifi_set_mode(WIFI_MODE_STA);
 +        esp_wifi_start();
++        esp_wifi_set_ps(WIFI_PS_MIN_MODEM);   // Bluetooth shares the radio only while Wi-Fi may sleep
 +        state_ = "idle";
 +    }
 +
 +    // Before xiaozhi's station takes the radio back.
 +    void End() {
++        esp_event_handler_instance_t wifi_events, ip_events;
++        {
++            std::lock_guard<std::mutex> lock(mutex_);
++            if (netif_ == nullptr) return;
++            wifi_events = wifi_events_;
++            ip_events = ip_events_;
++        }
++        // Off the lock: the event task may be in OnEvent waiting for it, and unregistering waits for that task.
++        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_events);
++        esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_events);
 +        std::lock_guard<std::mutex> lock(mutex_);
-+        if (netif_ == nullptr) return;
-+        esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_events_);
-+        esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, ip_events_);
 +        esp_wifi_scan_stop();
 +        esp_wifi_disconnect();
 +        esp_wifi_stop();
@@ -2441,14 +2454,16 @@ index 0000000..4f31dd7
 +        memcpy(config.sta.password, password.data(), password.size());
 +        esp_wifi_scan_stop();
 +        scanning_ = false;
-+        esp_wifi_disconnect();
-+        esp_wifi_set_config(WIFI_IF_STA, &config);
++        esp_wifi_disconnect();   // its STA_DISCONNECTED (a leave of our own) comes later: OnEvent passes over it
 +        ssid_ = ssid;
 +        password_ = password;
 +        tries_ = 0;
++        saved_ = false;
 +        reason_.clear();
-+        state_ = esp_wifi_connect() == ESP_OK ? "connecting" : "failed";
 +        started_ = esp_timer_get_time();
++        if (esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK) Fail("the charm could not take that network's settings");
++        else if (esp_wifi_connect() != ESP_OK) Fail("the charm could not start joining");
++        else state_ = "connecting";
 +    }
 +
 +    cJSON* Status() {
@@ -2458,11 +2473,13 @@ index 0000000..4f31dd7
 +        cJSON_AddStringToObject(answer, "state", state_.c_str());
 +        cJSON_AddStringToObject(answer, "ssid", ssid_.c_str());
 +        if (!reason_.empty()) cJSON_AddStringToObject(answer, "reason", reason_.c_str());
++        SaveLocked();
 +        return answer;
 +    }
 +
 +    bool Joined() {
 +        std::lock_guard<std::mutex> lock(mutex_);
++        SaveLocked();
 +        return state_ == "joined";
 +    }
 +
@@ -2475,6 +2492,15 @@ index 0000000..4f31dd7
 +    std::vector<std::tuple<std::string, int, bool>> networks_;
 +    std::string state_ = "idle", ssid_, password_, reason_;
 +    int tries_ = 0;
++    bool saved_ = false;
++
++    // Joined: first in the list, the network it joins next boot. Saved from set-up's own requests,
++    // not the event task, whose stack an NVS write should not lean on.
++    void SaveLocked() {
++        if (state_ != "joined" || saved_) return;
++        SsidManager::GetInstance().AddSsid(ssid_, password_);
++        saved_ = true;
++    }
 +
 +    static const std::string* Saved(const std::string& ssid) {
 +        for (auto& item : SsidManager::GetInstance().GetSsidList()) {
@@ -2493,8 +2519,11 @@ index 0000000..4f31dd7
 +        auto* self = static_cast<Radio*>(arg);
 +        std::lock_guard<std::mutex> lock(self->mutex_);
 +        if (base == IP_EVENT && self->state_ == "connecting") {
-+            self->state_ = "joined";
-+            SsidManager::GetInstance().AddSsid(self->ssid_, self->password_);   // first in the list: the network it joins next boot
++            // Only the network asked for: an address from another (a config that did not take) is not a join.
++            wifi_ap_record_t ap = {};
++            bool same = esp_wifi_sta_get_ap_info(&ap) == ESP_OK && self->ssid_ == std::string(reinterpret_cast<char*>(ap.ssid), strnlen(reinterpret_cast<char*>(ap.ssid), 32));
++            if (same) self->state_ = "joined";
++            else self->Fail("joined another network");
 +        } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
 +            self->scanning_ = false;
 +            self->scanned_at_ = esp_timer_get_time();
@@ -2510,6 +2539,7 @@ index 0000000..4f31dd7
 +            }
 +        } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED && self->state_ == "connecting") {
 +            auto reason = static_cast<wifi_event_sta_disconnected_t*>(data)->reason;
++            if (reason == WIFI_REASON_ASSOC_LEAVE) return;   // leaving the last network, as Join asked
 +            bool password = reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_AUTH_FAIL || reason == WIFI_REASON_HANDSHAKE_TIMEOUT || reason == WIFI_REASON_MIC_FAILURE;
 +            if (reason == WIFI_REASON_NO_AP_FOUND || ++self->tries_ >= 3) self->Fail(password ? "wrong password" : reason == WIFI_REASON_NO_AP_FOUND ? "network not found" : "could not join (" + std::to_string(reason) + ")");
 +            else esp_wifi_connect();
