@@ -1,3 +1,15 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index 45204d6..6348def 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -1224,6 +1224,7 @@ idf_component_register(SRCS ${SOURCES}
+                         console
+                         efuse
+                         bt
++                        protocomm
+                         fatfs
+                         xiaozhi-fonts
+                         ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
 index 300a36c..e2d7a36 100644
 --- a/main/application.cc
@@ -158,10 +170,10 @@ index 9d1ff25..e58dfea 100644
  
  esp_err_t I2cDevice::ResetBus(const char* reason) {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-index 735d527..0ec3119 100644
+index 735d527..66cebe9 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-@@ -6,7 +6,11 @@
+@@ -6,7 +6,18 @@
          {
              "name": "esp32-s3-touch-amoled-1.8-v2",
              "sdkconfig_append": [
@@ -170,12 +182,19 @@ index 735d527..0ec3119 100644
 +                "CONFIG_USE_MULTILINE_CHAT_MESSAGE=y",
 +                "CONFIG_LV_DEF_REFR_PERIOD=14",
 +                "CONFIG_FREERTOS_HZ=1000",
-+                "CONFIG_COMPILER_OPTIMIZATION_PERF=y"
++                "CONFIG_COMPILER_OPTIMIZATION_PERF=y",
++                "CONFIG_BT_ENABLED=y",
++                "CONFIG_BT_NIMBLE_ENABLED=y",
++                "CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y",
++                "CONFIG_BT_NIMBLE_ROLE_CENTRAL=n",
++                "CONFIG_BT_NIMBLE_ROLE_OBSERVER=n",
++                "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1",
++                "CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2=y"
              ]
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..3010983 100644
+index 88b2d83..b0d7d72 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -274,7 +293,7 @@ index 88b2d83..3010983 100644
      }
  };
  
-@@ -123,8 +170,1042 @@ public:
+@@ -123,8 +170,1050 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -512,6 +531,7 @@ index 88b2d83..3010983 100644
 +            Unlock();
 +            return out;
 +        }
++        if (verb == "mem") return Memory();
 +        if (verb == "wifisetup") {   // as Apps > Wi-Fi > Join a network
 +            Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
 +            return "ok";
@@ -698,6 +718,13 @@ index 88b2d83..3010983 100644
 +
 +    // Back from Wi-Fi set-up, to the network it knows: the hotspot closes and it joins again, as after
 +    // set-up on the phone. With no network saved there is nothing to go back to: it stays. False if it is not showing.
++    static std::string Memory() {
++        return "internal free " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + "K  min " +
++               std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024) + "K  largest " +
++               std::to_string(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024) + "K  psram free " +
++               std::to_string(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024) + "K";
++    }
++
 +    bool LeaveWifiSetup() {
 +        if (wifi_qr_ == nullptr || lv_obj_has_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN)) return false;
 +        if (!WifiManager::GetInstance().IsConfigMode()) {   // shown by the QA console, on the network: only the code goes
@@ -1317,7 +1344,7 @@ index 88b2d83..3010983 100644
      }
  };
  
-@@ -157,52 +1238,30 @@ private:
+@@ -157,52 +1246,30 @@ private:
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
      TaskHandle_t power_button_task_handle_ = nullptr;
@@ -1383,7 +1410,7 @@ index 88b2d83..3010983 100644
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,7 +1417,20 @@ private:
+@@ -358,7 +1425,20 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1405,7 +1432,7 @@ index 88b2d83..3010983 100644
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
-@@ -386,6 +1458,11 @@ public:
+@@ -386,6 +1466,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1417,7 +1444,7 @@ index 88b2d83..3010983 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1490,7 @@ public:
+@@ -413,7 +1498,7 @@ public:
          }
  
          level = pmic_->GetBatteryLevel();
@@ -1678,7 +1705,7 @@ index 0000000..5a32f5f
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
 new file mode 100644
-index 0000000..e19aa48
+index 0000000..c8da8d4
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
 @@ -0,0 +1,84 @@
@@ -1748,7 +1775,7 @@ index 0000000..e19aa48
 +        for (int i = 0; i < n; i++) {
 +            char c = (char)buffer[i];
 +            if (c != '\n' && c != '\r') {
-+                if (line.size() < 512) line += c;
++                if (line.size() < 1100) line += c;   // a set-up request in base64 runs to about 600
 +                continue;
 +            }
 +            if (line == "snap") Snap(console);
@@ -1958,6 +1985,55 @@ index 0000000..2de0ce6
 +};
 +
 +}  // namespace muse
+diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
+new file mode 100644
+index 0000000..dc0a1db
+--- /dev/null
++++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_setup_endpoints.h
+@@ -0,0 +1,43 @@
++// The charm's own set-up endpoints, inside the Security 2 session (eve-bot docs/decisions/0006):
++// small JSON both ways. protocomm decrypts before they run and encrypts what they answer.
++#pragma once
++#include <cJSON.h>
++#include <protocomm.h>
++#include <cstring>
++#include <ota_url.h>
++#include "board.h"
++#include "settings.h"
++#include "system_info.h"
++
++namespace muse_setup {
++
++inline esp_err_t Reply(cJSON* json, uint8_t** out, ssize_t* out_len) {
++    char* text = cJSON_PrintUnformatted(json);
++    cJSON_Delete(json);
++    if (text == nullptr) return ESP_ERR_NO_MEM;
++    *out_len = strlen(text);
++    *out = reinterpret_cast<uint8_t*>(text);
++    return ESP_OK;
++}
++
++// eve-hub: {"v":1,"ota":"http(s)://hub/bot/v1/charm/ota"} stored where the hotspot page keeps it;
++// answers the board's identity, which the Mac app pairs it by.
++inline esp_err_t OnHub(uint32_t, const uint8_t* in, ssize_t in_len, uint8_t** out, ssize_t* out_len, void*) {
++    cJSON* body = cJSON_ParseWithLength(reinterpret_cast<const char*>(in), in_len);
++    cJSON* ota = cJSON_GetObjectItemCaseSensitive(body, "ota");
++    cJSON* answer = cJSON_CreateObject();
++    bool stored = false;
++    if (cJSON_IsString(ota) && ota->valuestring[0] != '\0' && wifi_config::IsValidOtaUrl(ota->valuestring)) {
++        Settings("wifi", true).SetString("ota_url", ota->valuestring);
++        stored = true;
++    } else if (ota != nullptr) {
++        cJSON_AddStringToObject(answer, "error", "ota must be an http or https address");
++    }
++    cJSON_Delete(body);
++    cJSON_AddBoolToObject(answer, "stored", stored);
++    cJSON_AddStringToObject(answer, "deviceId", SystemInfo::GetMacAddress().c_str());
++    cJSON_AddStringToObject(answer, "clientId", Board::GetInstance().GetUuid().c_str());
++    return Reply(answer, out, out_len);
++}
++
++}  // namespace muse_setup
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
 index 0000000..985f318
