@@ -33,33 +33,47 @@ struct ContentView: View {
     }
 }
 
-/// The first run: the console's code for this Mac, which says where the hub is and lets it pair charms.
+/// The first run: a hello, and the console's code for this Mac, which says where the hub is and lets it pair charms.
 struct ConnectView: View {
     @EnvironmentObject var model: AppModel
     @State private var code = ""
     @State private var busy = false
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "sparkles").font(.system(size: 46, weight: .light)).foregroundStyle(.tint)
+            Companion(mood: busy ? .working : model.problem != nil ? .sad : .idle, size: 86)
             VStack(spacing: 8) {
-                Text("Connect eve to your hub").font(.title.weight(.semibold))
-                Text("In eve's console, open **API clients** and choose **Connect the Mac app**. Paste the code it gives you here.")
-                    .multilineTextAlignment(.center).foregroundStyle(.secondary).frame(maxWidth: 380)
+                Text("Hi, I'm eve").font(Theme.title(30))
+                Text("Let's link this Mac to your hub, so it can set up charms.").foregroundStyle(Theme.dim).multilineTextAlignment(.center)
             }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(Self.steps.enumerated()), id: \.offset) { i, step in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Image(systemName: "\(i + 1).circle.fill").foregroundStyle(Theme.accent)
+                        Text(LocalizedStringKey(step))   // its **bold**
+                    }
+                }
+            }
+            .font(.callout).frame(maxWidth: .infinity, alignment: .leading).card().frame(maxWidth: 380)
             SecureField("eve-hub:…", text: $code)
-                .textFieldStyle(.roundedBorder).font(.body.monospaced()).frame(maxWidth: 380)
+                .textFieldStyle(.plain).font(.body.monospaced()).padding(12).card(padding: 0).frame(maxWidth: 380)
                 .onSubmit(connect)
-            if let problem = model.problem { Text(problem).foregroundStyle(.red).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 380) }
-            Button(action: connect) {
-                if busy { ProgressView().controlSize(.small).frame(width: 90) } else { Text("Connect").frame(width: 90) }
+            if let problem = model.problem {
+                Text(problem).foregroundStyle(Theme.problem).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 380)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large).disabled(code.isEmpty || busy)
+            Button(action: connect) {
+                if busy { ProgressView().controlSize(.small).frame(width: 90) } else { Text("Link my hub").frame(minWidth: 90) }
+            }
+            .buttonStyle(PillButtonStyle()).keyboardShortcut(.defaultAction).disabled(code.isEmpty || busy)
             Spacer()
         }
         .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.canvas)
     }
+
+    static let steps = ["Open your hub's console (/bot) and go to Settings.", "Under API clients, choose **Connect the Mac app**.", "Paste the code it shows below."]
 
     func connect() {
         busy = true
