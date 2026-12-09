@@ -90,11 +90,18 @@ async function redeem(pending: Pending, input: { workspaceId: string; name: stri
   try {
     await createDoc(marker, { workspaceId: input.workspaceId, at: new Date(now).toISOString() });
   } catch {
-    const found = (await readDoc<{ workspaceId: string; at: string }>(marker))?.value;
-    if (found === undefined || found.workspaceId !== input.workspaceId) return null;
+    const doc = await readDoc<{ workspaceId: string; at: string }>(marker);
+    const found = doc?.value;
+    if (doc === null || found === undefined || found.workspaceId !== input.workspaceId) return null;
     const done = await pairedDevice(pending.deviceId, pending.clientId);
     if (done !== null) return done.workspaceId === input.workspaceId ? done : null;
     if (now - Date.parse(found.at) < CLAIM_STALE_MS) return null;
+    // Taking it over moves the marker on from the version read: of two calls at once, one wins.
+    try {
+      await writeDoc(marker, { workspaceId: input.workspaceId, at: new Date(now).toISOString() }, doc.version);
+    } catch {
+      return null;
+    }
   }
   const device = await addDevice({ workspaceId: input.workspaceId, deviceId: pending.deviceId, clientId: pending.clientId, name: input.name, by: input.by });
   await deleteDoc(pendingKey(pending.deviceId));
