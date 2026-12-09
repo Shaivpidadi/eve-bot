@@ -55,6 +55,27 @@ on its next press.
 
 ## 3. Flash and point the charm
 
+**With eve's build ([firmware/charm](../firmware/charm/README.md)) and a Mac,
+use the eve app** ([mac/](../mac/README.md)); nobody joins the charm's Wi-Fi:
+
+1. In the console, Settings → API clients → **Connect the Mac app**, and paste
+   the code into eve on your Mac (once).
+2. A new charm starts in set-up and shows "Set up with eve" and six digits;
+   to set one up again, open Apps → Wi-Fi → Join a network on it.
+3. In eve, **Add a charm**: choose it, type the six digits, choose its Wi-Fi
+   (the charm lists what it hears, and says if a password is wrong), and
+   name it. The charm restarts onto the network, reaches the hub and is
+   paired: no code to type in the console. About ten seconds.
+
+The app tells the charm the hub's address itself: a hub on the Mac at the
+Mac's address on the network, a deployment at its own. **Use phone
+instead** on the charm's screen turns Bluetooth off and opens the hotspot
+below; Back returns to the network it knew. The code is the Bluetooth
+link's password: three wrong tries and the charm shows a new one after
+30 s; set-up ends by itself after ten minutes.
+
+**Otherwise, with a phone and the charm's hotspot:**
+
 1. Flash stock xiaozhi firmware for "Waveshare ESP32-S3-Touch-AMOLED-1.8"
    with the flasher in xiaozhi's guide (docs.xiaozhi.me, Firmware → Flashing).
    Building it yourself: ESP-IDF 6, board folder
@@ -80,7 +101,8 @@ the status bar clear of the rounded corners: [firmware/charm](../firmware/charm/
 
 ## 4. Pair it
 
-Settings → Devices: type the code (spaces are fine) and a name, then Pair.
+(Set up with the eve app, it is already paired.) Settings → Devices: type
+the code (spaces are fine) and a name, then Pair.
 Within a few seconds the charm is ready. If it is not, restart it.
 
 ## 5. Talk
