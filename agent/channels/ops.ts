@@ -28,7 +28,7 @@ import { CATALOG } from "../lib/catalog";
 import { addConnector, completeOAuth, confirmGuessedReads, disconnectOAuth, getConnector, listConnectors, needsConnect, OAUTH_CALLBACK_PATH, publicConnector, recheckConnector, removeConnector, replaceKey, startOAuth, updateConnector } from "../lib/connectors";
 import { hostIsProtected, PROBE_MARKER, PROBE_PATH, requestHost } from "../lib/protection";
 import { botIdForRoom, HQ_ROOM, isRoomName, roomAddress, roomAttributes, roomForBot, TELEGRAM_ROOM } from "../lib/rooms";
-import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
+import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoomFrom, roomGeneration } from "../lib/roomstate";
 import { buildId, overrideBuildId } from "../lib/build";
 import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
@@ -145,12 +145,12 @@ async function restartWedgedRoom(
   room: string,
   attachSession: (sessionId: string) => { cancel(options?: { turnId?: string }): Promise<unknown> },
   why: "wedged" | "gone" | "branch" = "wedged",
+  /** The generation the caller found stuck; another sender's restart since then is left as it is. Omitted: restart regardless. */
+  seen?: number,
 ): Promise<number> {
-  const before = await getRoomState(workspaceId, room);
-  const old = before?.sessionId ?? null;
-  const from = before?.generation ?? 0;
-  const generation = await restartRoom(workspaceId, room, from);
-  if (generation === from) return generation;   // someone else restarted it a moment ago
+  const old = (await getRoomState(workspaceId, room))?.sessionId ?? null;
+  const { generation, restarted } = await restartRoomFrom(workspaceId, room, seen);
+  if (!restarted) return generation;   // someone else restarted it a moment ago: its session is already let go
   if (old !== null) {
     await within(attachSession(old).cancel(), 5_000).catch(() => undefined);
   }
@@ -187,11 +187,12 @@ async function sendToRoom(
   message: string,
   auth: SessionAuthContext,
 ): Promise<{ readonly sessionId: string; readonly moved: boolean }> {
+  const seen = await roomGeneration(workspaceId, room);
   try {
     return { sessionId: (await from(await addressOf(workspaceId, room)).send(message, { auth })).sessionId, moved: false };
   } catch (error) {
     if (!sessionIsGone(error)) throw error;
-    await restartWedgedRoom(workspaceId, room, attachSession, "gone");
+    await restartWedgedRoom(workspaceId, room, attachSession, "gone", seen);
     return { sessionId: (await from(await addressOf(workspaceId, room)).send(message, { auth })).sessionId, moved: true };
   }
 }
@@ -715,7 +716,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const { workspaceId } = gate.access;
       const state = await getRoomState(workspaceId, room);
       const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
-      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) ? await restartWedgedRoom(workspaceId, room, attachSession) : false;
+      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) ? await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0) : false;
 
       const { sessionId, moved } = await sendToRoom(from, attachSession, workspaceId, room, message, principal(gate.access, room));
       await noteSent(workspaceId, room, undefined, recovered || moved ? null : (line ?? null)).catch(() => undefined);
@@ -765,7 +766,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const state = await getRoomState(workspaceId, room);
       const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
       if (!isWedged(state, Date.now(), WEDGED_AFTER_MS, line)) return json({ error: "The thread is answering; nothing to recover." }, 409);
-      const generation = await restartWedgedRoom(workspaceId, room, attachSession);
+      const generation = await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0);
       let sessionId: string | null = null;
       if (message !== null) {
         const delivery = await from(await addressOf(workspaceId, room)).send(message, { auth: principal(gate.access, room) });

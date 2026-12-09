@@ -68,8 +68,9 @@ describe("a thread's earlier sessions", () => {
   it("restarts a room once when two senders find it wedged together", async () => {
     const rooms = await import("../agent/lib/roomstate");
     const from = (await rooms.getRoomState("ws", "twice"))?.generation ?? 0;
-    expect(await rooms.restartRoom("ws", "twice", from)).toBe(from + 1);
-    expect(await rooms.restartRoom("ws", "twice", from)).toBe(from + 1);
+    expect(await rooms.restartRoomFrom("ws", "twice", from)).toEqual({ generation: from + 1, restarted: true });
+    // The second saw the same stuck generation: it leaves the first one's restart alone.
+    expect(await rooms.restartRoomFrom("ws", "twice", from)).toEqual({ generation: from + 1, restarted: false });
     expect(await rooms.getRoomState("ws", "twice")).toMatchObject({ generation: from + 1, restarts: 1 });
   });
 

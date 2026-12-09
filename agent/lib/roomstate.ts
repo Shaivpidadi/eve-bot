@@ -247,14 +247,24 @@ export function noteTurnStarted(workspaceId: string, room: string, at: string = 
  * message opens a new session under a new generation, while what the person
  * saw stays in the console. For a session that stopped answering.
  */
-export async function restartRoom(workspaceId: string, room: string, from?: number): Promise<number> {
+export async function restartRoom(workspaceId: string, room: string): Promise<number> {
+  return (await restartRoomFrom(workspaceId, room)).generation;
+}
+
+/**
+ * `restartRoom`, only if the room is still at generation `from` (the one its caller found wedged):
+ * when two senders find it wedged together, the second leaves the first one's restart, and its
+ * message, alone.
+ */
+export async function restartRoomFrom(workspaceId: string, room: string, from?: number): Promise<{ generation: number; restarted: boolean }> {
   let generation = 1;
+  let restarted = true;
   await updateDoc<RoomState>(key(workspaceId, room), (current) => {
     const state = current ?? { workspaceId, room, preview: null, pending: [], active: false, updatedAt: "" };
-    // Another sender moved it on first (two saw it wedged at once): one restart, not two, or the first one's message is left behind.
     if (from !== undefined && (state.generation ?? 0) !== from) {
       generation = state.generation ?? 0;
-      return state;
+      restarted = false;
+      return null;
     }
     generation = (state.generation ?? 0) + 1;
     return {
@@ -272,7 +282,7 @@ export async function restartRoom(workspaceId: string, room: string, from?: numb
       updatedAt: new Date().toISOString(),
     };
   });
-  return generation;
+  return { generation, restarted };
 }
 
 const MAX_EARLIER_SESSIONS = 20;
