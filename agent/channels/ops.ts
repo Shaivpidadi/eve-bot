@@ -412,11 +412,17 @@ async function openTurnLength(
 ): Promise<number | undefined> {
   if (state?.active !== true || !state.sessionId) return undefined;
   const live = await resolveSession(await addressOf(workspaceId, room)).catch(() => undefined);
-  return countRecorded(live ?? attachSession(state.sessionId));
+  // Unreadable is unknown, not empty: an empty count would make a working turn look stalled.
+  return readLength(live ?? attachSession(state.sessionId));
 }
 
 /** How many lines a session has recorded so far; not cached, so it suits a live session. */
 async function countRecorded(session: SessionReadable): Promise<number> {
+  // Unreadable: count it as empty rather than block the thread.
+  return (await readLength(session)) ?? 0;
+}
+
+async function readLength(session: SessionReadable): Promise<number | undefined> {
   let length = 0;
   try {
     for await (const event of session.stream({ startIndex: -1, follow: false })) {
@@ -424,7 +430,7 @@ async function countRecorded(session: SessionReadable): Promise<number> {
       if (typeof line === "number") length = Math.max(length, line + 1);
     }
   } catch {
-    // Unreadable: count it as empty rather than block the thread.
+    return undefined;
   }
   return length;
 }

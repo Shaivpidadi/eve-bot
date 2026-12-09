@@ -106,6 +106,13 @@ const MAX_BRANCHES = 20;
 export const WEDGED_AFTER_MS = 45_000;
 
 /**
+ * How long a message may wait unread in an open turn. A turn takes a message in
+ * between steps, and one step (a long command) can keep its stream quiet for
+ * minutes; none outlives Vercel's 300 s function limit, so past this nothing will.
+ */
+export const OPEN_TURN_STALL_MS = 300_000;
+
+/**
  * eve 0.58 had a failure where a session accepts a message and never starts a
  * turn: after the dev runtime reloads, or after certain task interactions
  * (eve 0.76 ends such a stranded session on the next send instead). It
@@ -127,7 +134,7 @@ export function isWedged(
   if (state?.active === true) {
     if (length === undefined || typeof state.sentLine !== "number" || length > state.sentLine) return false;
     const since = Date.parse(state.sentLineAt ?? state.sentAt ?? "");
-    return Number.isFinite(since) && now - since >= graceMs;
+    return Number.isFinite(since) && now - since >= Math.max(graceMs, OPEN_TURN_STALL_MS);
   }
   const sentAt = state?.sentAt ?? null;
   if (sentAt === null) return false;
@@ -231,7 +238,8 @@ export function noteSent(workspaceId: string, room: string, at: string = new Dat
 
 /** A turn started: the room is busy, and whatever was sent has been picked up. */
 export function noteTurnStarted(workspaceId: string, room: string, at: string = new Date().toISOString()): Promise<void> {
-  return updateRoom(workspaceId, room, (state) => ({ ...state, active: true, turnAt: at }));
+  // A new turn took the message in: a stall noted for the turn before no longer applies.
+  return updateRoom(workspaceId, room, (state) => ({ ...state, active: true, turnAt: at, sentLine: null, sentLineAt: null }));
 }
 
 /**
@@ -252,6 +260,8 @@ export async function restartRoom(workspaceId: string, room: string): Promise<nu
       sessions: withEarlier(state.sessions, state.sessionId ?? null),
       generation,
       sentAt: null,
+      sentLine: null,
+      sentLineAt: null,
       turnAt: null,
       restarts: (state.restarts ?? 0) + 1,
       updatedAt: new Date().toISOString(),
