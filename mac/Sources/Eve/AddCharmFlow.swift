@@ -29,6 +29,7 @@ final class AddCharmFlow: ObservableObject {
     private lazy var radio = CharmRadio()   // made when first used: Bluetooth permission is asked then
     private var session: SetupSession?
     private var identity: CharmIdentity?
+    private var wrongCodes = 0               // the charm draws a new code after three
     private var work: Task<Void, Never>?   // what Cancel stops: a code being checked, a join, the pairing
 
     init(hub: HubClient) { self.hub = hub }
@@ -66,6 +67,7 @@ final class AddCharmFlow: ObservableObject {
         radio.stopScan()
         notice = nil
         chosen = charm
+        wrongCodes = 0
         name = Self.title(charm)
         step = .code
     }
@@ -93,7 +95,17 @@ final class AddCharmFlow: ObservableObject {
             step = .wifi
         } catch SetupError.wrongCode {
             code = ""
-            codeProblem = "That is not the code on the charm. After three tries it shows a new one."
+            wrongCodes += 1
+            guard wrongCodes >= 3 else {
+                codeProblem = "That is not the code on the charm. After three tries it shows a new one."
+                return
+            }
+            radio.disconnect()   // the charm has dropped this link and is drawing a new code
+            session = nil
+            nearby = []
+            step = .finding
+            notice = "Three wrong codes: the charm shows a new one in 30 s. Choose it again then."
+            await find()
         } catch {
             // After a third wrong code the charm drops the link and shows a new code in 30 s, advertising again.
             guard !Task.isCancelled else { return }
@@ -123,10 +135,10 @@ final class AddCharmFlow: ObservableObject {
                 step = .working("Restarting onto \(ssid) and reaching your hub…")
                 switch try await hub.pairWhenReady(identity, name: name.trimmingCharacters(in: .whitespaces).isEmpty ? "Charm" : name) {
                 case .paired(let paired, _):
-                    // Paired is a record; ready is the charm's own socket on the hub since this set-up began
-                    // (noted at most once a minute, so one a minute old counts).
+                    // Paired is a record; ready is the charm checking in with the hub after this set-up began
+                    // (each boot's check is noted; a few seconds allow for the hub's clock).
                     step = .working("Waiting for \(paired) to say hello to your hub…")
-                    step = try await reached(identity, since: began.addingTimeInterval(-60))
+                    step = try await reached(identity, since: began.addingTimeInterval(-5))
                         ? .done(paired)
                         : .failed("\(paired) is paired but has not reached your hub. Is it on a network that can reach it?")
                 case .waiting: step = .failed("The charm joined \(ssid) but has not reached your hub. Is the hub on a network the charm can reach?")

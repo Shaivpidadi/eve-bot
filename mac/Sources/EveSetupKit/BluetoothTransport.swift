@@ -29,6 +29,7 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var stepUUID: CBUUID?
     private var stepWrite = true
     private var stepNumber = 0
+    private var linkNumber = 0
     private var peripheral: CBPeripheral?
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
 
@@ -55,12 +56,14 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
                 guard self.linked == nil, let peripheral = self.found[charm.id] else { return done.resume(throwing: SetupError.broken("that charm is out of range")) }
                 self.central.stopScan()
                 self.linked = done
+                self.linkNumber += 1
+                let number = self.linkNumber
                 self.peripheral = peripheral
                 peripheral.delegate = self
                 self.central.connect(peripheral)
                 // CoreBluetooth waits for a peripheral forever: a charm gone quiet is given 15 s.
                 self.queue.asyncAfter(deadline: .now() + 15) {
-                    guard self.linked != nil else { return }
+                    guard self.linkNumber == number, self.linked != nil else { return }   // this attempt, still waiting
                     self.central.cancelPeripheralConnection(peripheral)
                     self.finish(SetupError.broken("the charm did not answer: is it still showing its code?"))
                 }

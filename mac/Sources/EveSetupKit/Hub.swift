@@ -83,7 +83,8 @@ public final class HubClient: @unchecked Sendable {
 
     func token() async throws -> String {
         let answer = try await post("/bot/v1/auth/token", ["client_id": link.clientId, "client_secret": secret], token: nil)
-        guard answer.status == 200, let token = answer.json["access_token"] as? String else { throw SetupError.refused(answer.status == 401 ? "the hub does not know this Mac's key: connect it again from the console" : "the hub answered \(answer.status)") }
+        if answer.status == 401 || answer.status == 403 { throw SetupError.refused("the hub does not know this Mac's key: connect it again from the console") }
+        guard answer.status == 200, let token = answer.json["access_token"] as? String else { throw SetupError.broken("the hub answered \(answer.status)") }   // busy, or down for a moment
         return token
     }
 
@@ -95,6 +96,7 @@ public final class HubClient: @unchecked Sendable {
         case 200, 201: return .paired(name: (answer.json["device"] as? [String: Any])?["name"] as? String ?? name, already: answer.status == 200)
         case 409: return .otherWorkspace
         case 403: throw SetupError.refused("this Mac's key may not pair charms: give it charms:write")
+        case 429, 500...: throw SetupError.broken("the hub answered \(answer.status)")   // ask again
         default: throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)")
         }
     }
@@ -120,9 +122,9 @@ public final class HubClient: @unchecked Sendable {
             do {
                 let result = try await pair(charm, name: name)
                 if result != .waiting { return result }
-            } catch let refused as SetupError {
-                throw refused   // the hub said no (401, 403): asking again will not change that
-            } catch {}          // the network, while the Mac or the hub is busy: ask again
+            } catch SetupError.refused(let why) {
+                throw SetupError.refused(why)   // the hub said no: asking again will not change that
+            } catch {}                          // the network, or the hub busy for a moment: ask again
             try Task.checkCancellation()
             if clock.now >= deadline { return .waiting }
             try await Task.sleep(for: .seconds(2))
