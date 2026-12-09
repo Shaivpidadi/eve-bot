@@ -8,7 +8,8 @@ struct EveApp: App {
 
     init() {
         if let at = CommandLine.arguments.firstIndex(of: "--snapshot"), at + 1 < CommandLine.arguments.count {
-            Snapshots.write(to: CommandLine.arguments[at + 1])
+            let rest = CommandLine.arguments.dropFirst(at + 2)
+            Snapshots.write(to: CommandLine.arguments[at + 1], appearance: rest.contains("dark") ? .darkAqua : rest.contains("light") ? .aqua : nil)
             exit(0)
         }
     }

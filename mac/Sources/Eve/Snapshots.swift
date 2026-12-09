@@ -2,12 +2,12 @@ import AppKit
 import EveSetupKit
 import SwiftUI
 
-/// `eve --snapshot <dir>`: each screen drawn off-screen to a PNG, with made-up charms and networks,
+/// `eve --snapshot <dir> [light|dark]`: each screen drawn off-screen to a PNG, with made-up charms and networks,
 /// to look at the app without Bluetooth, a hub, or a window on the screen.
 @MainActor
 enum Snapshots {
-    static func write(to directory: String) {
-        _ = NSApplication.shared
+    static func write(to directory: String, appearance: NSAppearance.Name? = nil) {
+        NSApplication.shared.appearance = appearance.flatMap(NSAppearance.init(named:))
         let hub = HubClient(link: HubLink(url: URL(string: "http://localhost:3000")!, clientId: "default.cli_preview"), secret: "")
         let now = Date()
         let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5))]
@@ -21,11 +21,12 @@ enum Snapshots {
             ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code)) {})),
             ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
             ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),
+            ("companion", AnyView(HStack(spacing: 0) { ForEach([Companion.Mood.idle, .searching, .working, .happy, .sad], id: \.self) { Companion(mood: $0, size: 64) } }.padding(20).background(Theme.canvas))),
             ("add-done", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .done("Charm AABC"))) {})),
         ]
         for (name, view) in screens {
-            // The window's own background, which caching the view alone leaves out.
-            let host = NSHostingView(rootView: view.environment(\.snapshotting, true).background(Color(nsColor: .windowBackgroundColor)))
+            // The canvas the window shows, which caching the view alone leaves out.
+            let host = NSHostingView(rootView: view.environment(\.snapshotting, true).background(Theme.canvas))
             host.frame = CGRect(origin: .zero, size: host.fittingSize)
             let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = host
