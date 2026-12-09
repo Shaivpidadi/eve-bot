@@ -147,10 +147,10 @@ async function restartWedgedRoom(
   why: "wedged" | "gone" | "branch" = "wedged",
   /** The generation the caller found stuck; another sender's restart since then is left as it is. Omitted: restart regardless. */
   seen?: number,
-): Promise<number> {
+): Promise<{ generation: number; restarted: boolean }> {
   const old = (await getRoomState(workspaceId, room))?.sessionId ?? null;
   const { generation, restarted } = await restartRoomFrom(workspaceId, room, seen);
-  if (!restarted) return generation;   // someone else restarted it a moment ago: its session is already let go
+  if (!restarted) return { generation, restarted };   // someone else restarted it a moment ago: its session is already let go
   if (old !== null) {
     await within(attachSession(old).cancel(), 5_000).catch(() => undefined);
   }
@@ -168,7 +168,7 @@ async function restartWedgedRoom(
         : `${bot === null ? "HQ's desk" : `${bot.name}'s thread`} stopped answering and was restarted; the last message was sent again.`,
     data: { room, generation, restarted: true, ...(why === "wedged" ? {} : { reason: why === "gone" ? "session-gone" : "branch" }) },
   }).catch(() => undefined);
-  return generation;
+  return { generation, restarted };
 }
 
 type Sender = (address: string) => { send: (message: string, options: { auth: SessionAuthContext }) => Promise<{ readonly sessionId: string }> };
@@ -716,7 +716,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const { workspaceId } = gate.access;
       const state = await getRoomState(workspaceId, room);
       const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
-      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) ? await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0) : false;
+      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) && (await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0), true);
 
       const { sessionId, moved } = await sendToRoom(from, attachSession, workspaceId, room, message, principal(gate.access, room));
       await noteSent(workspaceId, room, undefined, recovered || moved ? null : (line ?? null)).catch(() => undefined);
@@ -766,7 +766,9 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const state = await getRoomState(workspaceId, room);
       const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
       if (!isWedged(state, Date.now(), WEDGED_AFTER_MS, line)) return json({ error: "The thread is answering; nothing to recover." }, 409);
-      const generation = await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0);
+      const { generation, restarted } = await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0);
+      // Two Recovers at once (a double click, two tabs): only the one that restarted it sends the message again, or it would run twice.
+      if (!restarted) return json({ room, recovered: true, generation, sessionId: null, redelivered: false });
       let sessionId: string | null = null;
       if (message !== null) {
         const delivery = await from(await addressOf(workspaceId, room)).send(message, { auth: principal(gate.access, room) });
@@ -806,7 +808,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const later = (await listJobs(workspaceId, { limit: 200 })).filter((job) => job.room === room && job.createdAt > point.eventAt);
       const jobs = later.map((job) => ({ id: job.id, title: job.title, status: job.status }));
       await noteBranch(workspaceId, room, { eventId, eventAt: point.eventAt, at, by: gate.access.user, jobs }, point.messages);
-      const generation = await restartWedgedRoom(workspaceId, room, attachSession, "branch");
+      const { generation } = await restartWedgedRoom(workspaceId, room, attachSession, "branch");
       return json({ room, branched: true, generation, eventAt: point.eventAt, messages: point.messages.length, jobs });
     }),
 
