@@ -84,6 +84,8 @@ final class AddCharmFlow: ObservableObject {
         nearby = []
         networks = []
         code = ""
+        ssid = ""
+        password = ""
         codeProblem = nil
         wifiProblem = nil
         notice = nil
