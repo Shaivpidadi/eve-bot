@@ -1,0 +1,120 @@
+import Foundation
+import Security
+
+/// The hub the Mac app pairs charms with: its address and an API client with `charms:write`
+/// (made in the console, under API clients). The secret lives in the Keychain, nowhere else.
+public struct HubLink: Codable, Equatable, Sendable {
+    public var url: URL
+    public var clientId: String
+
+    public init(url: URL, clientId: String) { self.url = url; self.clientId = clientId }
+
+    /// What the console's "Copy for the Mac app" gives: eve-hub:<base64 of {"url","id","secret"}>.
+    public static func parse(_ text: String) -> (HubLink, secret: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("eve-hub:"), let data = Data(base64Encoded: String(trimmed.dropFirst(8))),
+              let fields = try? JSONSerialization.jsonObject(with: data) as? [String: String],
+              let url = fields["url"].flatMap(URL.init(string:)), url.scheme == "http" || url.scheme == "https",
+              let id = fields["id"], let secret = fields["secret"], !id.isEmpty, !secret.isEmpty else { return nil }
+        return (HubLink(url: url, clientId: id), secret)
+    }
+
+    /// Where the charm asks the hub at boot. A hub on this Mac is reached by the charm at the Mac's
+    /// address on the network, not at localhost.
+    public func otaURL(lanAddress: String? = HubLink.lanAddress()) -> String {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        if let host = parts.host, ["localhost", "127.0.0.1", "::1", "0.0.0.0"].contains(host), let lanAddress { parts.host = lanAddress }
+        parts.path = "/bot/v1/charm/ota"
+        parts.query = nil
+        return parts.string!
+    }
+
+    /// This Mac's IPv4 address on its network (the first up, non-loopback interface with one).
+    public static func lanAddress() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(entry.pointee.ifa_flags)
+            guard let addr = entry.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET), flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 { return String(cString: host) }
+        }
+        return nil
+    }
+}
+
+public enum PairResult: Equatable, Sendable {
+    /// The charm has not asked the hub yet (it is restarting onto its network): ask again shortly.
+    case waiting
+    case paired(name: String, already: Bool)
+    case otherWorkspace
+}
+
+public final class HubClient: @unchecked Sendable {
+    public let link: HubLink
+    let secret: String
+    let http: URLSession
+
+    public init(link: HubLink, secret: String, http: URLSession = .shared) { self.link = link; self.secret = secret; self.http = http }
+
+    func token() async throws -> String {
+        let answer = try await post("/bot/v1/auth/token", ["client_id": link.clientId, "client_secret": secret], token: nil)
+        guard answer.status == 200, let token = answer.json["access_token"] as? String else { throw SetupError.refused(answer.status == 401 ? "the hub does not know this Mac's key: connect it again from the console" : "the hub answered \(answer.status)") }
+        return token
+    }
+
+    /// Pairs the board the app set up, by the identity it read over Bluetooth.
+    public func pair(_ charm: CharmIdentity, name: String) async throws -> PairResult {
+        let answer = try await post("/bot/v1/charm/devices/board", ["deviceId": charm.deviceId, "clientId": charm.clientId, "name": name], token: try await token())
+        switch answer.status {
+        case 202: return .waiting
+        case 200, 201: return .paired(name: (answer.json["device"] as? [String: Any])?["name"] as? String ?? name, already: answer.status == 200)
+        case 409: return .otherWorkspace
+        case 403: throw SetupError.refused("this Mac's key may not pair charms: give it charms:write")
+        default: throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)")
+        }
+    }
+
+    /// Asks until the charm has reached the hub and is paired, or the wait runs out.
+    public func pairWhenReady(_ charm: CharmIdentity, name: String, wait: Duration = .seconds(90)) async throws -> PairResult {
+        let clock = ContinuousClock(), deadline = clock.now + wait
+        while true {
+            let result = try? await pair(charm, name: name)
+            if let result, result != .waiting { return result }
+            if clock.now >= deadline { return .waiting }
+            try await Task.sleep(for: .seconds(2))
+        }
+    }
+
+    private func post(_ path: String, _ body: [String: Any], token: String?) async throws -> (status: Int, json: [String: Any]) {
+        var request = URLRequest(url: link.url.appending(path: path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await http.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+    }
+}
+
+/// The client secret in the login Keychain, one item per client id.
+public enum HubKeychain {
+    static let service = "eve hub client"
+
+    public static func save(_ secret: String, for clientId: String) throws {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: clientId]
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(secret.utf8)
+        let status = SecItemAdd(item as CFDictionary, nil)
+        guard status == errSecSuccess else { throw SetupError.broken("the Keychain refused the key (\(status))") }
+    }
+
+    public static func secret(for clientId: String) -> String? {
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: clientId, kSecReturnData as String: true]
+        var out: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}

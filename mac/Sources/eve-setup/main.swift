@@ -1,7 +1,7 @@
 import EveSetupKit
 import Foundation
 
-// eve-setup --serial <port> --code <six digits> [hub <ota url>] [scan] [wifi <ssid> [--password-stdin]] [done]:
+// eve-setup --serial <port> --code <six digits> [hub <ota url> | --hub-code-file <file>] [scan] [wifi <ssid> [--password-stdin]] [done]:
 // the set-up the Mac app does, over the charm's USB console, to test the protocol on a real board.
 // The app itself uses Bluetooth. A password is read from stdin, never from the command line.
 let args = CommandLine.arguments
@@ -17,7 +17,16 @@ do {
     try await session.open(code: code)
     print("session open")
     let charm = Charm(session: session)
-    if let ota = value("hub") { print("hub stored; charm", try await charm.setHub(ota: ota)) }
+    // The console's code for this Mac (in a file, so the secret is on no command line): the hub's address for the charm, then pairing.
+    let hub = try value("--hub-code-file").map { file -> HubClient in
+        guard let (link, secret) = HubLink.parse(try String(contentsOfFile: file, encoding: .utf8)) else { throw SetupError.broken("not an eve-hub code") }
+        return HubClient(link: link, secret: secret)
+    }
+    var identity: CharmIdentity?
+    if let ota = value("hub") ?? hub?.link.otaURL() {
+        identity = try await charm.setHub(ota: ota)
+        print("hub stored (\(ota)); charm", identity!)
+    }
     if args.contains("scan") {
         for network in try await charm.networks() { print(String(format: "%4d dBm  %@%@%@", network.rssi, network.ssid, network.secure ? "" : "  (open)", network.known ? "  (known)" : "")) }
     }
@@ -26,6 +35,9 @@ do {
         print("joining:", try await charm.join(ssid: ssid, password: password))
     }
     if args.contains("done") { try await charm.finish(); print("restarting onto its network") }
+    if let hub, let identity {
+        print("pairing:", try await hub.pairWhenReady(identity, name: value("--name") ?? "Charm"))
+    }
 } catch {
     print("failed: \(error)")
     exit(1)
