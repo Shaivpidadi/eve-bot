@@ -61,7 +61,7 @@ import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
 import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
-import { charmActivate, charmDevices, charmHeard, charmOta, charmSession } from "../lib/charm/routes";
+import { charmActivate, charmDevices, charmHeard, charmOta, charmPairBoard, charmSession } from "../lib/charm/routes";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
@@ -1365,6 +1365,10 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     POST("/bot/v1/charm/devices", async (request) => {
       const gate = await authenticate(request);
       return gate.ok ? charmDevices(gate.access, request) : denied(gate);
+    }),
+    POST("/bot/v1/charm/devices/board", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmPairBoard(gate.access, request) : denied(gate);
     }),
     PATCH("/bot/v1/charm/devices/:id", async (request, { params }) => {
       const gate = await authenticate(request);

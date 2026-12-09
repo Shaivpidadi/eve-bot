@@ -65,4 +65,16 @@ describe("charm pairing", () => {
     expect(device).toMatchObject({ workspaceId: "acme", name: "Keychain" });
     expect(await devices.pairedDevice(MAC, CLIENT)).toMatchObject({ id: device!.id });
   });
+  it("pairs the board the Mac app names, once it has asked, and gives it back when set up again", async () => {
+    const pairing = await import("../agent/lib/charm/pairing");
+    const pair = (workspaceId: string, clientId = CLIENT, now = T0 + 5_000) => pairing.pairBoard({ workspaceId, deviceId: MAC.toLowerCase(), clientId, name: "Desk", by: "client:mac", now });
+    expect(await pair("acme")).toBe("waiting");
+    await pairing.startPairing(MAC, CLIENT, T0);
+    expect(await pair("acme", "someone-else")).toBe("waiting");
+    const first = await pair("acme");
+    expect(first).toMatchObject({ already: false, device: { workspaceId: "acme", name: "Desk" } });
+    expect(await pair("acme")).toMatchObject({ already: true, device: { id: (first as { device: { id: string } }).device.id } });
+    expect(await pair("globex")).toBeNull();
+    expect(await pairing.activationState(MAC, CLIENT, T0 + 6_000)).toBe("paired");
+  });
 });

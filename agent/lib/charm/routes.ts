@@ -6,7 +6,7 @@ import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
 import { heardIn, listDevices, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
-import { activationState, claimCode } from "./pairing";
+import { activationState, claimCode, pairBoard } from "./pairing";
 
 /**
  * The charm's HTTP routes (docs/plan/charm.md, C2): what the board calls at
@@ -27,6 +27,8 @@ const byGateway = rateLimiter(240, 60_000);
 const byDevice = rateLimiter(30, 60_000);
 const byBoard = rateLimiter(12, 60_000);
 const claims = rateLimiter(5, 10 * 60_000);
+/** The Mac app asks every couple of seconds while the charm joins the Wi-Fi. */
+const boardPairs = rateLimiter(60, 60_000);
 
 function board(request: Request): BoardHeaders | Response {
   if (!byAddress(callerAddress(request))) return json({ error: "Too many requests." }, 429);
@@ -99,4 +101,21 @@ export async function charmDevices(access: Access, request: Request, id?: string
   const code = typeof body?.code === "string" ? body.code : "";
   const device = await claimCode({ workspaceId: access.workspaceId, code, name, by: access.user });
   return device === null ? json({ error: "That code is not one a charm is showing, or it has expired." }, 400) : json({ device }, 201);
+}
+
+/**
+ * POST /bot/v1/charm/devices/board: the Mac app, signed in as the owner, pairs the charm it
+ * just set up over Bluetooth by the identity it read there (decision 0006). 202 until the
+ * charm has asked the hub, 201 once paired, 200 when it already was.
+ */
+export async function charmPairBoard(access: Access, request: Request): Promise<Response> {
+  if (!boardPairs(access.workspaceId)) return json({ error: "Too many requests." }, 429);
+  const body = (await request.json().catch(() => null)) as { deviceId?: unknown; clientId?: unknown; name?: unknown } | null;
+  const board = boardHeaders(new Headers({ "device-id": String(body?.deviceId ?? ""), "client-id": String(body?.clientId ?? "") }));
+  if (board === null) return json({ error: "deviceId and clientId are required." }, 400);
+  const name = typeof body?.name === "string" ? body.name : "";
+  const result = await pairBoard({ workspaceId: access.workspaceId, ...board, name, by: access.user });
+  if (result === "waiting") return json({ waiting: true }, 202);
+  if (result === null) return json({ error: "That charm is paired with another workspace." }, 409);
+  return json({ device: result.device, already: result.already }, result.already ? 200 : 201);
 }

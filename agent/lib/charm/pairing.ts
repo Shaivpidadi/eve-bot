@@ -59,6 +59,24 @@ export async function claimCode(input: { workspaceId: string; code: string; name
   return redeem(pending, input, now);
 }
 
+/**
+ * The Mac app set this board up over Bluetooth and read its identity there (decision 0006):
+ * the board waiting with exactly that identity joins this workspace, or, set up again, the
+ * device it already is comes back. "waiting" until the board has asked the hub; null when it
+ * is another workspace's.
+ */
+export async function pairBoard(input: { workspaceId: string; deviceId: string; clientId: string; name: string; by: string; now?: number }): Promise<{ device: PublicDevice; already: boolean } | "waiting" | null> {
+  const now = input.now ?? Date.now();
+  const paired = await pairedDevice(input.deviceId, input.clientId);
+  if (paired !== null) return paired.workspaceId === input.workspaceId ? { device: paired, already: true } : null;
+  const pending = (await readDoc<Pending>(pendingKey(input.deviceId)))?.value;
+  // Another Client-Id is not this board's request (or an old one): its own replaces it when it asks.
+  if (pending === undefined || pending.expiresAt <= now || pending.clientId !== input.clientId) return "waiting";
+  const device = await redeem(pending, input, now);
+  // Null here is a claim still running (or the board's again): the next try settles it.
+  return device === null ? "waiting" : { device, already: false };
+}
+
 /** How long a claim may be mid-way before another call takes it over: one that crashed between its two writes. */
 const CLAIM_STALE_MS = 30_000;
 

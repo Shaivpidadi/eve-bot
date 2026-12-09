@@ -24,6 +24,7 @@ const SCOPES = [
   ["jobs:write", "Change and cancel jobs"],
   ["connectors:write", "Manage connectors"],
   ["hands:mac", "Be my Mac (the companion, docs/mac.md)"],
+  ["charms:write", "Set up and pair charms (the Mac app)"],
 ] as const;
 
 /** A Mac whose companion signed in with one of these clients (docs/mac.md). */
