@@ -67,48 +67,55 @@ struct ConnectView: View {
     }
 }
 
-/// The hub this Mac pairs charms with, its charms, and adding one.
+/// The hub this Mac pairs charms with, its charms, and adding one. eve's face and a status pill
+/// on top say how things are at a glance; the hub's address and charm IDs are a click away.
 struct HomeView: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.snapshotting) private var snapshotting
     @State private var adding = false
+    @State private var details = false
+
+    var awake: Int { model.charms.filter(\.online).count }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Charms").font(.largeTitle.weight(.semibold))
-                    Text(model.hub?.link.url.host ?? "").font(.callout).foregroundStyle(.secondary)
-                }
+        VStack(spacing: 0) {
+            HStack {
                 Spacer()
                 Menu {
                     Button("Disconnect from this hub", role: .destructive) { model.disconnect() }
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Image(systemName: "ellipsis.circle").foregroundStyle(Theme.dim) }
                 .menuStyle(.borderlessButton).fixedSize()
             }
-            .padding([.horizontal, .top], 28).padding(.bottom, 16)
+            .padding([.horizontal, .top], 18)
+            Companion(mood: model.problem != nil ? .sad : .idle, size: 78)
+            Button { details.toggle() } label: {
+                HStack(spacing: 7) {
+                    Circle().fill(model.problem != nil ? Theme.problem : awake > 0 || model.charms.isEmpty ? Theme.ok : Theme.dim).frame(width: 8, height: 8)
+                    Text(status).font(.system(size: 13, weight: .medium, design: .rounded))
+                }
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .background(Theme.card, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $details, arrowEdge: .bottom) { hubDetails }
+            .padding(.bottom, 18)
 
             if model.charms.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Image(systemName: "circle.dashed").font(.system(size: 40, weight: .ultraLight)).foregroundStyle(.tertiary)
-                    Text("No charms yet").font(.headline)
-                    Text("Add one and it talks to this hub.").foregroundStyle(.secondary)
-                    Spacer()
+                VStack(spacing: 8) {
+                    Text("No charms yet").font(Theme.title(20))
+                    Text("Add one, and it talks to your hub.").foregroundStyle(Theme.dim)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxHeight: .infinity)
             } else {
-                List(model.charms) { charm in CharmRow(charm: charm) }
-                    .listStyle(.inset(alternatesRowBackgrounds: false))
+                ScrollView {
+                    VStack(spacing: 10) { ForEach(model.charms) { charm in CharmRow(charm: charm) } }
+                        .padding(.horizontal, 24).padding(.vertical, 6)
+                }
             }
-            if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(.red).padding(.horizontal, 28) }
-            HStack {
-                Spacer()
-                Button { adding = true } label: { Label("Add a charm", systemImage: "plus") }
-                    .buttonStyle(.borderedProminent).controlSize(.large)
-            }
-            .padding(24)
+            Button { adding = true } label: { Label("Add a charm", systemImage: "plus") }
+                .buttonStyle(PillButtonStyle()).padding(22)
         }
+        .background(Theme.canvas)
         .sheet(isPresented: $adding) {
             if let hub = model.hub { AddCharmView(flow: AddCharmFlow(hub: hub)) { adding = false; Task { await model.refresh() } } }
         }
@@ -119,30 +126,58 @@ struct HomeView: View {
             }
         }
     }
+
+    var status: String {
+        if model.problem != nil { return "Can't reach your hub" }
+        switch (model.charms.count, awake) {
+        case (0, _): return "Connected to your hub"
+        case (_, 0): return model.charms.count == 1 ? "Your charm is asleep" : "Your charms are asleep"
+        case (_, let n): return n == 1 ? "1 charm awake" : "\(n) charms awake"
+        }
+    }
+
+    /// The detail behind the pill: where the hub is, and what went wrong, in full.
+    var hubDetails: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Hub").font(.headline)
+            Text(model.hub?.link.url.absoluteString ?? "Not connected").font(.callout.monospaced()).textSelection(.enabled)
+            if let problem = model.problem { Text(problem).font(.callout).foregroundStyle(Theme.problem).textSelection(.enabled) }
+        }
+        .padding(16).frame(width: 300, alignment: .leading)
+    }
 }
 
+extension HubCharm {
+    /// The hub notes a connection at most once a minute: within three, it is there.
+    var online: Bool { connectedAt.map { Date().timeIntervalSince($0) < 180 } ?? false }
+}
+
+/// A charm as a card: its name and whether it is awake; its board ID on hover, for support.
 struct CharmRow: View {
     let charm: HubCharm
 
-    /// The hub notes a connection at most once a minute: within three, it is there.
-    var online: Bool { charm.connectedAt.map { Date().timeIntervalSince($0) < 180 } ?? false }
-
     var body: some View {
         HStack(spacing: 14) {
-            Circle().fill(online ? Color.green : Color.secondary.opacity(0.35)).frame(width: 9, height: 9)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(charm.name).font(.headline)
-                Text(status).font(.callout).foregroundStyle(.secondary)
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.accentSoft).frame(width: 40, height: 40)
+                Image(systemName: "circle.circle.fill").font(.system(size: 18)).foregroundStyle(Theme.accent)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(charm.name).font(.system(size: 15, weight: .semibold, design: .rounded))
+                HStack(spacing: 6) {
+                    Circle().fill(charm.online ? Theme.ok : Theme.dim.opacity(0.5)).frame(width: 7, height: 7)
+                    Text(status).font(.callout).foregroundStyle(Theme.dim)
+                }
             }
             Spacer()
-            Text(charm.deviceId).font(.caption.monospaced()).foregroundStyle(.tertiary)
         }
-        .padding(.vertical, 6)
+        .card(padding: 14)
+        .help("Board \(charm.deviceId)")
     }
 
     var status: String {
-        if online { return "Online" }
-        guard let seen = charm.connectedAt else { return "Not connected yet" }
+        if charm.online { return "Awake" }
+        guard let seen = charm.connectedAt else { return "Hasn't checked in yet" }
         return "Last seen " + RelativeDateTimeFormatter().localizedString(for: seen, relativeTo: Date())
     }
 }
