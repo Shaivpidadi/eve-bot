@@ -18,8 +18,13 @@ export interface BoardHeaders {
 
 /** The board's identity headers, or null when either is missing or odd. */
 export function boardHeaders(headers: Headers): BoardHeaders | null {
-  const deviceId = headers.get("device-id")?.trim() ?? "";
-  const clientId = headers.get("client-id")?.trim() ?? "";
+  return boardIds(headers.get("device-id"), headers.get("client-id"));
+}
+
+/** A board's identity, from its headers or from what the Mac app read over Bluetooth: null unless both are well formed. */
+export function boardIds(device: unknown, client: unknown): BoardHeaders | null {
+  const deviceId = typeof device === "string" ? device.trim() : "";
+  const clientId = typeof client === "string" ? client.trim() : "";
   if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(deviceId) || !/^[\w-]{8,64}$/.test(clientId)) return null;
   return { deviceId, clientId };
 }

@@ -23,6 +23,8 @@ describe("POST /bot/v1/charm/devices/board", () => {
     expect(await paired.json()).toMatchObject({ device: { name: "Desk", deviceId: MAC }, already: false });
     expect((await call({ deviceId: MAC, clientId: CLIENT, name: "Desk" })).status).toBe(200);
     expect((await call({ deviceId: "not-a-mac", clientId: CLIENT })).status).toBe(400);
+    expect((await call({ deviceId: MAC, clientId: "a\nb" })).status).toBe(400);   // not a 500 from building headers
+    expect((await call({ deviceId: 7, clientId: CLIENT })).status).toBe(400);
   });
 
   it("is open to an API token with charms:write and no other", async () => {

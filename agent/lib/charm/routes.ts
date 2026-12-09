@@ -5,7 +5,7 @@ import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
 import { heardIn, listDevices, noteConnected, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
-import { boardHeaders, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
+import { boardHeaders, boardIds, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode, pairBoard } from "./pairing";
 
 /**
@@ -112,7 +112,7 @@ export async function charmDevices(access: Access, request: Request, id?: string
 export async function charmPairBoard(access: Access, request: Request): Promise<Response> {
   if (!boardPairs(access.workspaceId)) return json({ error: "Too many requests." }, 429);
   const body = (await request.json().catch(() => null)) as { deviceId?: unknown; clientId?: unknown; name?: unknown } | null;
-  const board = boardHeaders(new Headers({ "device-id": String(body?.deviceId ?? ""), "client-id": String(body?.clientId ?? "") }));
+  const board = boardIds(body?.deviceId, body?.clientId);
   if (board === null) return json({ error: "deviceId and clientId are required." }, 400);
   const name = typeof body?.name === "string" ? body.name : "";
   const result = await pairBoard({ workspaceId: access.workspaceId, ...board, name, by: access.user });
