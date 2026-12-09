@@ -29,18 +29,29 @@ public struct HubLink: Codable, Equatable, Sendable {
         return parts.string!
     }
 
-    /// This Mac's IPv4 address on its network (the first up, non-loopback interface with one).
+    /// This Mac's IPv4 address on its home network, where a charm on the same Wi-Fi reaches it: a private
+    /// address on Wi-Fi or Ethernet (en*), not a VPN's (utun, 100.64/10) or a link-local one.
     public static func lanAddress() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return nil }
         defer { freeifaddrs(list) }
+        var found: [(name: String, address: String)] = []
         for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let flags = Int32(entry.pointee.ifa_flags)
             guard let addr = entry.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET), flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 { return String(cString: host) }
+            if getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 { found.append((String(cString: entry.pointee.ifa_name), String(cString: host))) }
         }
-        return nil
+        return pickLAN(found)
+    }
+
+    static func pickLAN(_ found: [(name: String, address: String)]) -> String? {
+        func isPrivate(_ a: String) -> Bool {
+            let p = a.split(separator: ".").compactMap { Int($0) }
+            guard p.count == 4 else { return false }
+            return p[0] == 10 || (p[0] == 172 && (16...31).contains(p[1])) || (p[0] == 192 && p[1] == 168)
+        }
+        return found.first { $0.name.hasPrefix("en") && isPrivate($0.address) }?.address ?? found.first { isPrivate($0.address) }?.address
     }
 }
 
@@ -106,8 +117,13 @@ public final class HubClient: @unchecked Sendable {
     public func pairWhenReady(_ charm: CharmIdentity, name: String, wait: Duration = .seconds(90)) async throws -> PairResult {
         let clock = ContinuousClock(), deadline = clock.now + wait
         while true {
-            let result = try? await pair(charm, name: name)
-            if let result, result != .waiting { return result }
+            do {
+                let result = try await pair(charm, name: name)
+                if result != .waiting { return result }
+            } catch let refused as SetupError {
+                throw refused   // the hub said no (401, 403): asking again will not change that
+            } catch {}          // the network, while the Mac or the hub is busy: ask again
+            try Task.checkCancellation()
             if clock.now >= deadline { return .waiting }
             try await Task.sleep(for: .seconds(2))
         }
@@ -133,8 +149,13 @@ public enum HubKeychain {
         SecItemDelete(query as CFDictionary)
         var item = query
         item[kSecValueData as String] = Data(secret.utf8)
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw SetupError.broken("the Keychain refused the key (\(status))") }
+    }
+
+    public static func delete(for clientId: String) {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: clientId] as CFDictionary)
     }
 
     public static func secret(for clientId: String) -> String? {

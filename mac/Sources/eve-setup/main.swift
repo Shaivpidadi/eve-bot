@@ -6,6 +6,11 @@ import Foundation
 // The app itself uses Bluetooth. A password is read from stdin, never from the command line.
 let args = CommandLine.arguments
 func value(_ flag: String) -> String? { args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+// eve-setup --hub-code-file <file> charms: the hub's charms and when each last reached it.
+if args.contains("charms"), let file = value("--hub-code-file"), let (link, secret) = HubLink.parse((try? String(contentsOfFile: file, encoding: .utf8)) ?? "") {
+    for charm in try await HubClient(link: link, secret: secret).charms() { print(charm.name, charm.deviceId, charm.connectedAt.map { "reached the hub \($0)" } ?? "never connected") }
+    exit(0)
+}
 guard let port = value("--serial"), let code = value("--code") else {
     FileHandle.standardError.write(Data("usage: eve-setup --serial <port> --code <code> [hub <url>] [scan] [wifi <ssid> [--password-stdin]] [done]\n".utf8))
     exit(64)

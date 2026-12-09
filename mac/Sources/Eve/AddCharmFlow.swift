@@ -23,11 +23,13 @@ final class AddCharmFlow: ObservableObject {
     @Published var name = "Charm"
     @Published var wifiProblem: String?
     @Published var busy = false
+    @Published var notice: String?
 
     let hub: HubClient
     private lazy var radio = CharmRadio()   // made when first used: Bluetooth permission is asked then
     private var session: SetupSession?
     private var identity: CharmIdentity?
+    private var work: Task<Void, Never>?   // what Cancel stops: a code being checked, a join, the pairing
 
     init(hub: HubClient) { self.hub = hub }
 
@@ -62,16 +64,24 @@ final class AddCharmFlow: ObservableObject {
 
     func choose(_ charm: NearbyCharm) {
         radio.stopScan()
+        notice = nil
         chosen = charm
         name = Self.title(charm)
         step = .code
     }
 
-    /// The code proves this Mac is next to the charm; then it is told the hub and asked what it hears.
-    func submitCode() async {
-        guard let chosen, code.count == 6 else { return }
+    func submitCode() { run { await self.checkCode() } }
+    func join() { run { await self.joinNetwork() } }
+
+    private func run(_ job: @escaping () async -> Void) {
+        guard !busy else { return }
         busy = true
-        defer { busy = false }
+        work = Task { await job(); self.busy = false }
+    }
+
+    /// The code proves this Mac is next to the charm; then it is told the hub and asked what it hears.
+    private func checkCode() async {
+        guard let chosen, code.count == 6 else { return }
         codeProblem = nil
         do {
             if session == nil { session = SetupSession(transport: try await radio.connect(chosen)) }
@@ -85,13 +95,22 @@ final class AddCharmFlow: ObservableObject {
             code = ""
             codeProblem = "That is not the code on the charm. After three tries it shows a new one."
         } catch {
+            // After a third wrong code the charm drops the link and shows a new code in 30 s, advertising again.
+            guard !Task.isCancelled else { return }
+            radio.disconnect()
             session = nil
-            step = .failed("\(error)")
+            code = ""
+            nearby = []
+            codeProblem = nil
+            step = .finding
+            notice = "The charm is showing a new code. Choose it again when it appears."
+            await find()
         }
     }
 
-    func join() async {
+    private func joinNetwork() async {
         guard let session, let identity, !ssid.isEmpty else { return }
+        let began = Date()
         let charm = Charm(session: session)
         wifiProblem = nil
         step = .working("Joining \(ssid)…")
@@ -103,7 +122,13 @@ final class AddCharmFlow: ObservableObject {
                 radio.disconnect()
                 step = .working("Restarting onto \(ssid) and reaching your hub…")
                 switch try await hub.pairWhenReady(identity, name: name.trimmingCharacters(in: .whitespaces).isEmpty ? "Charm" : name) {
-                case .paired(let paired, _): step = .done(paired)
+                case .paired(let paired, _):
+                    // Paired is a record; ready is the charm's own socket on the hub since this set-up began
+                    // (noted at most once a minute, so one a minute old counts).
+                    step = .working("Waiting for \(paired) to say hello to your hub…")
+                    step = try await reached(identity, since: began.addingTimeInterval(-60))
+                        ? .done(paired)
+                        : .failed("\(paired) is paired but has not reached your hub. Is it on a network that can reach it?")
                 case .waiting: step = .failed("The charm joined \(ssid) but has not reached your hub. Is the hub on a network the charm can reach?")
                 case .otherWorkspace: step = .failed("This charm belongs to another workspace. Remove it there first.")
                 }
@@ -115,11 +140,20 @@ final class AddCharmFlow: ObservableObject {
                 step = .wifi
             }
         } catch {
-            step = .failed("\(error)")
+            if !Task.isCancelled { step = .failed("\(error)") }
         }
     }
 
+    private func reached(_ charm: CharmIdentity, since: Date) async throws -> Bool {
+        for _ in 0..<30 {
+            if let found = try await hub.charms().first(where: { $0.deviceId.lowercased() == charm.deviceId.lowercased() }), let seen = found.connectedAt, seen >= since { return true }
+            try await Task.sleep(for: .seconds(2))
+        }
+        return false
+    }
+
     func cancel() {
+        work?.cancel()
         radio.stopScan()
         radio.disconnect()
     }

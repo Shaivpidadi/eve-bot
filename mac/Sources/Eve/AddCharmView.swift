@@ -52,10 +52,10 @@ struct AddCharmView: View {
     @ViewBuilder var primary: some View {
         switch flow.step {
         case .code:
-            Button("Continue") { Task { await flow.submitCode() } }
+            Button("Continue") { flow.submitCode() }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(flow.code.count != 6 || flow.busy)
         case .wifi:
-            Button("Join") { Task { await flow.join() } }
+            Button("Join") { flow.join() }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 .disabled(flow.ssid.isEmpty || (flow.chosenNetwork?.secure != false && flow.chosenNetwork?.known != true && flow.password.isEmpty))
         default: EmptyView()
@@ -65,6 +65,7 @@ struct AddCharmView: View {
     var finding: some View {
         VStack(alignment: .leading, spacing: 16) {
             Header(title: "Put your charm in set-up", detail: "A new charm starts there. Otherwise, on the charm open Apps, then Wi-Fi, then Join a network. It shows “Set up with eve”.")
+            if let notice = flow.notice { Label(notice, systemImage: "info.circle").foregroundStyle(.secondary).font(.callout) }
             if flow.nearby.isEmpty {
                 HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Looking for charms nearby…").foregroundStyle(.secondary) }
                     .frame(maxWidth: .infinity, minHeight: 120)
@@ -96,8 +97,8 @@ struct AddCharmView: View {
                 .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
                 .onChange(of: flow.code) { typed in
                     let digits = String(typed.filter(\.isNumber).prefix(6))
-                    if digits != typed { flow.code = digits }
-                    if digits.count == 6, !flow.busy { Task { await flow.submitCode() } }
+                    if digits != typed { flow.code = digits; return }   // the cleaned value comes back through here
+                    if digits.count == 6 { flow.submitCode() }
                 }
             if flow.busy { HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(.secondary) } }
             if let problem = flow.codeProblem { Text(problem).foregroundStyle(.red).font(.callout) }

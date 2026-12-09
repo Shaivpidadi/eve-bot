@@ -15,4 +15,10 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(HubLink(url: URL(string: "http://localhost:3000")!, clientId: "c").otaURL(lanAddress: "192.168.1.20"), "http://192.168.1.20:3000/bot/v1/charm/ota")
         XCTAssertEqual(HubLink(url: URL(string: "https://eve.example.app/console?x=1")!, clientId: "c").otaURL(lanAddress: "192.168.1.20"), "https://eve.example.app/bot/v1/charm/ota")
     }
+
+    func testGivesTheCharmTheHomeNetworksAddressNotAVPNs() {
+        XCTAssertEqual(HubLink.pickLAN([("utun4", "100.101.5.6"), ("en7", "169.254.3.4"), ("en0", "192.168.12.68")]), "192.168.12.68")
+        XCTAssertEqual(HubLink.pickLAN([("bridge100", "10.0.0.2")]), "10.0.0.2")
+        XCTAssertNil(HubLink.pickLAN([("utun4", "100.101.5.6")]))
+    }
 }

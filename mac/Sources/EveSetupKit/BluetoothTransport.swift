@@ -26,6 +26,9 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
     private var ready: CheckedContinuation<Void, Error>?
     private var linked: CheckedContinuation<Void, Error>?
     private var step: CheckedContinuation<Data, Error>?
+    private var stepUUID: CBUUID?
+    private var stepWrite = true
+    private var stepNumber = 0
     private var peripheral: CBPeripheral?
     private var characteristics: [CBUUID: CBCharacteristic] = [:]
 
@@ -49,19 +52,31 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
     public func connect(_ charm: NearbyCharm) async throws -> SetupTransport {
         try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
             queue.async {
-                guard let peripheral = self.found[charm.id] else { return done.resume(throwing: SetupError.broken("that charm is out of range")) }
+                guard self.linked == nil, let peripheral = self.found[charm.id] else { return done.resume(throwing: SetupError.broken("that charm is out of range")) }
                 self.central.stopScan()
                 self.linked = done
                 self.peripheral = peripheral
                 peripheral.delegate = self
                 self.central.connect(peripheral)
+                // CoreBluetooth waits for a peripheral forever: a charm gone quiet is given 15 s.
+                self.queue.asyncAfter(deadline: .now() + 15) {
+                    guard self.linked != nil else { return }
+                    self.central.cancelPeripheralConnection(peripheral)
+                    self.finish(SetupError.broken("the charm did not answer: is it still showing its code?"))
+                }
             }
         }
         return Link(radio: self)
     }
 
+    /// Ends the link; anything waiting on it fails rather than waiting forever.
     public func disconnect() {
-        queue.async { if let peripheral = self.peripheral { self.central.cancelPeripheralConnection(peripheral) } }
+        queue.async {
+            if let peripheral = self.peripheral { self.central.cancelPeripheralConnection(peripheral) }
+            self.peripheral = nil
+            self.characteristics = [:]
+            self.finish(SetupError.broken("disconnected"))
+        }
     }
 
     final class Link: SetupTransport {
@@ -76,9 +91,18 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
         for write in [true, false] {
             let answer = try await withCheckedThrowingContinuation { (done: CheckedContinuation<Data, Error>) in
                 queue.async {
-                    guard let peripheral = self.peripheral, let characteristic = self.characteristics[uuid] else { return done.resume(throwing: SetupError.broken("not connected")) }
+                    guard self.step == nil, let peripheral = self.peripheral, let characteristic = self.characteristics[uuid] else { return done.resume(throwing: SetupError.broken("not connected")) }
                     self.step = done
+                    self.stepUUID = uuid
+                    self.stepWrite = write
+                    self.stepNumber += 1
                     if write { peripheral.writeValue(data, for: characteristic, type: .withResponse) } else { peripheral.readValue(for: characteristic) }
+                    let number = self.stepNumber   // this request, still waiting after 10 s, has failed
+                    self.queue.asyncAfter(deadline: .now() + 10) { [weak self] in
+                        guard let self, self.stepNumber == number, self.step != nil else { return }
+                        self.step?.resume(throwing: SetupError.broken("the charm stopped answering"))
+                        self.step = nil
+                    }
                 }
             }
             if !write { return answer }
@@ -91,6 +115,7 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
             queue.async {
                 if let problem = Self.problem(self.central.state) { return done.resume(throwing: problem) }
                 if self.central.state == .poweredOn { return done.resume() }
+                self.ready?.resume(throwing: SetupError.broken("Bluetooth was asked twice"))
                 self.ready = done
             }
         }
@@ -130,6 +155,8 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
+        guard peripheral.identifier == self.peripheral?.identifier else { return }   // an earlier link's ending
+        self.peripheral = nil
         characteristics = [:]
         finish(SetupError.broken("the charm went out of range or ended set-up"))
     }
@@ -146,11 +173,13 @@ public final class CharmRadio: NSObject, CBCentralManagerDelegate, CBPeripheralD
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == stepUUID, stepWrite else { return }
         if let error { step?.resume(throwing: SetupError.refused(error.localizedDescription)) } else { step?.resume(returning: Data()) }
         step = nil
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard characteristic.uuid == stepUUID, !stepWrite else { return }
         if let error { step?.resume(throwing: SetupError.refused(error.localizedDescription)) } else { step?.resume(returning: characteristic.value ?? Data()) }
         step = nil
     }

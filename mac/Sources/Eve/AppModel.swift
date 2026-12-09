@@ -34,6 +34,7 @@ final class AppModel: ObservableObject {
     }
 
     func disconnect() {
+        if let hub { HubKeychain.delete(for: hub.link.clientId) }
         defaults.removeObject(forKey: "hub")
         hub = nil
         charms = []
