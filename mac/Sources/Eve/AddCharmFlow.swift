@@ -57,6 +57,7 @@ final class AddCharmFlow: ObservableObject {
             try await radio.scan { [weak self] charm in
                 Task { @MainActor in
                     guard let self else { return }
+                    if !self.nearby.contains(where: { $0.id == charm.id }) { Feedback.found() }
                     self.nearby.removeAll { $0.id == charm.id }
                     self.nearby.append(charm)
                     self.nearby.sort { $0.rssi > $1.rssi }
@@ -124,6 +125,7 @@ final class AddCharmFlow: ObservableObject {
         } catch SetupError.wrongCode {
             code = ""
             shakes += 1
+            Feedback.wrong()
             wrongCodes += 1
             guard wrongCodes >= 3 else {
                 codeProblem = "That is not the code on the charm. After three tries it shows a new one."
@@ -167,7 +169,9 @@ final class AddCharmFlow: ObservableObject {
                     // Paired is a record; ready is the charm checking in with the hub after this set-up began
                     // (each boot's check is noted; a few seconds allow for the hub's clock).
                     step = .working("Waiting for \(paired) to say hello to your hub…")
-                    step = try await reached(identity, since: began.addingTimeInterval(-5))
+                    let ready = try await reached(identity, since: began.addingTimeInterval(-5))
+                    if ready { Feedback.ready() }
+                    step = ready
                         ? .done(paired)
                         : .failed("\(paired) is paired but has not reached your hub. Is it on a network that can reach it?")
                 case .waiting: step = .failed("The charm joined \(ssid) but has not reached your hub. Is the hub on a network the charm can reach?")

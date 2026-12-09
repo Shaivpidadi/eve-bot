@@ -136,6 +136,7 @@ struct AddCharmView: View {
                     .onChange(of: flow.code) { typed in
                         let digits = String(typed.filter(\.isNumber).prefix(6))
                         if digits != typed { flow.code = digits; return }   // the cleaned value comes back through here
+                        if !digits.isEmpty { Feedback.digit() }
                         if digits.count == 6 { flow.submitCode() }
                     }
                 HStack(spacing: 10) {
