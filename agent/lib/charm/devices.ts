@@ -111,9 +111,12 @@ export async function renameDevice(workspaceId: string, id: string, name: string
   return next === null ? null : publicDevice(next);
 }
 
-/** The charm reached the hub: its check at boot, or its gateway starting a session. Written at most once a minute. */
-export async function noteConnected(device: DeviceRecord, now = Date.now()): Promise<void> {
-  if (device.connectedAt !== undefined && now - Date.parse(device.connectedAt) < 60_000) return;
+/**
+ * The charm reached the hub: its gateway starting a session (at most once a minute), or its check at
+ * boot (every time: the Mac app waits for the one after set-up, and boots are few).
+ */
+export async function noteConnected(device: DeviceRecord, now = Date.now(), always = false): Promise<void> {
+  if (!always && device.connectedAt !== undefined && now - Date.parse(device.connectedAt) < 60_000) return;
   await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, connectedAt: new Date(now).toISOString() }));
 }
 

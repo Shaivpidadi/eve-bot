@@ -49,5 +49,8 @@ describe("POST /bot/v1/charm/devices/board", () => {
     const at = Date.parse("2026-12-09T10:00:00Z");
     expect(await otaAnswer({ deviceId: MAC, clientId: CLIENT }, "ws://hub/charm/v1/ws", at)).toHaveProperty("websocket");
     expect((await devices.listDevices("acme"))[0]?.connectedAt).toBe(new Date(at).toISOString());
+    // The next boot, seconds later, is noted too: the app waits for the check after its set-up.
+    await otaAnswer({ deviceId: MAC, clientId: CLIENT }, "ws://hub/charm/v1/ws", at + 5_000);
+    expect((await devices.listDevices("acme"))[0]?.connectedAt).toBe(new Date(at + 5_000).toISOString());
   });
 });

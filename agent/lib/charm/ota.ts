@@ -46,7 +46,7 @@ export async function otaAnswer(board: BoardHeaders, socket: string, now = Date.
   const paired = await deviceForBoard(board.deviceId, board.clientId);
   if (paired !== null) {
     // Its check at boot is the charm reaching the hub: its socket opens only when someone talks to it.
-    await noteConnected(paired.record, now);
+    await noteConnected(paired.record, now, true);
     return { server_time: serverTime, websocket: { url: socket, token: paired.token, version: 1 } };
   }
   const pending = await startPairing(board.deviceId, board.clientId, now);
