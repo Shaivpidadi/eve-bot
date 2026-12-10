@@ -98,6 +98,8 @@ export function httpHub(options: HubClientOptions): CharmHub {
         }
         if (event.type === "call.started") {
           yield { kind: "call" };
+        } else if (event.type === "call.input" && typeof data.name === "string") {
+          yield { kind: "call", name: data.name };   // a tool's first line names it: what the charm shows it doing
         } else if (event.type === "model.started" && typeof data.modelId === "string") {
           yield { kind: "engine", name: engineName(data.modelId) };
         } else if (event.type === "content.delta") {

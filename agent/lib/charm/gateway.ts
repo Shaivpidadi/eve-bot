@@ -21,6 +21,8 @@ export interface Prepared {
   readonly deviceToken: string;
   /** How far the charm had heard its room; null before its first conversation. */
   readonly heard: number | null;
+  /** Its first session ever: it has never read its room (a room started over is not this). */
+  readonly first?: boolean;
   /** The language its firmware speaks ("en"), for speech to text; null when the board never said. */
   readonly language: string | null;
 }
@@ -47,7 +49,7 @@ export async function prepareCharm(input: {
   const open = async () => {
     const response = await fetcher(`${hubBase}/bot/v1/charm/session`, { method: "POST", headers: { ...headers, authorization: `Bearer ${input.deviceToken}` } });
     if (!response.ok) return null;
-    return (await response.json()) as { room: string; token: string; expiresIn: number; heard?: number | null; language?: string | null };
+    return (await response.json()) as { room: string; token: string; expiresIn: number; heard?: number | null; language?: string | null; first?: boolean };
   };
   const first = await open();
   if (first === null) return null;
@@ -59,7 +61,7 @@ export async function prepareCharm(input: {
     current = { token: next.token, until: Date.now() + (next.expiresIn - 60) * 1000 };
     return current.token;
   };
-  return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null, language: typeof first.language === "string" ? first.language : null };
+  return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null, first: first.first === true, language: typeof first.language === "string" ? first.language : null };
 }
 
 /** Runs one charm conversation on an upgraded socket. */
@@ -105,6 +107,8 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     if (open.length > 0) session.offer(open.at(-1)!);
     else if (gone.length > 0) session.notify({ type: "alert", status: "Cancelled", message: gone.length === 1 ? "An old Mac request waited too long, so I didn't do it." : `${gone.length} old Mac requests waited too long, so I didn't do them.`, emotion: "neutral" });
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
+    // Its very first session (it has never read its room): a hello, so the owner knows set-up worked.
+    else if (prepared.first === true) session.notify({ type: "alert", status: "Hello", message: "I'm ready. Press my button and ask me anything.", emotion: "happy" });
     heard(Math.min(end, session.openAskCursor() ?? Number.MAX_SAFE_INTEGER));   // never past an ask still open
   };
   ws.on("message", (data, isBinary) => {

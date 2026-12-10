@@ -96,6 +96,18 @@ describe("httpHub", () => {
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "text", delta: "Yes." }, { kind: "done" }]);
   });
 
+  it("names the tool a turn calls, from the first line of its input", async () => {
+    const lines = [
+      line("delivery.consumed", { parts: [{ kind: "text", text: WORDS }] }),
+      line("call.input", { callId: "c1", delta: "", kind: "tool", name: "web_search" }),
+      line("call.input", { callId: "c1", delta: "{\"q" }),
+      line("call.started", { callId: "c1" }),
+      line("turn.settled", { outcome: "completed" }),
+    ];
+    const { client } = hub(lines);
+    expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "call", name: "web_search" }, { kind: "call" }, { kind: "done" }]);
+  });
+
   it("waits for a new room's session instead of giving up on its first stream", async () => {
     const { client, calls } = hub(RECORDED, { noSessionYet: 2 });
     expect((await collect(client.turn(WORDS, new AbortController().signal))).at(-1)).toEqual({ kind: "done" });

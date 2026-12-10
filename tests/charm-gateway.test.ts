@@ -113,4 +113,25 @@ describe("attachCharm", () => {
     expect(batteries).toEqual([{ level: 84, charging: true }]);
     expect(session.state).toBe("idle");
   });
+
+  it("says hello on a new charm's first session, and not after", async () => {
+    const statuses = async (heard: number | null, first: boolean) => {
+      const fetcher = (async (url: string) => {
+        const path = url.replace("http://hub", "");
+        if (path === "/bot/v1/charm/session") return Response.json({ room: "charm", token: "api", expiresIn: 900, heard, first });
+        if (path.endsWith("/length")) return Response.json({ length: 3 });
+        return path === "/bot/v1/charm/heard" ? Response.json({}) : new Response("");
+      }) as typeof fetch;
+      const prepared = (await prepareCharm({ hubBase: "http://hub", deviceToken: "bdv.x", fetcher }))!;
+      const sent: string[] = [];
+      const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
+      attachCharm(ws as never, prepared, fetcher);
+      ws.emit("message", Buffer.from('{"type":"hello"}'), false);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert").map((m) => m.status);
+    };
+    expect(await statuses(null, true)).toEqual(["Hello"]);
+    expect(await statuses(null, false)).toEqual([]);   // its room started over: not a new charm
+    expect(await statuses(3, false)).toEqual([]);
+  });
 });

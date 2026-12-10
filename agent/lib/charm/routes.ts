@@ -94,7 +94,7 @@ export async function charmSession(request: Request): Promise<Response> {
   if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
   await noteConnected(device);
   const minted = await mintToken(client, { ttlS: SESSION_TTL_S });
-  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: heardIn(device, await roomGeneration(device.workspaceId, CHARM_ROOM)), language: device.language ?? null });
+  return json({ workspaceId: device.workspaceId, device: { id: device.id, name: device.name }, room: CHARM_ROOM, token: minted.token, expiresIn: minted.expiresIn, heard: heardIn(device, await roomGeneration(device.workspaceId, CHARM_ROOM)), language: device.language ?? null, first: device.heard === undefined });
 }
 
 /** Settings → Devices, for the signed-in workspace. */

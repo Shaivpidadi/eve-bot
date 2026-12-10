@@ -1,4 +1,4 @@
-import { darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
+import { captionFor, darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
@@ -248,7 +248,12 @@ export class CharmSession {
         if (answer === "cancel") return await say("Okay, I left it.", "Okay, I left it.");
         events = (signal) => this.hub.answer(asked.requestId, answer, signal);
       }
-      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say });
+      // While it works, the charm shows what on: "Checking your Mac…" over the thinking dot.
+      const calling = (tool: string) => {
+        const text = captionFor(tool);
+        if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
+      };
+      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
       // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
       if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
         const said = reply.said!.trim();

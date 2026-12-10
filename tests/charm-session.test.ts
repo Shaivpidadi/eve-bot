@@ -218,6 +218,12 @@ describe("CharmSession", () => {
     expect(checked).toEqual(["Committing that now."]);
   });
 
+  it("shows what HQ is doing while it works, by the tool it called, and nothing for a tool not worth a word", async () => {
+    const r = rig({ hub: replying([{ kind: "call", name: "notify" }, { kind: "call", name: "mac_run" }, { kind: "call" }, { kind: "text", delta: "Done." }, { kind: "call", name: "web_search" }, { kind: "done" }]) });
+    await talk(r);
+    expect(r.texts.filter((t) => t.type === "caption")).toEqual([expect.objectContaining({ type: "caption", text: "Working on your Mac…" })]);   // none once it is talking
+  });
+
   it("lets go of a sound the model doubts was speech in the follow-up window, never a word it is sure of", async () => {
     const heard: Record<string, unknown>[] = [{ text: "What's next?", noSpeech: 0.01, logprob: -0.3 }, { text: "Bop bop.", noSpeech: 0.72, logprob: -1.3 }, { text: "Thanks.", noSpeech: 0.03, logprob: -0.77 }];
     const turns: string[] = [];

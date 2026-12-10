@@ -46,6 +46,8 @@ export async function followReply(input: {
   readonly signal: AbortSignal;
   readonly timers: CharmTimers;
   readonly say: (sentence: string, subtitle: string) => Promise<void>;
+  /** A tool the turn called, by name, before any of the reply is said. */
+  readonly calling?: (tool: string) => void;
 }): Promise<Reply> {
   const stream = new SentenceStream();
   let engine: string | null = null;
@@ -72,7 +74,10 @@ export async function followReply(input: {
       if (follow.signal.aborted) break;
       if (event.kind === "engine") engine = engineLabel(event.name);
       else if (event.kind === "ask") ask = event.ask;
-      else if (event.kind === "call") acted = true;
+      else if (event.kind === "call") {
+        acted = true;
+        if (event.name !== undefined && said === "") input.calling?.(event.name);
+      }
       else if (event.kind === "text") {
         said += event.delta;
         await sayAll(stream.push(event.delta));

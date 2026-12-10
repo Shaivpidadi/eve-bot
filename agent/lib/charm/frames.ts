@@ -82,7 +82,22 @@ export type ServerMessage =
   | { readonly type: "tts"; readonly state: "sentence_start"; readonly text: string }
   | { readonly type: "llm"; readonly emotion: string; readonly text: string }
   | { readonly type: "alert"; readonly status: string; readonly message: string; readonly emotion: string }
-  | { readonly type: "mcp"; readonly payload: unknown };
+  | { readonly type: "mcp"; readonly payload: unknown }
+  /** A few words on what HQ is doing while it works; this repo's firmware shows them at the top for a few seconds, stock firmware ignores them. */
+  | { readonly type: "caption"; readonly text: string };
+
+/** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
+export function captionFor(tool: string): string | null {
+  if (tool.startsWith("mac_")) return tool === "mac_look" ? "Looking at your Mac…" : "Working on your Mac…";
+  if (tool.startsWith("browser_") || tool.startsWith("page_")) return "Using the browser…";
+  const captions: Record<string, string> = {
+    assign_job: "Starting a job…", run_job: "Starting a job…", hire_bot: "Hiring a teammate…",
+    list_jobs: "Checking your jobs…", job_status: "Checking your jobs…", cancel_job: "Stopping a job…",
+    web_search: "Searching the web…", message_teammate: "Asking a teammate…",
+    read_file: "Reading a file…", write_file: "Writing a file…", bash: "Running a command…",
+  };
+  return captions[tool] ?? null;
+}
 
 /** The `llm` face for a mood: the emoji is what the firmware shows. */
 export const EMOTIONS = { neutral: "😶", happy: "🙂", thinking: "🤔", sad: "😔", surprised: "😲" } as const;

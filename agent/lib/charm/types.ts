@@ -34,7 +34,7 @@ export type HubEvent =
   | { readonly kind: "engine"; readonly name: string }
   | { readonly kind: "ask"; readonly ask: CharmAsk }
   /** The turn called a tool: it did something, not only said something. */
-  | { readonly kind: "call" }
+  | { readonly kind: "call"; readonly name?: string }
   | { readonly kind: "done" };
 
 export interface CharmHub {

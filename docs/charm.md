@@ -119,6 +119,11 @@ after 8 s of silence the charm goes back to sleep. After an answer it listens
 - **What you hear:** HQ answers in a sentence or two, and the screen shows
   your words and the answer, starting with which model answered ("Claude ·").
 - **Longer work:** it becomes a job; HQ says what it started.
+- **While HQ works:** a few words at the top say what on ("Checking your
+  Mac…", "Starting a job…", "Searching the web…"), by the tool it called
+  (firmware in this repo; stock firmware ignores them).
+- **First time:** a charm's very first conversation opens with a hello, so
+  you know set-up worked.
 - **Questions:** when HQ needs you to choose ("Which calendar? Say Work or
   Home."), press and say the choice, or "never mind".
 - **Approvals:** what waits for your OK (a change on your Mac, an email) is
