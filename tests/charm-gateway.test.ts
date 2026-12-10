@@ -70,7 +70,7 @@ describe("attachCharm", () => {
     attachCharm(ws as never, prepared, fetcher);
     ws.emit("message", Buffer.from('{"type":"hello"}'), false);
     await new Promise((resolve) => setTimeout(resolve, 1_600));
-    expect(sent.map((s) => JSON.parse(s)).find((m) => m.type === "alert")).toMatchObject({ status: "While you were away", message: "Your report on the Q3 numbers is ready in the console." });
+    expect(sent.map((s) => JSON.parse(s)).find((m) => m.type === "alert")).toMatchObject({ status: "While you were away", message: "Your report on the Q3 numbers is ready in the console.", emotion: "happy" });
     expect(heard).toEqual([{ cursor: 9 }]);
   });
 
@@ -88,7 +88,7 @@ describe("attachCharm", () => {
     attachCharm(ws as never, prepared, fetcher);
     ws.emit("message", Buffer.from('{"type":"hello"}'), false);
     await new Promise((resolve) => setTimeout(resolve, 1_600));
-    expect(sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert")).toMatchObject([{ type: "alert", status: "Cancelled", message: "An old Mac request waited too long, so I didn't do it.", emotion: "neutral" }]);
+    expect(sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert")).toMatchObject([{ type: "alert", status: "Cancelled", message: "An old Mac request waited too long, so I didn't do it.", emotion: "sad" }]);
   });
 
   it("asks a charm with MCP how it is, and passes its battery to the hub", async () => {

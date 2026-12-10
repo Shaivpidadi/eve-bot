@@ -105,7 +105,7 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     if (session.turns !== turns || session.state !== "idle") return;
     const gone = hub.expired?.() ?? [];
     if (open.length > 0) session.offer(open.at(-1)!);
-    else if (gone.length > 0) session.notify({ type: "alert", status: "Cancelled", message: gone.length === 1 ? "An old Mac request waited too long, so I didn't do it." : `${gone.length} old Mac requests waited too long, so I didn't do them.`, emotion: "neutral" });
+    else if (gone.length > 0) session.notify({ type: "alert", status: "Cancelled", message: gone.length === 1 ? "An old Mac request waited too long, so I didn't do it." : `${gone.length} old Mac requests waited too long, so I didn't do them.`, emotion: "sad" });
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
     // Its very first session (it has never read its room): a hello, so the owner knows set-up worked.
     else if (prepared.first === true) session.notify({ type: "alert", status: "Hello", message: "I'm ready. Press my button and ask me anything.", emotion: "happy" });
