@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..050bafe 100644
+index 300a36c..15a0f94 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -131,7 +131,7 @@ index 300a36c..050bafe 100644
 +        } else if (strcmp(type->valuestring, "caption") == 0) {   // eve: a few words on what HQ is doing, over the thinking dot
 +            auto text = cJSON_GetObjectItem(root, "text");
 +            if (cJSON_IsString(text)) {
-+                Schedule([display, caption = std::string(text->valuestring)]() { display->ShowNotification(caption.c_str(), 4000); });
++                Schedule([display, caption = std::string(text->valuestring)]() { display->ShowCaption(caption.c_str(), 4000); });
 +            }
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
@@ -373,7 +373,7 @@ index 866c2a7..9d5f748 100644
  
  
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 358a094..337ab37 100644
+index 358a094..0e787b9 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
 @@ -1,4 +1,6 @@
@@ -387,48 +387,62 @@ index 358a094..337ab37 100644
      audio_engine_ = std::make_unique<LiteAudioEngine>();
  #endif
      audio_engine_->OnOutput([this](std::vector<int16_t>&& data) {
-+        MeasureLevel(data);
++        MeasureLevel(data, input_level_);
          PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
      });
      audio_engine_->OnVadStateChange([this](bool speaking) {
-@@ -566,6 +569,18 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+@@ -348,6 +351,8 @@ void AudioService::AudioOutputTask() {
+             callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
+         }
+ 
++        MeasureLevel(task.pcm, output_level_);
++        output_at_us_.store(esp_timer_get_time());
+         codec_->OutputData(task.pcm);
+ 
+         /* Update the last output time */
+@@ -566,6 +571,19 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
      }
  }
  
-+// How loud the room is, 0..100, from what the mic sends (for Notes' bars): -60 dBFS is 0, -10 dBFS is 100,
-+// up at once and down by a quarter of the way each frame, so a word shows and fades rather than flickers.
-+void AudioService::MeasureLevel(const std::vector<int16_t>& pcm) {
++// How loud the room is, 0..100, from what the mic sends (for Notes' bars), or the charm's own voice from what
++// it plays (for the face's bars): -60 dBFS is 0, -10 dBFS is 100, up at once and down by a quarter of the way
++// each frame, so a word shows and fades rather than flickers.
++void AudioService::MeasureLevel(const std::vector<int16_t>& pcm, std::atomic<int>& level) {
 +    if (pcm.empty()) return;
 +    double sum = 0;
 +    for (int16_t s : pcm) sum += (double)s * s;
 +    double db = 10.0 * std::log10(sum / pcm.size() / (32768.0 * 32768.0) + 1e-12);
 +    int now = std::clamp((int)((db + 60.0) * 2.0), 0, 100);
-+    int was = input_level_.load();
-+    input_level_.store(now >= was ? now : was - (was - now + 3) / 4);
++    int was = level.load();
++    level.store(now >= was ? now : was - (was - now + 3) / 4);
 +}
 +
  void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm) {
      AudioTask task;
      task.type = type;
 diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-index b79d033..a27f55f 100644
+index b79d033..78c15e6 100644
 --- a/main/audio/audio_service.h
 +++ b/main/audio/audio_service.h
-@@ -124,6 +124,8 @@ public:
+@@ -124,6 +124,10 @@ public:
      const std::string& GetLastWakeWord() const;
      std::vector<std::string> GetWakeWords() const;
      bool IsVoiceDetected() const { return voice_detected_; }
 +    // How loud the room is, 0..100, while the mic is being sent (Notes' bars).
 +    int InputLevel() const { return input_level_.load(); }
++    // The voice it plays, 0..100; 0 once nothing has played for 150 ms (between sentences).
++    int OutputLevel() const { return esp_timer_get_time() - output_at_us_.load() > 150000 ? 0 : output_level_.load(); }
      bool IsIdle();
      bool IsPlaybackIdle();
      bool IsWakeWordRunning() const {
-@@ -200,6 +202,8 @@ private:
+@@ -200,6 +204,10 @@ private:
  
      bool audio_engine_initialized_ = false;
      bool voice_detected_ = false;
 +    std::atomic<int> input_level_{0};
-+    void MeasureLevel(const std::vector<int16_t>& pcm);
++    std::atomic<int> output_level_{0};
++    std::atomic<int64_t> output_at_us_{0};
++    void MeasureLevel(const std::vector<int16_t>& pcm, std::atomic<int>& level);
  #if CONFIG_USE_DEVICE_AEC
      bool device_aec_enabled_ = true;
  #else
@@ -532,7 +546,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..f541e45 100644
+index 88b2d83..b392c6a 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -648,7 +662,7 @@ index 88b2d83..f541e45 100644
      }
  };
  
-@@ -123,8 +187,1726 @@ public:
+@@ -123,8 +187,1850 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -688,7 +702,13 @@ index 88b2d83..f541e45 100644
 +        bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
 +        // Off its network, the face says so where "Ready" (or the clock) would be, rather than failing at the next press.
 +        bool offline = (idle || clock) && !WifiManager::GetInstance().IsConnected() && !WifiManager::GetInstance().IsConfigMode();
-+        SpiLcdDisplay::SetStatus(offline ? "No Wi-Fi" : idle ? "Ready" : (listening || speaking) ? "" : status);
++        // Waiting, the top says the time (not "Ready"): the minute's clock goes on from there.
++        char now[8] = "";
++        time_t t = time(nullptr);
++        struct tm tm_now;
++        localtime_r(&t, &tm_now);
++        if (tm_now.tm_year > 120) strftime(now, sizeof(now), "%H:%M", &tm_now);
++        SpiLcdDisplay::SetStatus(offline ? "No Wi-Fi" : idle ? now : (listening || speaking) ? "" : status);
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
 +        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
@@ -938,7 +958,7 @@ index 88b2d83..f541e45 100644
 +            return "ok";
 +        }
 +        if (verb == "caption") {   // as the hub's caption: what HQ is doing, for a few seconds
-+            ShowNotification(rest.c_str(), 4000);
++            ShowCaption(rest.c_str(), 4000);
 +            return "ok";
 +        }
 +        if (verb == "chat") {
@@ -1179,7 +1199,7 @@ index 88b2d83..f541e45 100644
 +        // The words heard: the mic is done, and the answer is being thought of.
 +        if (ring_ != nullptr && user && content != nullptr && content[0] != '\0') {
 +            Phase(false, 0xE07BFF, false);
-+            Behave(Act::Pace);
++            Behave(Act::Home);   // it stands in the middle, in its thinking ring
 +        }
 +    }
 +
@@ -2259,6 +2279,8 @@ index 88b2d83..f541e45 100644
 +        Flatten();
 +        if (act_ != Act::Stand) Walk(this, x_);   // mid-walk: the step, not the face
 +        if (own) React(emotion);
++        // Thinking with no words heard first (a tapped Approve): the ring goes round all the same.
++        if (strcmp(emotion, "thinking") == 0 && !idle_ && !approving_ && mood_ != Mood::Speak) SetMood(Mood::Think);
 +        return shown;
 +    }
 +
@@ -2341,8 +2363,124 @@ index 88b2d83..f541e45 100644
 +    }
 +
 +private:
++    // The face's states, round the character where it stands in the middle: listening is a red ring that
++    // breathes, with bars under it for what the mic hears; thinking is a purple arc going round, with what HQ
++    // is doing in a pill under it; speaking is green bars for its own voice. Nothing at the screen's edge.
++    enum class Mood { None, Listen, Think, Speak };
++    Mood mood_ = Mood::None;
++    lv_obj_t* halo_ = nullptr;
++    lv_obj_t* meter_ = nullptr;
++    lv_obj_t* meter_bars_[9] = {};
++    lv_obj_t* cap_ = nullptr;
++    lv_obj_t* cap_text_ = nullptr;
++    lv_timer_t* meter_timer_ = nullptr;
++    lv_timer_t* cap_timer_ = nullptr;
++    static constexpr int kFaceY = 216, kHalo = 212;   // the character's middle at home, and the ring round it
++    void BuildMoods() {
++        halo_ = lv_arc_create(lv_layer_top());
++        lv_obj_set_size(halo_, kHalo, kHalo);
++        lv_obj_align(halo_, LV_ALIGN_TOP_MID, 0, kFaceY - kHalo / 2);
++        lv_arc_set_bg_angles(halo_, 0, 360);
++        lv_obj_remove_style(halo_, nullptr, LV_PART_KNOB);
++        lv_obj_remove_flag(halo_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_style_arc_width(halo_, 3, LV_PART_MAIN);
++        lv_obj_set_style_arc_color(halo_, lv_color_hex(0x1C1E26), LV_PART_MAIN);
++        lv_obj_set_style_arc_width(halo_, 4, LV_PART_INDICATOR);
++        lv_obj_add_flag(halo_, LV_OBJ_FLAG_HIDDEN);
++        meter_ = Box(lv_layer_top(), 9 * 6 + 8 * 7, 40, 0, 0);
++        lv_obj_set_style_bg_opa(meter_, LV_OPA_TRANSP, 0);
++        lv_obj_align(meter_, LV_ALIGN_TOP_MID, 0, kFaceY + kHalo / 2 + 16);
++        for (int i = 0; i < 9; i++) {
++            meter_bars_[i] = Box(meter_, 6, 6, 3, 0xFF3B30);
++            lv_obj_align(meter_bars_[i], LV_ALIGN_LEFT_MID, i * 13, 0);
++        }
++        lv_obj_add_flag(meter_, LV_OBJ_FLAG_HIDDEN);
++        meter_timer_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->Meter(); }, 70, this);
++        lv_timer_pause(meter_timer_);
++        cap_ = Box(lv_layer_top(), LV_SIZE_CONTENT, 38, 19, 0x121318);
++        Edge(cap_, 0x262934, LV_OPA_COVER);
++        lv_obj_set_style_pad_hor(cap_, 16, 0);
++        lv_obj_set_style_max_width(cap_, LV_HOR_RES - 48, 0);
++        lv_obj_align(cap_, LV_ALIGN_TOP_MID, 0, kFaceY + kHalo / 2 + 14);
++        cap_text_ = Words(cap_, &font_noto_sans_basic_16_4, 0x9CA3B2, "");
++        lv_label_set_long_mode(cap_text_, LV_LABEL_LONG_MODE_DOTS);
++        lv_obj_center(cap_text_);
++        lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++        cap_timer_ = lv_timer_create([](lv_timer_t* t) {
++            auto* d = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            lv_obj_add_flag(d->cap_, LV_OBJ_FLAG_HIDDEN);
++            lv_timer_pause(t);
++        }, 4000, this);
++        lv_timer_pause(cap_timer_);
++    }
++    // The bars: the newest level in the middle, older ones spread out to both sides, so it ripples outwards.
++    int meter_h_[5] = {};
++    void Meter() {
++        auto& audio = Application::GetInstance().GetAudioService();
++        int level = qa_level.load() >= 0 ? qa_level.load() : mood_ == Mood::Speak ? audio.OutputLevel() : audio.InputLevel();
++        for (int i = 4; i > 0; i--) meter_h_[i] = meter_h_[i - 1];
++        meter_h_[0] = 6 + level * 34 / 100;
++        for (int i = 0; i < 9; i++) lv_obj_set_height(meter_bars_[i], meter_h_[i < 4 ? 4 - i : i - 4]);
++    }
++    void SetMood(Mood mood) {
++        if (halo_ == nullptr) BuildMoods();
++        if (mood == mood_) return;
++        mood_ = mood;
++        lv_anim_delete(halo_, nullptr);
++        lv_obj_set_style_opa(halo_, LV_OPA_COVER, 0);
++        lv_obj_set_flag(halo_, LV_OBJ_FLAG_HIDDEN, mood != Mood::Listen && mood != Mood::Think);
++        bool bars = mood == Mood::Listen || mood == Mood::Speak;
++        lv_obj_set_flag(meter_, LV_OBJ_FLAG_HIDDEN, !bars);
++        if (mood != Mood::Think) lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++        if (bars) {
++            for (auto& h : meter_h_) h = 6;   // quiet: a row of dots, never nothing
++            for (auto* b : meter_bars_) {
++                lv_obj_set_style_bg_color(b, lv_color_hex(mood == Mood::Speak ? 0x34D399 : 0xFF3B30), 0);
++                lv_obj_set_height(b, 6);
++            }
++            lv_timer_resume(meter_timer_);
++        } else {
++            lv_timer_pause(meter_timer_);
++        }
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, halo_);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        if (mood == Mood::Listen) {   // the whole ring, breathing
++            lv_obj_set_style_arc_color(halo_, lv_color_hex(0xFF3B30), LV_PART_INDICATOR);
++            lv_arc_set_angles(halo_, 0, 360);
++            lv_anim_set_values(&a, LV_OPA_40, LV_OPA_COVER);
++            lv_anim_set_duration(&a, 700);
++            lv_anim_set_reverse_duration(&a, 700);
++            lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)o, v, 0); });
++            lv_anim_start(&a);
++        } else if (mood == Mood::Think) {   // a quarter of it, going round
++            lv_obj_set_style_arc_color(halo_, lv_color_hex(0xA78BFA), LV_PART_INDICATOR);
++            lv_arc_set_angles(halo_, 0, 90);
++            lv_anim_set_values(&a, 0, 360);
++            lv_anim_set_duration(&a, 1100);
++            lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_rotation((lv_obj_t*)o, v); });
++            lv_anim_start(&a);
++        }
++    }
++    void ShowCaption(const char* text, int duration_ms) override {
++        DisplayLockGuard lock(this);
++        if (mood_ != Mood::Think || cap_ == nullptr) {   // not thinking: a note at the top, as before
++            ShowNotification(text, duration_ms);
++            return;
++        }
++        lv_label_set_text(cap_text_, text);
++        lv_obj_remove_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++        lv_timer_set_period(cap_timer_, duration_ms);
++        lv_timer_reset(cap_timer_);
++        lv_timer_resume(cap_timer_);
++    }
++
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
 +    void Phase(bool ring, uint32_t dot, bool up) {
++        SetMood(ring ? Mood::Listen : up ? Mood::None : dot == 0xE07BFF ? Mood::Think : dot == 0x6FF0BF ? Mood::Speak : Mood::None);
++        dot = 0;   // the dot at the top is gone: the ring and bars round the character say it
++        ring = false;
 +        for (auto* w : rings_) lv_obj_set_flag(w, LV_OBJ_FLAG_HIDDEN, !ring);
 +        lv_anim_delete(dot_, Breathe);
 +        lv_obj_set_flag(dot_, LV_OBJ_FLAG_HIDDEN, dot == 0);
@@ -2375,7 +2513,7 @@ index 88b2d83..f541e45 100644
      }
  };
  
-@@ -147,6 +1929,46 @@ protected:
+@@ -147,6 +2053,46 @@ protected:
      }
  };
  
@@ -2422,7 +2560,7 @@ index 88b2d83..f541e45 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1978,94 @@ private:
+@@ -156,58 +2102,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2553,7 +2691,7 @@ index 88b2d83..f541e45 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2112,7 @@ private:
+@@ -254,6 +2236,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2561,7 +2699,7 @@ index 88b2d83..f541e45 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2217,33 @@ private:
+@@ -358,11 +2341,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2596,7 +2734,7 @@ index 88b2d83..f541e45 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2267,11 @@ public:
+@@ -386,6 +2391,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2608,7 +2746,7 @@ index 88b2d83..f541e45 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2290,55 @@ public:
+@@ -404,16 +2414,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3861,10 +3999,10 @@ index 0000000..5b65435
 +
 +}  // namespace muse
 diff --git a/main/display/display.h b/main/display/display.h
-index c5b0c42..4d00332 100644
+index c5b0c42..cd97753 100644
 --- a/main/display/display.h
 +++ b/main/display/display.h
-@@ -49,6 +49,15 @@ public:
+@@ -49,6 +49,17 @@ public:
      // physical refresh has already completed. Callers are free to ignore the result.
      virtual bool SetEmotion(const char* emotion);
      virtual void SetChatMessage(const char* role, const char* content);
@@ -3877,6 +4015,8 @@ index c5b0c42..4d00332 100644
 +    // After Stop: "Writing notes..." until the hub says how it ended: "saved" (with HQ's line), "empty" or "failed".
 +    virtual void NotesWriting() { ShowNotes(false); }
 +    virtual void NotesResult(const char* state, int seconds, const char* summary) {}
++    // What HQ is doing ("Searching..."), while it thinks: a note at the top unless the face has a place for it.
++    virtual void ShowCaption(const char* text, int duration_ms) { ShowNotification(text, duration_ms); }
      // Remove a matching message without clearing newer content, when supported.
      virtual void RemoveChatMessage(const char* role, const char* content) {}
      virtual void ClearChatMessages();
