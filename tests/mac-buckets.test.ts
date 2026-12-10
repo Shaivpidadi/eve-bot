@@ -151,9 +151,9 @@ describe("a destructive action on the charm", () => {
     expect(long.line).toBe("Run osascript in me. Eve does not know this command; once you approve it, it runs again without asking. Say approve or deny, or tap.");
   });
 
-  it("is approved by a yes, denied by a no, and asked again when it is neither", () => {
-    expect(matchAnswer("yes", card(3))).toEqual({ optionId: "approve" });
-    expect(matchAnswer("Yes, running terminal.", card(3))).toEqual({ optionId: "approve" });
+  it("is approved by the word approve, denied by a no, and asked again when it is neither", () => {
+    expect(matchAnswer("yes", card(3))).toBeNull();
+    expect(matchAnswer("Yes, approve.", card(3))).toEqual({ optionId: "approve" });
     expect(matchAnswer("no", card(3))).toEqual({ optionId: "deny" });
     expect(matchAnswer("on my Mac", card(3))).toBeNull();
     expect(matchAnswer("yes", card(2))).toEqual({ optionId: "approve" });
@@ -203,8 +203,8 @@ describe("a destructive action on the charm", () => {
       expect(denied.answers).toEqual([{ requestId: "m1", optionId: "deny" }]);
     });
 
-    it("takes a spoken yes, and asks again for words that answer nothing", async () => {
-      const r = rig(card(3), ["on my Mac", "yes"]);
+    it("takes a spoken approve, and asks again for words that answer nothing", async () => {
+      const r = rig(card(3), ["on my Mac", "approve"]);
       await r.press();
       expect(r.answers).toEqual([]);
       await r.press();

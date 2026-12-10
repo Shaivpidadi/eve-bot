@@ -33,6 +33,17 @@ describe("matchAnswer", () => {
     expect(matchAnswer("what time is it", approval)).toBeNull();
   });
 
+  it("takes only the word approve for what cannot be undone, never a passing okay", () => {
+    for (const title of ['Not known to eve: On the Mac, in /: osascript -e tell application "Terminal". Once you approve it, this exact command runs again without asking. Approve?', "Destructive, cannot be undone: On the Mac, in notes: rm TODO.md. Approve?"]) {
+      const unsafe = { ...approval, title };
+      for (const casual of ["okay", "sure", "yes", "yeah, go ahead", "do it"]) expect(matchAnswer(casual, unsafe)).toBeNull();
+      expect(matchAnswer("yes, approve", unsafe)).toEqual({ optionId: "approve" });
+      expect(matchAnswer("approved", unsafe)).toEqual({ optionId: "approve" });
+      expect(matchAnswer("no", unsafe)).toEqual({ optionId: "deny" });
+    }
+    expect(matchAnswer("okay", approval)).toEqual({ optionId: "approve" });   // what can be undone still takes a plain yes
+  });
+
   it("matches a label said anywhere, or the option's place", () => {
     expect(matchAnswer("Work.", question)).toEqual({ optionId: "w" });
     expect(matchAnswer("the side project one please", question)).toEqual({ optionId: "s" });

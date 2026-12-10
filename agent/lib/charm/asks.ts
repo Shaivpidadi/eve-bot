@@ -13,7 +13,7 @@ import type { CharmAsk } from "./types";
  * stays in the console.
  *
  * A Mac action that cannot be undone (docs/mac.md, bucket 3) is always asked,
- * and the charm says so; a yes or Approve does it, a no or Deny does not.
+ * and the charm says so; the word approve or a tap on Approve does it, a no or Deny does not.
  */
 export interface AskPlan {
   /** What the charm says. */
@@ -76,7 +76,7 @@ export function planAsk(ask: CharmAsk): AskPlan {
   }
   const phrase = spokenPhrase(ask);
   if (approveDeny(ask) !== null && phrase !== null) {
-    // It always asks, and says it cannot be undone; a yes or a tap on Approve does it, as for any approval.
+    // It always asks, and says it cannot be undone; the word approve or a tap on Approve does it (matchAnswer).
     const { label, why } = reasoned((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*(Approve\?|Only a spoken[\s\S]*)$/, ""));
     const { screen, spoken } = briefly(label);
     return {
@@ -115,8 +115,10 @@ export function matchAnswer(words: string, ask: CharmAsk): { readonly optionId: 
   if (said === "") return null;
   const pair = approveDeny(ask);
   if (pair !== null) {
-    // A yes and a no together is not clear; nor is anything else.
-    const yes = /\b(approve[ds]?|yes|yeah|yep|ok|okay|sure|go ahead|do it|allow)\b/.test(said);
+    // A yes and a no together is not clear; nor is anything else. What cannot be undone takes the word
+    // approve itself: an "okay" said in passing, to a card the person may not have noticed, is not a decision.
+    const unsafe = promptBucket(ask.title ?? ask.prompt).bucket === 3;
+    const yes = (unsafe ? /\bapprove[ds]?\b/ : /\b(approve[ds]?|yes|yeah|yep|ok|okay|sure|go ahead|do it|allow)\b/).test(said);
     const no = /\b(deny|denied|no|nope|don t|dont|reject|stop|cancel)\b/.test(said);
     if (yes === no) return null;
     return { optionId: yes ? pair.approve.id : pair.deny.id };

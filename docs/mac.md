@@ -3,7 +3,7 @@
 The Bots work on the team's computer. With the companion running on your Mac,
 they can also work on **your Mac**: in a git repository there, in an app, on a
 file. Reading, opening and changes that can be undone run at once; only what
-cannot be undone waits for you (a tap or a yes), and the card says so.
+cannot be undone waits for you (a tap on Approve, or saying approve), and the card says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
 | What a Bot can do on the Mac | Tool | Bucket |
@@ -133,8 +133,9 @@ and nothing eve knows to be destructive, near keys or passwords, or `sudo` is
 ever remembered.
 
 **Always asked.** A destructive action is never run without you: the card
-says "Destructive, cannot be undone" and why, and a tap on Approve or a yes
-(on the charm, the console or Telegram) does it; a no or Deny does not.
+says "Destructive, cannot be undone" and why, and a tap on Approve does it
+(on the charm, the console or Telegram), or on the charm the word "approve":
+a passing "okay" or "sure" does not. A no or Deny does not run it.
 
 **Unknown or unclear is stricter.** A tool or action the hub does not know
 is destructive. A command listed under `commands` is never safe. A read
