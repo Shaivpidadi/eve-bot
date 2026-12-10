@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..0a3ce63 100644
+index 300a36c..37ad523 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -22,7 +22,21 @@ index 300a36c..0a3ce63 100644
  
  #define TAG "Application"
  
-@@ -263,6 +264,7 @@ void Application::Run() {
+@@ -211,7 +212,13 @@ void Application::Run() {
+             if (GetDeviceState() == kDeviceStateNotifying) {
+                 StopNotification();
+             }
++            if (notes_) {   // a meeting on a line that failed (the hub restarted, say): not "LIVE" with nothing recorded
++                notes_ = notes_paused_ = false;
++                Board::GetInstance().GetDisplay()->ShowNotes(false);
++            }
+             SetDeviceState(kDeviceStateIdle);
++            // The screen hears of idle a moment later: told now, the error is a card, not the old status line.
++            Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::STANDBY);
+             Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
+                   Lang::Sounds::OGG_EXCLAMATION);
+         }
+@@ -263,6 +270,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
              while (auto packet = audio_service_.PopPacketFromSendQueue()) {
@@ -30,7 +44,7 @@ index 300a36c..0a3ce63 100644
                  if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                      // Drop the remaining packets. Leaving them in the queue would
                      // stall the Opus codec task (it waits for queue space), which in
-@@ -297,8 +299,17 @@ void Application::Run() {
+@@ -297,8 +305,17 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -48,7 +62,7 @@ index 300a36c..0a3ce63 100644
  
              // Print debug info every 10 seconds
              if (clock_ticks_ % 10 == 0) {
-@@ -339,6 +350,7 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -339,6 +356,7 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -56,7 +70,7 @@ index 300a36c..0a3ce63 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -356,6 +368,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +374,7 @@ void Application::HandleNetworkDisconnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -64,7 +78,7 @@ index 300a36c..0a3ce63 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -592,12 +605,13 @@ void Application::InitializeProtocol() {
+@@ -592,12 +611,13 @@ void Application::InitializeProtocol() {
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
          if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -79,7 +93,7 @@ index 300a36c..0a3ce63 100644
          if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
              ESP_LOGW(TAG,
                       "Server sample rate %d does not match device output sample rate %d, "
-@@ -611,6 +625,10 @@ void Application::InitializeProtocol() {
+@@ -611,6 +631,10 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
@@ -90,7 +104,7 @@ index 300a36c..0a3ce63 100644
              SetDeviceState(kDeviceStateIdle);
          });
      });
-@@ -663,6 +681,7 @@ void Application::InitializeProtocol() {
+@@ -663,6 +687,7 @@ void Application::InitializeProtocol() {
              if (strcmp(state->valuestring, "start") == 0) {
                  Schedule([this]() {
                      aborted_ = false;
@@ -98,7 +112,7 @@ index 300a36c..0a3ce63 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +732,15 @@ void Application::InitializeProtocol() {
+@@ -713,6 +738,15 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -114,7 +128,7 @@ index 300a36c..0a3ce63 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,6 +758,7 @@ void Application::InitializeProtocol() {
+@@ -730,6 +764,7 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -122,7 +136,7 @@ index 300a36c..0a3ce63 100644
              auto status = cJSON_GetObjectItem(root, "status");
              auto message = cJSON_GetObjectItem(root, "message");
              auto emotion = cJSON_GetObjectItem(root, "emotion");
-@@ -791,10 +820,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +826,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -140,7 +154,7 @@ index 300a36c..0a3ce63 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +836,7 @@ void Application::DismissAlert() {
+@@ -803,6 +842,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -148,7 +162,7 @@ index 300a36c..0a3ce63 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +845,105 @@ void Application::DismissAlert() {
+@@ -811,11 +851,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -254,7 +268,7 @@ index 300a36c..0a3ce63 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1065,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1071,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -262,7 +276,7 @@ index 300a36c..0a3ce63 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1183,6 +1312,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1318,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -422,7 +436,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..692c484 100644
+index 88b2d83..b5cb00f 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -431,7 +445,7 @@ index 88b2d83..692c484 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,48 @@
+@@ -17,14 +19,51 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -460,10 +474,13 @@ index 88b2d83..692c484 100644
 +#include <numeric>
 +#include <atomic>
 +#include <cmath>
++#include <esp_wifi.h>
 +
 +// The QA console's stand-in for a hand turning the charm over: a tilt (in g) read instead of the motion
 +// sensor's, through the same path, until "imu real". NAN: the sensor's own reading.
 +static std::atomic<float> qa_tilt{NAN};
++// And for a finger on the button above (PWR): a press its task takes as the chip's own.
++static std::atomic<bool> qa_pwr{false};
 +#include <cmath>
 +#include <mutex>
 +#include <functional>
@@ -480,7 +497,7 @@ index 88b2d83..692c484 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +92,46 @@ public:
+@@ -56,23 +95,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -533,7 +550,7 @@ index 88b2d83..692c484 100644
      }
  };
  
-@@ -123,8 +182,1431 @@ public:
+@@ -123,8 +185,1443 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -777,6 +794,16 @@ index 88b2d83..692c484 100644
 +            SetStatus(status);
 +            return "ok";
 +        }
++        if (verb == "press") {   // "press pwr" (the button above, through its task), "press boot" (below, as its click does)
++            if (rest == "pwr") qa_pwr = true;
++            else if (rest == "boot") Application::GetInstance().ToggleChatState();
++            else return "press pwr|boot";
++            return "ok";
++        }
++        if (verb == "wifi" && rest == "drop") {   // the network lost, as out of range: it reconnects by itself
++            esp_wifi_disconnect();
++            return "ok";
++        }
 +        if (verb == "imu") {   // "imu -1" lays it face down, "imu 1" picks it up, "imu real" hands back to the sensor
 +            if (rest == "real") qa_tilt = NAN;
 +            else if (!rest.empty()) qa_tilt = strtof(rest.c_str(), nullptr);
@@ -921,7 +948,7 @@ index 88b2d83..692c484 100644
 +        }
 +        // The label's colour says what kind of news: good (green), a warning (amber), anything else (purple).
 +        bool good = strcmp(emotion, "happy") == 0 || strcmp(emotion, "laughing") == 0 || strcmp(emotion, "cool") == 0;
-+        bool bad = strcmp(emotion, "sad") == 0 || strcmp(emotion, "crying") == 0 || strcmp(emotion, "angry") == 0 || strcmp(emotion, "shocked") == 0;
++        bool bad = strcmp(emotion, "sad") == 0 || strcmp(emotion, "crying") == 0 || strcmp(emotion, "angry") == 0 || strcmp(emotion, "shocked") == 0 || strcmp(emotion, "cancel") == 0;
 +        uint32_t ink = good ? 0x6FF0BF : bad ? 0xFFB547 : 0xD8B4FF, ground = good ? 0x12301F : bad ? 0x3A2610 : 0x2A1C3D;
 +        std::string label(tag);
 +        for (auto& c : label) c = toupper((unsigned char)c);
@@ -1903,9 +1930,11 @@ index 88b2d83..692c484 100644
 +    virtual bool SetEmotion(const char* emotion) override {
 +        // Held across both (the lock is recursive): the PNG the base class shows is never drawn, only its flattened copy.
 +        DisplayLockGuard lock(this);
-+        bool shown = SpiLcdDisplay::SetEmotion(emotion);
-+        // An emotion it has no face for leaves the image as it was, maybe a step or a blink: neutral, not that.
-+        if (!shown) shown = SpiLcdDisplay::SetEmotion("neutral");
++        // Only the character's own faces: an emotion without one (none at all, or only an icon such as an error's
++        // "cancel", drawn where the character stands) is the neutral face, never a step or a blink left showing.
++        auto faces = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
++        bool own = faces != nullptr && faces->GetEmojiImage(emotion) != nullptr;
++        bool shown = SpiLcdDisplay::SetEmotion(own ? emotion : "neutral");
 +        if (emoji_image_ != nullptr) face_ = lv_image_get_src(emoji_image_);
 +        blink_end_ = 0;
 +        Flatten();
@@ -1965,7 +1994,7 @@ index 88b2d83..692c484 100644
      }
  };
  
-@@ -147,6 +1629,46 @@ protected:
+@@ -147,6 +1644,46 @@ protected:
      }
  };
  
@@ -2012,7 +2041,7 @@ index 88b2d83..692c484 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1678,94 @@ private:
+@@ -156,58 +1693,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2035,7 +2064,7 @@ index 88b2d83..692c484 100644
 -                self->ReturnToBrookesia();
 -                break;
 +            auto& app = Application::GetInstance();
-+            bool pressed = self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq();
++            bool pressed = (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) | qa_pwr.exchange(false);
 +            if (pressed && app.IsNotes()) {
 +                app.PauseNotes(!app.IsNotesPaused());   // recording a meeting, this button pauses and resumes it
 +            } else if (pressed) {
@@ -2143,7 +2172,7 @@ index 88b2d83..692c484 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1812,7 @@ private:
+@@ -254,6 +1827,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2151,7 +2180,7 @@ index 88b2d83..692c484 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1917,33 @@ private:
+@@ -358,11 +1932,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2186,7 +2215,7 @@ index 88b2d83..692c484 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1967,11 @@ public:
+@@ -386,6 +1982,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2198,7 +2227,7 @@ index 88b2d83..692c484 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +1990,55 @@ public:
+@@ -404,16 +2005,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
