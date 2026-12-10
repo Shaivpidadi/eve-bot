@@ -61,9 +61,13 @@ public struct HubCharm: Identifiable, Equatable, Sendable {
     public let deviceId: String
     /// When its socket last reached the hub (written at most once a minute).
     public let connectedAt: Date?
+    /// Its battery as it last reported it (0-100) and whether it was charging; nil before it has said, or without one.
+    public let battery: Int?
+    public let charging: Bool
 
-    public init(id: String, name: String, deviceId: String, connectedAt: Date?) {
+    public init(id: String, name: String, deviceId: String, connectedAt: Date?, battery: Int? = nil, charging: Bool = false) {
         self.id = id; self.name = name; self.deviceId = deviceId; self.connectedAt = connectedAt
+        self.battery = battery; self.charging = charging
     }
 }
 
@@ -111,7 +115,9 @@ public final class HubClient: @unchecked Sendable {
         dates.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return (json["devices"] as? [[String: Any]] ?? []).compactMap { item in
             guard let id = item["id"] as? String, let name = item["name"] as? String else { return nil }
-            return HubCharm(id: id, name: name, deviceId: item["deviceId"] as? String ?? "", connectedAt: (item["connectedAt"] as? String).flatMap(dates.date(from:)))
+            let battery = item["battery"] as? [String: Any]
+            return HubCharm(id: id, name: name, deviceId: item["deviceId"] as? String ?? "", connectedAt: (item["connectedAt"] as? String).flatMap(dates.date(from:)),
+                            battery: (battery?["level"] as? NSNumber)?.intValue, charging: battery?["charging"] as? Bool ?? false)
         }
     }
 

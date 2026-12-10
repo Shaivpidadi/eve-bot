@@ -90,4 +90,27 @@ describe("attachCharm", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert")).toMatchObject([{ type: "alert", status: "Cancelled", message: "An old Mac request waited too long, so I didn't do it.", emotion: "neutral" }]);
   });
+
+  it("asks a charm with MCP how it is, and passes its battery to the hub", async () => {
+    const batteries: unknown[] = [];
+    const fetcher = (async (url: string, init: RequestInit = {}) => {
+      const path = url.replace("http://hub", "");
+      if (path === "/bot/v1/charm/session") return Response.json({ room: "charm", token: "api", expiresIn: 900, heard: 9 });
+      if (path === "/bot/v1/charm/battery") return batteries.push(JSON.parse(String(init.body))), Response.json({ ok: true });
+      if (path.endsWith("/length")) return Response.json({ length: 9 });
+      return new Response("");
+    }) as typeof fetch;
+    const prepared = (await prepareCharm({ hubBase: "http://hub", deviceToken: "bdv.x", fetcher }))!;
+    const sent: string[] = [];
+    const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
+    const session = attachCharm(ws as never, prepared, fetcher);
+    ws.emit("message", Buffer.from('{"type":"hello","features":{"mcp":true}}'), false);
+    const calls = sent.map((s) => JSON.parse(s)).filter((m) => m.type === "mcp").map((m) => m.payload.params.name);
+    expect(calls).toEqual(["self.screen.set_theme", "self.get_device_status"]);
+    const status = JSON.stringify({ battery: { level: 83.6, charging: true } });
+    ws.emit("message", Buffer.from(JSON.stringify({ type: "mcp", payload: { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: status }] } } })), false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(batteries).toEqual([{ level: 84, charging: true }]);
+    expect(session.state).toBe("idle");
+  });
 });

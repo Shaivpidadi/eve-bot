@@ -94,6 +94,34 @@ export const darkTheme = (): ServerMessage => ({
   type: "mcp",
   payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } },
 });
+/** Asks a board with MCP how it is (`self.get_device_status`); its answer carries the battery, when it has one. */
+export const STATUS_CALL_ID = 2;
+export const deviceStatus = (): ServerMessage => ({
+  type: "mcp",
+  payload: { jsonrpc: "2.0", id: STATUS_CALL_ID, method: "tools/call", params: { name: "self.get_device_status", arguments: {} } },
+});
+
+export interface Battery {
+  readonly level: number;
+  readonly charging: boolean;
+}
+
+/** The battery in a board's answer to `deviceStatus`, or null for anything else (another call, no battery, odd JSON). */
+export function batteryOf(payload: unknown): Battery | null {
+  if (!isRecord(payload) || payload.id !== STATUS_CALL_ID || !isRecord(payload.result)) return null;
+  const first = Array.isArray(payload.result.content) ? payload.result.content[0] : undefined;
+  if (!isRecord(first) || typeof first.text !== "string") return null;
+  let status: unknown;
+  try {
+    status = JSON.parse(first.text);
+  } catch {
+    return null;
+  }
+  const battery = isRecord(status) && isRecord(status.battery) ? status.battery : null;
+  if (battery === null || typeof battery.level !== "number" || !Number.isFinite(battery.level)) return null;
+  return { level: Math.max(0, Math.min(100, Math.round(battery.level))), charging: battery.charging === true };
+}
+
 export const emotion = (name: Emotion): ServerMessage => ({ type: "llm", emotion: name, text: EMOTIONS[name] });
 
 export function encodeServerMessage(message: ServerMessage, sessionId: string): string {

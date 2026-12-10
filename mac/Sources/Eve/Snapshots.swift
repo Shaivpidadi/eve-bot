@@ -10,7 +10,7 @@ enum Snapshots {
         NSApplication.shared.appearance = appearance.flatMap(NSAppearance.init(named:))
         let hub = HubClient(link: HubLink(url: URL(string: "http://localhost:3000")!, clientId: "default.cli_preview"), secret: "")
         let now = Date()
-        let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5))]
+        let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now, battery: 84, charging: true), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5), battery: 17)]
         let nearby = [NearbyCharm(id: UUID(), name: "PROV_eve_AABC", rssi: -48), NearbyCharm(id: UUID(), name: "PROV_eve_10F2", rssi: -73)]
         let networks = [Network(ssid: "Home", rssi: -52, secure: true, known: true), Network(ssid: "Home-5G", rssi: -60, secure: true, known: false), Network(ssid: "Cafe guest", rssi: -78, secure: false, known: false)]
         let screens: [(String, AnyView)] = [

@@ -42,6 +42,17 @@ describe("POST /bot/v1/charm/devices/board", () => {
     expect(response.status).toBe(200);
     expect(Date.parse((await devices.listDevices("acme"))[0]?.connectedAt ?? "")).toBeGreaterThan(0);
   });
+  it("keeps the battery its gateway passes on, for the app's charm card", async () => {
+    const devices = await import("../agent/lib/charm/devices");
+    const { charmBattery } = await import("../agent/lib/charm/routes");
+    await devices.addDevice({ workspaceId: "acme", deviceId: MAC, clientId: CLIENT, name: "Desk", by: "owner" });
+    const { token } = (await devices.deviceForBoard(MAC, CLIENT))!;
+    const post = (body: unknown, auth = `Bearer ${token}`) => charmBattery(new Request("http://127.0.0.1:4274/bot/v1/charm/battery", { method: "POST", headers: { authorization: auth }, body: JSON.stringify(body) }));
+    expect((await post({ level: 41 }, "Bearer bdv.nope")).status).toBe(401);
+    expect((await post({ level: "full" })).status).toBe(400);
+    expect((await post({ level: 140, charging: true })).status).toBe(200);
+    expect((await devices.listDevices("acme"))[0]?.battery).toMatchObject({ level: 100, charging: true });
+  });
   it("marks it connected when it checks in at boot, which is what a charm just set up does first", async () => {
     const devices = await import("../agent/lib/charm/devices");
     const { otaAnswer } = await import("../agent/lib/charm/ota");

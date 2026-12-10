@@ -191,6 +191,11 @@ struct CharmRow: View {
                 }
             }
             Spacer()
+            if let level = charm.battery {
+                Label("\(level)%", systemImage: charm.charging ? "battery.100.bolt" : level <= 20 ? "battery.25" : level <= 60 ? "battery.50" : "battery.100")
+                    .font(.callout.monospacedDigit()).foregroundStyle(level <= 20 && !charm.charging ? Theme.warn : Theme.dim)
+                    .help(charm.charging ? "Charging, as it last said" : "Battery, as it last said")
+            }
         }
         .card(padding: 14)
         .help("Board \(charm.deviceId)")

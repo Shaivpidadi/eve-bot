@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { batteryOf, deviceStatus, encodeServerMessage, parseDeviceMessage } from "./frames";
 import { httpHub } from "./hub-client";
 import { CharmSession } from "./session";
 import { realTimers } from "./types";
@@ -79,6 +80,12 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
       headers: { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" },
       body: JSON.stringify({ cursor }),
     }).catch(report);
+  const battery = (level: number, charging: boolean) =>
+    void withHeaders(`${prepared.hubBase}/bot/v1/charm/battery`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ level, charging }),
+    }).catch(report);
   // Approvals still open in the room, as the hub records them, read again before each new request.
   const waiting = async () => (await hub.waiting?.(AbortSignal.timeout(6_000))) ?? [];
   const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(Math.min(hub.position(), session.openAskCursor() ?? Number.MAX_SAFE_INTEGER)), waiting, (line) =>
@@ -105,8 +112,15 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     if (isBinary) return session.onBinary(new Uint8Array(bytes));
     const text = bytes.toString("utf8");
     const first = session.state === "hello";
+    const message = parseDeviceMessage(text);
+    // Its answer to how it is: the battery goes to the hub, for the Mac app's charm card.
+    const level = message?.type === "mcp" ? batteryOf(message.payload) : null;
+    if (level !== null) return battery(level.level, level.charging);
     session.onText(text);
-    if (first && session.state === "idle") news().catch(report);
+    if (first && session.state === "idle") {
+      if (message?.type === "hello" && message.mcp) socket.sendText(encodeServerMessage(deviceStatus(), sessionId));
+      news().catch(report);
+    }
   });
   ws.on("close", () => session.onClose());
   ws.on("error", () => session.onClose());

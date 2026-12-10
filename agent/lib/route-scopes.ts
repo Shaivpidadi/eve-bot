@@ -34,6 +34,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "POST /bot/v1/charm/ota/activate": "public",
   "POST /bot/v1/charm/session": "public",
   "POST /bot/v1/charm/heard": "public",
+  "POST /bot/v1/charm/battery": "public",
 
   "GET /bot/v1/state": "team:read",
   "GET /bot/v1/version": "team:read",

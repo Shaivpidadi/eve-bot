@@ -4,7 +4,7 @@ import { roomGeneration } from "../roomstate";
 import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
-import { heardIn, listDevices, noteConnected, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
+import { heardIn, listDevices, noteBattery, noteConnected, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
 import { boardHeaders, boardIds, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode, pairBoard } from "./pairing";
 
@@ -72,6 +72,18 @@ export async function charmHeard(request: Request): Promise<Response> {
   if (typeof body?.cursor !== "number" || !Number.isFinite(body.cursor) || body.cursor < 0) return json({ error: "cursor is required" }, 400);
   const generation = await roomGeneration(device.workspaceId, CHARM_ROOM);
   return json({ heard: (await noteHeard(device.workspaceId, device.id, body.cursor, generation)) ?? heardIn(device, generation) ?? 0 });
+}
+
+/** POST /bot/v1/charm/battery: the gateway passes on the battery the charm reported. */
+export async function charmBattery(request: Request): Promise<Response> {
+  if (!byGateway(callerAddress(request))) return json({ error: "Too many requests." }, 429);
+  const device = await deviceOf(request);
+  if (device === null) return json({ error: "unauthorized" }, 401);
+  if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
+  const body = (await request.json().catch(() => null)) as { level?: unknown; charging?: unknown } | null;
+  if (typeof body?.level !== "number" || !Number.isFinite(body.level)) return json({ error: "level is required" }, 400);
+  await noteBattery(device, body.level, body.charging === true);
+  return json({ ok: true });
 }
 
 export async function charmSession(request: Request): Promise<Response> {

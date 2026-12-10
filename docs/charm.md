@@ -105,6 +105,10 @@ the status bar clear of the rounded corners: [firmware/charm](../firmware/charm/
 the code (spaces are fine) and a name, then Pair.
 Within a few seconds the charm is ready. If it is not, restart it.
 
+Each time its socket opens, the hub asks the charm how it is
+(`self.get_device_status`) and keeps its battery; the eve app shows it on the
+charm's card, with a bolt while it charges.
+
 ## 5. Talk
 
 Hold the button and let go when you are done; or tap it (or say the wake

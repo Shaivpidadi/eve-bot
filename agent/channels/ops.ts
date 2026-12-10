@@ -61,7 +61,7 @@ import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
 import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
-import { charmActivate, charmDevices, charmHeard, charmOta, charmPairBoard, charmSession } from "../lib/charm/routes";
+import { charmActivate, charmBattery, charmDevices, charmHeard, charmOta, charmPairBoard, charmSession } from "../lib/charm/routes";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
@@ -1372,6 +1372,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     POST("/bot/v1/charm/ota/activate", (request) => charmActivate(request)),
     POST("/bot/v1/charm/session", (request) => charmSession(request)),
     POST("/bot/v1/charm/heard", (request) => charmHeard(request)),
+    POST("/bot/v1/charm/battery", (request) => charmBattery(request)),
     GET("/bot/v1/charm/devices", async (request) => {
       const gate = await authenticate(request);
       return gate.ok ? charmDevices(gate.access, request) : denied(gate);

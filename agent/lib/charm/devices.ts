@@ -35,6 +35,8 @@ export interface DeviceRecord {
   readonly heardGeneration?: number;
   /** When its gateway last started a session for it: the charm's socket reached the hub (the Mac app's "ready"). */
   readonly connectedAt?: string;
+  /** Its battery when it last said, as its firmware reports it (`self.get_device_status`); none without one. */
+  readonly battery?: { readonly level: number; readonly charging: boolean; readonly at: string };
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -157,6 +159,12 @@ export async function noteLanguage(deviceId: string, clientId: string, code: unk
   const found = await deviceForBoard(deviceId, clientId).catch(() => null);
   if (found === null || found.record.language === language) return;
   await updateDoc<DeviceRecord>(recordKey(found.record.workspaceId, found.record.id), (current) => (current === null || current.revoked ? null : { ...current, language })).catch(() => undefined);
+}
+
+/** Keeps the battery a charm reported as its socket opened. */
+export async function noteBattery(device: DeviceRecord, level: number, charging: boolean, now = Date.now()): Promise<void> {
+  const battery = { level: Math.max(0, Math.min(100, Math.round(level))), charging, at: new Date(now).toISOString() };
+  await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, battery }));
 }
 
 /** Revokes for good: the token stops at once, and the board is asked to pair again at its next boot. */
