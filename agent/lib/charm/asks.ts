@@ -109,12 +109,14 @@ export function planAsk(ask: CharmAsk): AskPlan {
 const ORDINALS = [/\b(first|one|1st|1)\b/, /\b(second|two|2nd|2)\b/, /\b(third|three|3rd|3)\b/, /\b(fourth|four|4th|4)\b/];
 const CANCEL = /\b(never ?mind|cancel|forget it|leave it|stop)\b/;
 
-/** Which option the words pick, "cancel" to leave it unanswered, or null when it is not clear. */
+/** Which option the words pick, "cancel" to leave a question unanswered, or null when it is not clear. */
 export function matchAnswer(words: string, ask: CharmAsk): { readonly optionId: string } | "cancel" | null {
   const said = words.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
   if (said === "") return null;
   const pair = approveDeny(ask);
   if (pair !== null) {
+    // "Never mind" to an approval denies it: left waiting, it would hold up the room and come back on every hello.
+    if (CANCEL.test(said)) return { optionId: pair.deny.id };
     // A yes and a no together is not clear; nor is anything else. What cannot be undone takes the word
     // approve itself: an "okay" said in passing, to a card the person may not have noticed, is not a decision.
     const unsafe = promptBucket(ask.title ?? ask.prompt).bucket === 3;

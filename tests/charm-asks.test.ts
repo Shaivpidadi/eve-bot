@@ -44,6 +44,10 @@ describe("matchAnswer", () => {
     expect(matchAnswer("okay", approval)).toEqual({ optionId: "approve" });   // what can be undone still takes a plain yes
   });
 
+  it("denies an approval on never mind or cancel, rather than asking again forever", () => {
+    for (const words of ["never mind", "forget it", "leave it", "cancel", "stop, never mind, yes"]) expect(matchAnswer(words, approval)).toEqual({ optionId: "deny" });
+  });
+
   it("matches a label said anywhere, or the option's place", () => {
     expect(matchAnswer("Work.", question)).toEqual({ optionId: "w" });
     expect(matchAnswer("the side project one please", question)).toEqual({ optionId: "s" });
