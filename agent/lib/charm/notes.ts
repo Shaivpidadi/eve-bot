@@ -152,11 +152,13 @@ export function meetingStamp(now = Date.now(), zone = defaultTimezone()): string
 }
 
 export function notesMessage(transcript: string, seconds: number, maxChars = DEFAULT_MAX_CHARS, when?: string): string {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
+  const length = seconds < 60 ? "under a minute" : `${Math.ceil(seconds / 60)} min`;
   const clean = transcript.trim();
-  if (clean === "") return `Meeting notes from the charm, ${minutes} min recorded, but nothing was heard. Say so in one short sentence.`;
+  if (clean === "") return `Meeting notes from the charm, ${length} recorded, but nothing was heard. Say so in one short sentence.`;
   const prefix =
-    `Meeting notes from the charm, ${minutes} min recorded. Write them up as a note: a two-line summary, then ` +
+    // A new meeting, said so: a model that sees two such asks in a row may redo the last one instead.
+    `Meeting notes from the charm, ${length} recorded. This is a new meeting: write up only the transcript below, ` +
+    `and leave earlier notes as they are. Write it as a note: a two-line summary, then ` +
     `decisions, then action items with owners where named. Save it with write_file as ` +
     `shared/notes/${when ?? "<date and time>"} meeting.md (the team's files), then say in one short spoken sentence that it is saved and the ` +
     `single most important point.\n\nTranscript:\n`;

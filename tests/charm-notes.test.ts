@@ -162,8 +162,9 @@ describe("speechDetector", () => {
 
 describe("notesMessage", () => {
   it("rounds minutes up to at least 1 and leaves the date placeholder for HQ", () => {
-    expect(notesMessage("Ship on Friday.", 0)).toContain("Meeting notes from the charm, 1 min recorded.");
+    expect(notesMessage("Ship on Friday.", 0)).toContain("Meeting notes from the charm, under a minute recorded. This is a new meeting");
     expect(notesMessage("Ship on Friday.", 60)).toContain("1 min recorded.");
+    expect(notesMessage("Ship on Friday.", 8)).toContain("under a minute recorded.");
     const msg = notesMessage("Ship on Friday.", 61);
     expect(msg).toContain("Meeting notes from the charm, 2 min recorded.");
     expect(msg).toContain("shared/notes/<date and time> meeting.md");
@@ -172,15 +173,15 @@ describe("notesMessage", () => {
 
   it("cuts a long transcript in the middle with an ellipsis while keeping start and end", () => {
     const transcript = "START-" + "x".repeat(400) + "-END";
-    const msg = notesMessage(transcript, 180, 360);
-    expect(msg.length).toBeLessThanOrEqual(360);
+    const msg = notesMessage(transcript, 180, 480);
+    expect(msg.length).toBeLessThanOrEqual(480);
     expect(msg).toContain(" […] ");
     expect(msg).toContain("Transcript:\nSTART-");
     expect(msg.endsWith("-END")).toBe(true);
   });
 
   it("returns the short nothing-heard message when the transcript is empty", () => {
-    expect(notesMessage("", 0)).toBe("Meeting notes from the charm, 1 min recorded, but nothing was heard. Say so in one short sentence.");
+    expect(notesMessage("", 0)).toBe("Meeting notes from the charm, under a minute recorded, but nothing was heard. Say so in one short sentence.");
     expect(notesMessage("   \n ", 125)).toBe("Meeting notes from the charm, 3 min recorded, but nothing was heard. Say so in one short sentence.");
   });
 

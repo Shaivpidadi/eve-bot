@@ -73,7 +73,7 @@ describe("CharmSession", () => {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(r.texts).toContainEqual(expect.objectContaining({ type: "caption", text: "Writing notes..." }));
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatch(/^Meeting notes from the charm, 1 min recorded\./);
+    expect(asked[0]).toMatch(/^Meeting notes from the charm, under a minute recorded\. This is a new meeting/);
     expect(asked[0]).toContain("we ship on friday we ship on friday");   // two chunks: 500 packets, then 100
     expect(r.spoken).toContain("Saved.");
   });
