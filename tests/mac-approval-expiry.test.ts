@@ -45,3 +45,22 @@ describe("a Mac approval that waits too long", () => {
     expect((await getRoomState("default", "charm"))?.pending.map((entry) => entry.requestId)).toEqual(["fresh"]);
   });
 });
+
+describe("a long Mac card, as the room keeps it", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.stubEnv("BOT_STORE", "memory");
+  });
+
+  it("loses its middle, not the start that says what kind of card it is or the end that says why", async () => {
+    const hook = (await import("../agent/hooks/audit")).default as unknown as { events: Record<string, (event: unknown, ctx: unknown) => Promise<void>> };
+    const ctx = { session: { id: "s1", auth: { current: { principalId: "owner", principalType: "user", authenticator: "test", attributes: { workspaceId: "default", room: "charm" } }, initiator: null } } };
+    const title = `Destructive, cannot be undone: On the Mac, in notes: rm ${"a-long-name ".repeat(80)}(it deletes 80 files). Approve?`;
+    await hook.events["interaction.opened"]!({ data: { interactionId: "i1", request: { kind: "approval", prompt: "x", title, options: [] } } }, ctx);
+    const { getRoomState } = await import("../agent/lib/roomstate");
+    const kept = (await getRoomState("default", "charm"))!.pending[0]!.prompt;
+    expect(kept.length).toBeLessThanOrEqual(600);
+    expect(kept.startsWith("Destructive, cannot be undone: On the Mac")).toBe(true);
+    expect(kept.endsWith("(it deletes 80 files). Approve?")).toBe(true);
+  });
+});

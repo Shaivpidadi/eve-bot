@@ -81,7 +81,9 @@ export default defineHook({
       const who = operator(ctx);
       const at = new Date().toISOString();
       const { interactionId, request } = event.data;
-      const prompt = (request.title ?? request.prompt).split("\n")[0]?.slice(0, 200) ?? "";
+      // A long card loses its middle, not its end: the charm reads the kind of card from its start and why it is asked from its end.
+      const line = (request.title ?? request.prompt).split("\n")[0] ?? "";
+      const prompt = line.length > 600 ? `${line.slice(0, 400)}…${line.slice(-199)}` : line;
       const options = (request.options ?? []).flatMap((option: { id?: unknown; label?: unknown }) => (typeof option.id === "string" && typeof option.label === "string" ? [{ id: option.id, label: option.label.slice(0, 80) }] : [])).slice(0, 8);
       await quietly(() => notePending(who.workspaceId, who.room, [{ requestId: interactionId, kind: request.kind, prompt, at, ...(options.length > 0 ? { options } : {}) }]));
       await quietly(() =>
@@ -89,7 +91,7 @@ export default defineHook({
           workspaceId: who.workspaceId,
           kind: "input.requested",
           botId: who.botId,
-          text: `Waiting on a human: ${prompt || "input"}`,
+          text: `Waiting on a human: ${prompt.slice(0, 200) || "input"}`,
           data: { room: who.room, requestIds: [interactionId] },
         }),
       );
