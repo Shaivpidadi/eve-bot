@@ -81,6 +81,8 @@ export const realTimers: CharmTimers = {
 
 export const LIMITS = {
   helloMs: 10_000,
+  /** News waits this long after hello: a press connects, then asks to listen, and news sent between would chime into the mic. */
+  newsAfterHelloMs: 1_500,
   idleMs: 45_000,
   /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
   handOffMs: 240_000,

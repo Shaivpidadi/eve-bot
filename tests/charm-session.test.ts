@@ -260,9 +260,24 @@ describe("CharmSession", () => {
     expect(r.texts.some((t) => t.type === "alert")).toBe(false);
     r.session.onBinary(new Uint8Array([0xf8, 1]));
     r.session.onText('{"type":"listen","state":"stop"}');
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(2_000);
     const order = r.texts.map((t) => (t.type === "tts" ? `tts:${t.state}` : t.type));
     expect(order.slice(-2)).toEqual(["tts:stop", "alert"]);
+  });
+
+  it("holds news a moment after hello, so a press that connects to talk never hears its chime", async () => {
+    const r = rig();
+    r.session.onText(JSON.stringify({ type: "hello", version: 1, transport: "websocket" }));
+    r.session.notify({ type: "alert", status: "While you were away", message: "Done.", emotion: "happy" });
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');   // the press, just after
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(r.texts.some((t) => t.type === "alert")).toBe(false);   // still listening: held for after the turn
+    const quiet = rig();   // a check-in: nobody asks to listen, the news shows
+    quiet.session.onText(JSON.stringify({ type: "hello", version: 1, transport: "websocket" }));
+    quiet.session.notify({ type: "alert", status: "While you were away", message: "Done.", emotion: "happy" });
+    expect(quiet.texts.some((t) => t.type === "alert")).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(quiet.texts.filter((t) => t.type === "alert")).toHaveLength(1);
   });
 
   it("asks the hub to follow through only on a reply from a turn that called no tool", async () => {

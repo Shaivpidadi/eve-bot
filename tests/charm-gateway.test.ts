@@ -69,7 +69,7 @@ describe("attachCharm", () => {
     const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
     attachCharm(ws as never, prepared, fetcher);
     ws.emit("message", Buffer.from('{"type":"hello"}'), false);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 1_600));
     expect(sent.map((s) => JSON.parse(s)).find((m) => m.type === "alert")).toMatchObject({ status: "While you were away", message: "Your report on the Q3 numbers is ready in the console." });
     expect(heard).toEqual([{ cursor: 9 }]);
   });
@@ -87,7 +87,7 @@ describe("attachCharm", () => {
     const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
     attachCharm(ws as never, prepared, fetcher);
     ws.emit("message", Buffer.from('{"type":"hello"}'), false);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await new Promise((resolve) => setTimeout(resolve, 1_600));
     expect(sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert")).toMatchObject([{ type: "alert", status: "Cancelled", message: "An old Mac request waited too long, so I didn't do it.", emotion: "neutral" }]);
   });
 
@@ -127,7 +127,7 @@ describe("attachCharm", () => {
       const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
       attachCharm(ws as never, prepared, fetcher);
       ws.emit("message", Buffer.from('{"type":"hello"}'), false);
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 1_600));
       return sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert").map((m) => m.status);
     };
     expect(await statuses(null, true)).toEqual(["Hello"]);

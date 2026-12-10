@@ -88,6 +88,8 @@ export class CharmSession {
   private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
   /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
   private held: ServerMessage[] = [];
+  /** Just connected: news is held until the board has had its moment to ask to listen (a press does). */
+  private fresh = false;
   /** A meeting being recorded (Notes mode), and the timer that tells the board the line is still open. */
   private notes: NotesRecorder | null = null;
   private notesAlive: unknown = null;
@@ -117,6 +119,11 @@ export class CharmSession {
     if (message.type === "hello") {
       this.trace("hello");
       this.send(serverHello());
+      this.fresh = true;
+      this.timers.setTimeout(() => {
+        this.fresh = false;
+        if (this.state === "idle") for (const held of this.held.splice(0)) this.send(held);
+      }, LIMITS.newsAfterHelloMs);
       // Always dark: black is off on the AMOLED, so the screen's rounded edges disappear into the case.
       if (message.mcp) this.send(darkTheme());
       this.toIdle();
@@ -366,7 +373,7 @@ export class CharmSession {
 
   /** Shows something on the device: an alert with news from while it was away. */
   notify(message: ServerMessage): void {
-    if (this.state === "idle") this.send(message);
+    if (this.state === "idle" && !this.fresh) this.send(message);
     else this.held.push(message);
   }
 
@@ -424,7 +431,7 @@ export class CharmSession {
     if (this.state === "closed") return;
     this.state = "idle";
     this.arm(LIMITS.idleMs, "idle");
-    for (const message of this.held.splice(0)) this.send(message);
+    if (!this.fresh) for (const message of this.held.splice(0)) this.send(message);
   }
 
   private arm(ms: number, reason: string): void {

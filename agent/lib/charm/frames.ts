@@ -147,6 +147,13 @@ export function batteryOf(payload: unknown): Battery | null {
 
 export const emotion = (name: Emotion): ServerMessage => ({ type: "llm", emotion: name, text: EMOTIONS[name] });
 
+/**
+ * The charm's fonts are basic Latin and Latin-1: a dash, curly quote or ellipsis from HQ ("Saved — ...")
+ * shows as a blank there, so what it is sent uses the plain marks that look the same.
+ */
+const PLAIN: Record<string, string> = { "\u2014": "-", "\u2013": "-", "\u2018": "'", "\u2019": "'", "\u201C": '"', "\u201D": '"', "\u2026": "...", "\u00A0": " ", "\u202F": " " };
+const plain = (text: string): string => text.replace(/[\u2014\u2013\u2018\u2019\u201C\u201D\u2026\u00A0\u202F]/g, (mark) => PLAIN[mark] ?? mark);
+
 export function encodeServerMessage(message: ServerMessage, sessionId: string): string {
-  return JSON.stringify({ session_id: sessionId, ...message });
+  return JSON.stringify({ session_id: sessionId, ...message }, (_key, value: unknown) => (typeof value === "string" ? plain(value) : value));
 }

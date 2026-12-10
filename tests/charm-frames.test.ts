@@ -48,4 +48,9 @@ describe("server messages", () => {
     expect(emotion("thinking")).toEqual({ type: "llm", emotion: "thinking", text: "🤔" });
     expect(JSON.parse(encodeServerMessage({ type: "alert", status: "Job done", message: "Report ready", emotion: "happy" }, "s"))).toMatchObject({ type: "alert", status: "Job done" });
   });
+
+  it("sends the board plain marks its fonts have: dashes, quotes, an ellipsis", () => {
+    const sent = JSON.parse(encodeServerMessage({ type: "caption", text: "Saved \u2014 Maya\u2019s \u201Croadmap\u201D, pages 3\u20135\u2026" }, "s"));
+    expect(sent.text).toBe(`Saved - Maya's "roadmap", pages 3-5...`);
+  });
 });
