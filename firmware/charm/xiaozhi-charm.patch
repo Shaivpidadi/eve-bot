@@ -360,7 +360,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..f3ed0ba 100644
+index 88b2d83..d22b2fc 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -465,7 +465,7 @@ index 88b2d83..f3ed0ba 100644
      }
  };
  
-@@ -123,8 +176,1283 @@ public:
+@@ -123,8 +176,1421 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -709,6 +709,14 @@ index 88b2d83..f3ed0ba 100644
 +            SetStatus(status);
 +            return "ok";
 +        }
++        if (verb == "notes") {   // as Notes' tile and buttons: start, pause, resume, stop
++            auto& app = Application::GetInstance();
++            if (rest == "start") app.StartNotes();
++            else if (rest == "pause" || rest == "resume") app.PauseNotes(rest == "pause");
++            else if (rest == "stop") app.StopNotes();
++            else return "notes start|pause|resume|stop";
++            return "ok";
++        }
 +        if (verb == "alert") {   // as the hub's alert, "emotion|label|words": a card on a waiting face
 +            auto a = rest.find('|'), b = rest.find('|', a + 1);
 +            if (a == std::string::npos || b == std::string::npos) return "alert needs emotion|label|words";
@@ -880,6 +888,35 @@ index 88b2d83..f3ed0ba 100644
 +        lv_anim_set_delay(&a, LV_DEF_REFR_PERIOD);
 +        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 +        lv_anim_start(&a);
++    }
++
++    // Notes mode, as Muse's: the whole screen yellow, a mic and the character at the top, LIVE and the
++    // time recorded in the middle, Pause and Stop under them. Drawn over everything, ring included.
++    void ShowNotes(bool on) override {
++        DisplayLockGuard lock(this);
++        if (on && notes_ == nullptr) BuildNotes();
++        if (notes_ == nullptr) return;
++        lv_obj_set_flag(notes_, LV_OBJ_FLAG_HIDDEN, !on);
++        if (on) {
++            HideCard();
++            panels_.Close();
++            notes_held_us_ = 0;
++            notes_from_us_ = esp_timer_get_time();
++            notes_paused_ = false;
++            NotesLook();
++            lv_timer_resume(notes_tick_);
++        } else {
++            lv_timer_pause(notes_tick_);
++        }
++    }
++    void NotesPaused(bool paused) override {
++        DisplayLockGuard lock(this);
++        if (notes_ == nullptr || paused == notes_paused_) return;
++        int64_t now = esp_timer_get_time();
++        if (paused) notes_held_us_ += now - notes_from_us_;
++        else notes_from_us_ = now;
++        notes_paused_ = paused;
++        NotesLook();
 +    }
 +
 +    virtual void SetChatMessage(const char* role, const char* content) override {
@@ -1190,6 +1227,107 @@ index 88b2d83..f3ed0ba 100644
 +
 +    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
 +    // when it cannot), what it does in white, and why, dimmer. The hub sends them as lines.
++    lv_obj_t* notes_ = nullptr;
++    lv_obj_t* notes_chip_ = nullptr;
++    lv_obj_t* notes_min_ = nullptr;
++    lv_obj_t* notes_sec_ = nullptr;
++    lv_obj_t* notes_icon_ = nullptr;
++    lv_timer_t* notes_tick_ = nullptr;
++    int64_t notes_from_us_ = 0, notes_held_us_ = 0;
++    bool notes_paused_ = false;
++    static constexpr uint32_t kNotes = 0xFFCC1E, kNotesDeep = 0xF0B000, kNotesInk = 0x2B2300;
++
++    void BuildNotes() {
++        notes_ = lv_obj_create(lv_layer_top());
++        lv_obj_remove_style_all(notes_);
++        lv_obj_set_size(notes_, LV_HOR_RES, LV_VER_RES);
++        lv_obj_set_style_bg_color(notes_, lv_color_hex(kNotes), 0);
++        lv_obj_set_style_bg_opa(notes_, LV_OPA_COVER, 0);
++        lv_obj_set_style_radius(notes_, 44, 0);
++        lv_obj_remove_flag(notes_, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_add_flag(notes_, LV_OBJ_FLAG_CLICKABLE);   // taps land here, not on the face under it
++        lv_obj_set_style_text_color(notes_, lv_color_hex(kNotesInk), 0);
++        auto disc = [&](int x) {
++            lv_obj_t* d = lv_obj_create(notes_);
++            lv_obj_remove_style_all(d);
++            lv_obj_set_size(d, 104, 104);
++            lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
++            lv_obj_set_style_bg_color(d, lv_color_hex(kNotesDeep), 0);
++            lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
++            lv_obj_align(d, LV_ALIGN_TOP_MID, x, 62);
++            lv_obj_remove_flag(d, LV_OBJ_FLAG_CLICKABLE);
++            return d;
++        };
++        lv_obj_t* mic = lv_label_create(disc(-60));
++        lv_label_set_text(mic, MATERIAL_SYMBOLS_MIC);
++        lv_obj_set_style_text_font(mic, &font_material_symbols_30_4, 0);
++        lv_obj_center(mic);
++        lv_obj_t* me = lv_image_create(disc(60));   // the character, as it is on the face
++        if (neutral_ == nullptr) Cast();
++        if (neutral_ != nullptr) lv_image_set_src(me, neutral_);
++        lv_image_set_scale(me, 112);   // inside its circle
++        lv_obj_center(me);
++        lv_obj_t* row = lv_obj_create(notes_);
++        lv_obj_remove_style_all(row);
++        lv_obj_set_size(row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
++        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_END);
++        lv_obj_set_style_pad_column(row, 6, 0);
++        lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 198);
++        lv_obj_set_style_text_font(row, &font_noto_sans_basic_20_4, 0);
++        notes_chip_ = lv_label_create(row);
++        lv_obj_set_style_radius(notes_chip_, 6, 0);
++        lv_obj_set_style_bg_opa(notes_chip_, LV_OPA_COVER, 0);
++        lv_obj_set_style_pad_hor(notes_chip_, 8, 0);
++        lv_obj_set_style_pad_ver(notes_chip_, 1, 0);
++        lv_obj_set_style_text_color(notes_chip_, lv_color_hex(0xFFFFFF), 0);
++        lv_obj_set_style_margin_right(notes_chip_, 8, 0);
++        auto part = [&](const lv_font_t* font, const char* text) {
++            lv_obj_t* l = lv_label_create(row);
++            lv_obj_set_style_text_font(l, font, 0);
++            lv_label_set_text(l, text);
++            return l;
++        };
++        notes_min_ = part(&font_noto_sans_basic_30_4, "0");
++        part(&font_noto_sans_basic_20_4, "MIN");
++        notes_sec_ = part(&font_noto_sans_basic_30_4, "0");
++        part(&font_noto_sans_basic_20_4, "SEC");
++        auto pill = [&](int w, int x, const char* icon, lv_event_cb_t cb) {
++            lv_obj_t* b = lv_obj_create(notes_);
++            lv_obj_remove_style_all(b);
++            lv_obj_set_size(b, w, 76);
++            lv_obj_set_style_radius(b, 38, 0);
++            lv_obj_set_style_bg_color(b, lv_color_hex(kNotesDeep), 0);
++            lv_obj_set_style_bg_color(b, lv_color_hex(0xD99A00), LV_STATE_PRESSED);
++            lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++            lv_obj_align(b, LV_ALIGN_TOP_MID, x, 278);
++            lv_obj_set_ext_click_area(b, 8);
++            lv_obj_t* i = lv_label_create(b);
++            lv_label_set_text(i, icon);
++            lv_obj_set_style_text_font(i, &font_material_symbols_30_4, 0);
++            lv_obj_center(i);
++            lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, this);
++            return i;
++        };
++        notes_icon_ = pill(196, -46, MATERIAL_SYMBOLS_PAUSE, [](lv_event_t* e) {
++            auto* d = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++            Application::GetInstance().PauseNotes(!d->notes_paused_);
++        });
++        pill(76, 104, MATERIAL_SYMBOLS_STOP, [](lv_event_t*) { Application::GetInstance().StopNotes(); });
++        notes_tick_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->NotesLook(); }, 1000, this);
++        lv_timer_pause(notes_tick_);
++    }
++    // The time recorded (not counting pauses), and LIVE or PAUSED with Pause or Resume to match.
++    void NotesLook() {
++        int64_t us = notes_held_us_ + (notes_paused_ ? 0 : esp_timer_get_time() - notes_from_us_);
++        int secs = (int)(us / 1000000);
++        lv_label_set_text_fmt(notes_min_, "%d", secs / 60);
++        lv_label_set_text_fmt(notes_sec_, "%d", secs % 60);
++        lv_label_set_text(notes_chip_, notes_paused_ ? "PAUSED" : "LIVE");
++        lv_obj_set_style_bg_color(notes_chip_, lv_color_hex(notes_paused_ ? 0x7A6A2A : 0xE53935), 0);
++        lv_label_set_text(notes_icon_, notes_paused_ ? MATERIAL_SYMBOLS_PLAY_ARROW : MATERIAL_SYMBOLS_PAUSE);
++    }
++
 +    lv_obj_t* card_ = nullptr;
 +    lv_obj_t* card_tag_ = nullptr;
 +    lv_obj_t* card_text_ = nullptr;
@@ -1749,7 +1887,7 @@ index 88b2d83..f3ed0ba 100644
      }
  };
  
-@@ -147,6 +1475,44 @@ protected:
+@@ -147,6 +1613,44 @@ protected:
      }
  };
  
@@ -1794,7 +1932,7 @@ index 88b2d83..f3ed0ba 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1522,76 @@ private:
+@@ -156,58 +1660,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -1803,6 +1941,7 @@ index 88b2d83..f3ed0ba 100644
 +    esp_timer_handle_t calm_timer_ = nullptr;
 +    Imu imu_;
 +    int face_down_ = 0;   // reads in a row with the screen down
++    bool face_paused_ = false;   // a meeting paused by laying it face down, to go on when it is picked up
 +    bool turnable_ = false;   // this conversation began face up, so turning it over means something   // the face back to neutral after the plug-in smile
      TaskHandle_t power_button_task_handle_ = nullptr;
 -    bool returning_to_brookesia_ = false;
@@ -1812,9 +1951,14 @@ index 88b2d83..f3ed0ba 100644
      static void PowerButtonTask(void* arg) {
          auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg);
          while (true) {
-             if (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) {
+-            if (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) {
 -                self->ReturnToBrookesia();
 -                break;
++            auto& app = Application::GetInstance();
++            bool pressed = self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq();
++            if (pressed && app.IsNotes()) {
++                app.PauseNotes(!app.IsNotesPaused());   // recording a meeting, this button pauses and resumes it
++            } else if (pressed) {
 +                self->power_save_timer_->WakeUp();   // a dimmed or dark screen comes back, as on a touch
 +                bool back;
 +                {
@@ -1832,6 +1976,19 @@ index 88b2d83..f3ed0ba 100644
 +                auto state = Application::GetInstance().GetDeviceState();
 +                bool talking = state == kDeviceStateConnecting || state == kDeviceStateListening || state == kDeviceStateSpeaking;
 +                // Only a turn over counts: a charm already lying face down when it started (or read wrongly) is never stopped by it.
++                // Recording a meeting, face down pauses it (as Muse's notes do) and picked up it goes on.
++                if (app.IsNotes()) {
++                    if (self->face_down_ == 2 && !app.IsNotesPaused()) {
++                        self->face_paused_ = true;
++                        app.PauseNotes(true);
++                    } else if (self->face_paused_ && z > -0.2f) {
++                        self->face_paused_ = false;
++                        app.PauseNotes(false);
++                    }
++                    talking = false;
++                } else {
++                    self->face_paused_ = false;
++                }
 +                if (!talking) self->turnable_ = false;
 +                else if (!self->turnable_ && z > -0.2f) self->turnable_ = true;   // clearly not face down (NAN is not), so a turn over can follow
 +                if (self->turnable_ && self->face_down_ == 2) {
@@ -1906,7 +2063,7 @@ index 88b2d83..f3ed0ba 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1638,7 @@ private:
+@@ -254,6 +1794,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -1914,7 +2071,7 @@ index 88b2d83..f3ed0ba 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1743,33 @@ private:
+@@ -358,11 +1899,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1949,7 +2106,7 @@ index 88b2d83..f3ed0ba 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1793,11 @@ public:
+@@ -386,6 +1949,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1961,7 +2118,7 @@ index 88b2d83..f3ed0ba 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +1816,55 @@ public:
+@@ -404,16 +1972,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3047,16 +3204,17 @@ index 0000000..5314efd
 +}  // namespace muse_setup
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..985f318
+index 0000000..6ead40e
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,147 @@
 +#pragma once
 +
 +#include <lvgl.h>
 +#include "src/misc/lv_area_private.h"
 +
 +LV_FONT_DECLARE(font_noto_sans_basic_20_4);
++LV_FONT_DECLARE(font_noto_sans_basic_30_4);   // Notes' time recorded
 +LV_FONT_DECLARE(font_material_symbols_30_4);
 +
 +// Full-screen sheets over the face, as Muse's chat history and shortcuts:

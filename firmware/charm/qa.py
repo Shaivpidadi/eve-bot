@@ -9,7 +9,7 @@ board as a line: state (the device's state, and whether the screen still
 answers), wifiqr on|off (the Wi-Fi set-up code, staying on the network),
 wipes on|off (off: sheets drawn whole, to tell a wipe's fault from the panel's),
 wifisetup (as Apps > Wi-Fi > Join a network), back (as the button below),
-caption <text> (as the hub's caption), alert <emotion>|<label>|<words> (as the hub's alert, a card), swipe up|down|left|right [slow], show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
+caption <text> (as the hub's caption), alert <emotion>|<label>|<words> (as the hub's alert, a card), notes start|pause|resume|stop (as Notes' tile and buttons), swipe up|down|left|right [slow], show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
 Apps sheet), status idle|listening|speaking, chat user|assistant <text>,
 emotion <name>, tap approve|deny, and perf: frame timing since the last
 perf (each frame as interval/render ms/thousand pixels redrawn), free PSRAM
