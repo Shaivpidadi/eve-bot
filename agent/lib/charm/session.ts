@@ -131,9 +131,9 @@ export class CharmSession {
       if (this.tapped) return;
       this.abort("the charm listened again");
       this.againUntil = null;   // a new press: its own window
-      // After a reply the device listens for a follow-up; when none comes, it sleeps sooner than after a tap.
+      // After a reply the device listens for a follow-up, long enough to think of one: a conversation goes on without a press.
       this.followUp = this.replied;
-      this.listen(message.mode, this.replied ? 5_000 : 8_000);
+      this.listen(message.mode, this.replied ? 10_000 : 8_000);
       this.replied = false;
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
@@ -147,6 +147,7 @@ export class CharmSession {
     if (heard === "speech-ended") void this.answer(this.packets);
     else if (heard === "no-speech") {
       // Nothing said after a tap or a reply: the conversation is over, and the device can sleep.
+      this.trace(`closing: no speech${this.followUp ? " after the reply" : ""}`);
       this.onClose();
       this.socket.close(1000, "no speech");
     }

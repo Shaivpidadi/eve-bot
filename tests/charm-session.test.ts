@@ -115,7 +115,7 @@ describe("CharmSession", () => {
     expect(r.session.state).toBe("idle");
   });
 
-  it("waits 8 s for speech after a tap, and 5 s for a follow-up after a reply", async () => {
+  it("waits 8 s for speech after a tap, and 10 s for a follow-up after a reply", async () => {
     const quiet = (r: ReturnType<typeof rig>, packets: number) => {
       r.session.onText('{"type":"listen","state":"start","mode":"auto"}');
       for (let i = 0; i < packets; i += 1) r.session.onBinary(new Uint8Array([0xbb, 1, 2]));
@@ -128,7 +128,9 @@ describe("CharmSession", () => {
     expect(tap.closed).toEqual(["no speech"]);
     const after = rig();
     await talk(after);
-    quiet(after, 84);
+    quiet(after, 160);   // 9.6 s: still listening (a tap's 8 s would have ended it)
+    expect(after.closed).toEqual([]);
+    for (let i = 0; i < 8; i += 1) after.session.onBinary(new Uint8Array([0xbb, 1, 2]));
     expect(after.closed).toEqual(["no speech"]);
   });
 
