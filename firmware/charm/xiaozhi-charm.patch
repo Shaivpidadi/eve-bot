@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..40ee15a 100644
+index 300a36c..050bafe 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -112,7 +112,7 @@ index 300a36c..40ee15a 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +738,15 @@ void Application::InitializeProtocol() {
+@@ -713,6 +738,23 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -120,6 +120,14 @@ index 300a36c..40ee15a 100644
 +            auto state = cJSON_GetObjectItem(root, "state");
 +            if (cJSON_IsString(state) && strcmp(state->valuestring, "start") == 0) StartNotes();
 +            else if (cJSON_IsString(state) && strcmp(state->valuestring, "stop") == 0) StopNotes();
++            else if (cJSON_IsString(state)) {   // how it ended: saved, empty or failed
++                auto seconds = cJSON_GetObjectItem(root, "seconds");
++                auto summary = cJSON_GetObjectItem(root, "summary");
++                Schedule([display, how = std::string(state->valuestring), secs = cJSON_IsNumber(seconds) ? seconds->valueint : 0,
++                          line = std::string(cJSON_IsString(summary) ? summary->valuestring : "")]() {
++                    display->NotesResult(how.c_str(), secs, line.c_str());
++                });
++            }
 +        } else if (strcmp(type->valuestring, "caption") == 0) {   // eve: a few words on what HQ is doing, over the thinking dot
 +            auto text = cJSON_GetObjectItem(root, "text");
 +            if (cJSON_IsString(text)) {
@@ -128,7 +136,7 @@ index 300a36c..40ee15a 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,12 +764,17 @@ void Application::InitializeProtocol() {
+@@ -730,12 +772,17 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -148,7 +156,7 @@ index 300a36c..40ee15a 100644
              } else {
                  ESP_LOGW(TAG, "Alert command requires status, message and emotion");
              }
-@@ -791,10 +830,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +838,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -166,7 +174,7 @@ index 300a36c..40ee15a 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +846,7 @@ void Application::DismissAlert() {
+@@ -803,6 +854,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -174,7 +182,7 @@ index 300a36c..40ee15a 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +855,105 @@ void Application::DismissAlert() {
+@@ -811,11 +863,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -256,7 +264,7 @@ index 300a36c..40ee15a 100644
 +    Schedule([this]() {
 +        if (!notes_) return;
 +        notes_ = notes_paused_ = false;
-+        Board::GetInstance().GetDisplay()->ShowNotes(false);
++        Board::GetInstance().GetDisplay()->NotesWriting();
 +        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->SendNotes("stop");
 +        HandleStopListeningEvent();   // the listen ends; the hub writes it up and says so
 +    });
@@ -280,7 +288,7 @@ index 300a36c..40ee15a 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1075,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1083,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -288,7 +296,7 @@ index 300a36c..40ee15a 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1054,6 +1193,11 @@ void Application::HandleStateChangedEvent() {
+@@ -1054,6 +1201,11 @@ void Application::HandleStateChangedEvent() {
                  display->SetEmotion(
                      "neutral");  // Then set emotion (wechat mode checks child count)
              }
@@ -300,7 +308,7 @@ index 300a36c..40ee15a 100644
              audio_service_.EnableVoiceProcessing(false);
              audio_service_.EnableWakeWordDetection(true);
              break;
-@@ -1183,6 +1327,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1335,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -524,7 +532,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..5a94774 100644
+index 88b2d83..5d47ffc 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -640,7 +648,7 @@ index 88b2d83..5a94774 100644
      }
  };
  
-@@ -123,8 +187,1507 @@ public:
+@@ -123,8 +187,1630 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -909,6 +917,8 @@ index 88b2d83..5a94774 100644
 +            if (rest == "start") app.StartNotes();
 +            else if (rest == "pause" || rest == "resume") app.PauseNotes(rest == "pause");
 +            else if (rest == "stop") app.StopNotes();
++            else if (rest == "saved" || rest == "empty" || rest == "failed")   // as the hub's word on how it ended
++                Application::GetInstance().Schedule([this, rest]() { NotesResult(rest.c_str(), 268, "Zoe ships the slate theme on Friday; Sam owns the launch post."); });
 +            else return "notes start|pause|resume|stop";
 +            return "ok";
 +        }
@@ -1096,6 +1106,7 @@ index 88b2d83..5a94774 100644
 +        lv_obj_set_flag(notes_, LV_OBJ_FLAG_HIDDEN, !on);
 +        if (on) {
 +            HideCard();
++            HideEnd();   // a new meeting: the last one's card goes
 +            panels_.Close();
 +            notes_held_us_ = 0;
 +            notes_from_us_ = esp_timer_get_time();
@@ -1583,6 +1594,126 @@ index 88b2d83..5a94774 100644
 +        lv_obj_align(legend, LV_ALIGN_TOP_MID, 0, 398);
 +        notes_tick_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->NotesTick(); }, 80, this);
 +        lv_timer_pause(notes_tick_);
++    }
++
++    // After a meeting: "Writing notes..." with a spinner round the character, then a card saying how it
++    // ended (green saved with HQ's line, amber nothing heard, red failed) and Done. Over everything, like Notes.
++    lv_obj_t* end_ = nullptr;
++    lv_obj_t* end_writing_ = nullptr;
++    lv_obj_t* end_arc_ = nullptr;
++    lv_obj_t* end_len_ = nullptr;
++    lv_obj_t* end_result_ = nullptr;
++    lv_obj_t* end_card_ = nullptr;
++    lv_obj_t* end_chip_ = nullptr;
++    lv_obj_t* end_word_ = nullptr;
++    lv_obj_t* end_meta_ = nullptr;
++    lv_obj_t* end_text_ = nullptr;
++    lv_obj_t* end_me_ = nullptr;
++    lv_timer_t* end_timer_ = nullptr;
++
++    const void* Face(const char* name) {
++        auto faces = static_cast<LvglTheme*>(current_theme_)->emoji_collection();
++        auto* image = faces != nullptr ? faces->GetEmojiImage(name) : nullptr;
++        return image != nullptr && !image->IsGif() ? image->image_dsc() : nullptr;
++    }
++    void BuildEnd() {
++        end_ = Box(lv_layer_top(), LV_HOR_RES, LV_VER_RES, 0, 0x000000);
++        lv_obj_add_flag(end_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_add_event_cb(end_, [](lv_event_t* e) {   // a tap on the result puts it away
++            auto* d = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++            if (!lv_obj_has_flag(d->end_result_, LV_OBJ_FLAG_HIDDEN)) d->HideEnd();
++        }, LV_EVENT_CLICKED, this);
++        end_writing_ = Box(end_, LV_HOR_RES, LV_VER_RES, 0, 0x000000);
++        lv_obj_set_style_bg_opa(end_writing_, LV_OPA_TRANSP, 0);
++        end_arc_ = lv_arc_create(end_writing_);
++        lv_obj_set_size(end_arc_, 166, 166);
++        lv_obj_align(end_arc_, LV_ALIGN_TOP_MID, 0, 104);
++        lv_arc_set_bg_angles(end_arc_, 0, 360);
++        lv_arc_set_angles(end_arc_, 0, 100);
++        lv_obj_remove_style(end_arc_, nullptr, LV_PART_KNOB);
++        lv_obj_remove_flag(end_arc_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_style_arc_width(end_arc_, 4, LV_PART_MAIN);
++        lv_obj_set_style_arc_color(end_arc_, lv_color_hex(0x1C1E26), LV_PART_MAIN);
++        lv_obj_set_style_arc_width(end_arc_, 4, LV_PART_INDICATOR);
++        lv_obj_set_style_arc_color(end_arc_, lv_color_hex(0xA78BFA), LV_PART_INDICATOR);
++        lv_anim_t a;   // it goes round while HQ writes
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, end_arc_);
++        lv_anim_set_values(&a, 0, 360);
++        lv_anim_set_duration(&a, 1200);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_rotation((lv_obj_t*)o, v); });
++        lv_anim_start(&a);
++        lv_obj_t* me = lv_image_create(end_writing_);
++        if (neutral_ != nullptr) lv_image_set_src(me, neutral_);
++        lv_image_set_scale(me, 140);
++        lv_obj_align(me, LV_ALIGN_TOP_MID, 0, 103);   // a scaled image keeps its full box: centred in the ring
++        lv_obj_align(Words(end_writing_, &font_noto_sans_basic_20_4, kInk, "Writing notes..."), LV_ALIGN_TOP_MID, 0, 296);
++        end_len_ = Words(end_writing_, &font_noto_sans_basic_16_4, kInk2, "");
++        lv_obj_align(end_len_, LV_ALIGN_TOP_MID, 0, 336);
++        lv_obj_align(Words(end_writing_, &font_noto_sans_basic_14_1, kInk3, "Safe to set down"), LV_ALIGN_TOP_MID, 0, 396);
++        end_result_ = Box(end_, LV_HOR_RES, LV_VER_RES, 0, 0x000000);
++        lv_obj_set_style_bg_opa(end_result_, LV_OPA_TRANSP, 0);
++        end_card_ = Box(end_result_, 320, 208, 24, 0x121318);
++        lv_obj_align(end_card_, LV_ALIGN_TOP_MID, 0, 58);
++        lv_obj_set_style_pad_all(end_card_, 20, 0);
++        end_chip_ = Box(end_card_, LV_SIZE_CONTENT, 28, 14, 0x0E2921);
++        lv_obj_set_style_pad_hor(end_chip_, 12, 0);
++        end_word_ = Words(end_chip_, &font_noto_sans_basic_16_4, 0x34D399, "");
++        lv_obj_center(end_word_);
++        end_meta_ = Words(end_card_, &font_noto_sans_basic_16_4, kInk2, "");
++        lv_obj_align(end_meta_, LV_ALIGN_TOP_RIGHT, 0, 4);
++        end_text_ = Words(end_card_, &font_noto_sans_basic_20_4, kInk, "");
++        lv_label_set_long_mode(end_text_, LV_LABEL_LONG_DOT);
++        lv_obj_set_size(end_text_, 280, 120);
++        lv_obj_align(end_text_, LV_ALIGN_TOP_LEFT, 0, 44);
++        end_me_ = lv_image_create(end_result_);
++        lv_image_set_scale(end_me_, 120);
++        lv_obj_align(end_me_, LV_ALIGN_TOP_MID, 0, 248);   // drawn 79 px tall in the middle of its 168 px box
++        lv_obj_t* done = Box(end_result_, 140, 40, 20, 0x121318);
++        Edge(done, 0x262934, LV_OPA_COVER);
++        lv_obj_align(done, LV_ALIGN_TOP_MID, 0, 386);
++        lv_obj_center(Words(done, &font_noto_sans_basic_16_4, kInk, "Done"));
++        end_timer_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->HideEnd(); }, 120000, this);
++        lv_timer_pause(end_timer_);
++    }
++    void HideEnd() {
++        if (end_ == nullptr) return;
++        lv_obj_add_flag(end_, LV_OBJ_FLAG_HIDDEN);
++        lv_timer_pause(end_timer_);
++    }
++    // Shown for up to two minutes, until the hub's answer; a result stays 15 s, or until a tap.
++    void EndFor(bool result, uint32_t ms) {
++        if (end_ == nullptr) BuildEnd();
++        lv_obj_set_flag(end_writing_, LV_OBJ_FLAG_HIDDEN, result);
++        lv_obj_set_flag(end_result_, LV_OBJ_FLAG_HIDDEN, !result);
++        lv_obj_remove_flag(end_, LV_OBJ_FLAG_HIDDEN);
++        lv_timer_set_period(end_timer_, ms);
++        lv_timer_reset(end_timer_);
++        lv_timer_resume(end_timer_);
++    }
++    void NotesWriting() override {
++        DisplayLockGuard lock(this);
++        int64_t us = notes_held_us_ + (notes_paused_ ? 0 : esp_timer_get_time() - notes_from_us_);
++        ShowNotes(false);
++        EndFor(false, 120000);
++        int s = (int)(us / 1000000);
++        lv_label_set_text_fmt(end_len_, "%02d:%02d recorded", s / 60, s % 60);
++    }
++    void NotesResult(const char* state, int seconds, const char* summary) override {
++        DisplayLockGuard lock(this);
++        bool saved = strcmp(state, "saved") == 0, empty = strcmp(state, "empty") == 0;
++        uint32_t c = saved ? 0x34D399 : empty ? kPaused : 0xFF5A5F, t = saved ? 0x0E2921 : empty ? kPausedT : 0x2E1216;
++        EndFor(true, 15000);
++        lv_label_set_text(end_word_, saved ? "NOTES SAVED" : empty ? "NOTHING HEARD" : "COULD NOT SAVE");
++        lv_obj_set_style_text_color(end_word_, lv_color_hex(c), 0);
++        lv_obj_set_style_bg_color(end_chip_, lv_color_hex(t), 0);
++        Edge(end_card_, c, LV_OPA_50, 2);
++        lv_label_set_text_fmt(end_meta_, "%02d:%02d", seconds / 60, seconds % 60);
++        lv_label_set_text(end_text_, saved ? (summary[0] != '\0' ? summary : "Your notes are written up in shared/notes.")
++                                     : empty ? "No one spoke, so no note was saved." : "I couldn't write it up. Try again in a moment.");
++        const void* face = Face(saved ? "happy" : empty ? "neutral" : "sad");
++        if (face != nullptr) lv_image_set_src(end_me_, face);
 +    }
 +
 +    lv_obj_t* card_ = nullptr;
@@ -2148,7 +2279,7 @@ index 88b2d83..5a94774 100644
      }
  };
  
-@@ -147,6 +1710,46 @@ protected:
+@@ -147,6 +1833,46 @@ protected:
      }
  };
  
@@ -2195,7 +2326,7 @@ index 88b2d83..5a94774 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1759,94 @@ private:
+@@ -156,58 +1882,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2326,7 +2457,7 @@ index 88b2d83..5a94774 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1893,7 @@ private:
+@@ -254,6 +2016,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2334,7 +2465,7 @@ index 88b2d83..5a94774 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1998,33 @@ private:
+@@ -358,11 +2121,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2369,7 +2500,7 @@ index 88b2d83..5a94774 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2048,11 @@ public:
+@@ -386,6 +2171,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2381,7 +2512,7 @@ index 88b2d83..5a94774 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2071,55 @@ public:
+@@ -404,16 +2194,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3632,10 +3763,10 @@ index 0000000..3d9a79b
 +
 +}  // namespace muse
 diff --git a/main/display/display.h b/main/display/display.h
-index c5b0c42..1a16e0e 100644
+index c5b0c42..4d00332 100644
 --- a/main/display/display.h
 +++ b/main/display/display.h
-@@ -49,6 +49,12 @@ public:
+@@ -49,6 +49,15 @@ public:
      // physical refresh has already completed. Callers are free to ignore the result.
      virtual bool SetEmotion(const char* emotion);
      virtual void SetChatMessage(const char* role, const char* content);
@@ -3645,6 +3776,9 @@ index c5b0c42..1a16e0e 100644
 +    // Notes mode's screen: on or off, and paused or recording.
 +    virtual void ShowNotes(bool on) {}
 +    virtual void NotesPaused(bool paused) {}
++    // After Stop: "Writing notes..." until the hub says how it ended: "saved" (with HQ's line), "empty" or "failed".
++    virtual void NotesWriting() { ShowNotes(false); }
++    virtual void NotesResult(const char* state, int seconds, const char* summary) {}
      // Remove a matching message without clearing newer content, when supported.
      virtual void RemoveChatMessage(const char* role, const char* content) {}
      virtual void ClearChatMessages();
