@@ -3,6 +3,8 @@ import SwiftUI
 
 /// Adding a charm: find it, type its code, choose its Wi-Fi, name it, and it is ready.
 struct AddCharmView: View {
+    /// The sheet's size; the main window is kept at least this tall, so the sheet never hangs past it.
+    static let size = CGSize(width: 500, height: 600)
     @StateObject var flow: AddCharmFlow
     @Environment(\.snapshotting) private var snapshotting
     @FocusState private var typing: Bool
@@ -42,7 +44,7 @@ struct AddCharmView: View {
             }
             .padding(22)
         }
-        .frame(width: 500, height: 600)
+        .frame(width: Self.size.width, height: Self.size.height)
         .background(Theme.canvas)
         .animation(Theme.spring, value: key)
         .task { if !snapshotting { await flow.find() } }

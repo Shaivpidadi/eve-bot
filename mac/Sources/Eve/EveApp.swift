@@ -18,7 +18,7 @@ struct EveApp: App {
         WindowGroup("eve") {
             ContentView()
                 .environmentObject(model)
-                .frame(minWidth: 520, idealWidth: 560, minHeight: 560, idealHeight: 620)
+                .frame(minWidth: 520, idealWidth: 560, minHeight: AddCharmView.size.height, idealHeight: AddCharmView.size.height + 40)   // tall enough to hold the set-up sheet
                 .onAppear { NSApplication.shared.activate(ignoringOtherApps: true) }
         }
         .windowResizability(.contentSize)
