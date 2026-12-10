@@ -546,7 +546,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..b392c6a 100644
+index 88b2d83..0d22247 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -662,7 +662,7 @@ index 88b2d83..b392c6a 100644
      }
  };
  
-@@ -123,8 +187,1850 @@ public:
+@@ -123,8 +187,1907 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -730,6 +730,8 @@ index 88b2d83..b392c6a 100644
 +        } else {
 +            Phase(false, 0, approving_);   // an approval keeps the character up, clear of its words and buttons
 +        }
++        if (strcmp(status, Lang::Strings::CONNECTING) == 0) SetMood(Mood::Think);   // the purple arc goes round while it connects
++        Offline(offline && idle_);
 +    }
 +
 +    // The button below: out of Wi-Fi set-up first (it covers everything), then out of a sheet.
@@ -955,6 +957,10 @@ index 88b2d83..b392c6a 100644
 +            for (size_t at; (at = said.find("\\n")) != std::string::npos;) said.replace(at, 2, "\n");
 +            SetStatus("Approve?");
 +            SetChatMessage("system", said.c_str());
++            return "ok";
++        }
++        if (verb == "plug") {   // as the battery just plugged in, at <level>%: this board may have none
++            ShowCharging(atoi(rest.c_str()), 4000);
 +            return "ok";
 +        }
 +        if (verb == "caption") {   // as the hub's caption: what HQ is doing, for a few seconds
@@ -2406,9 +2412,15 @@ index 88b2d83..b392c6a 100644
 +        lv_label_set_long_mode(cap_text_, LV_LABEL_LONG_MODE_DOTS);
 +        lv_obj_center(cap_text_);
 +        lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++        lv_obj_add_event_cb(cap_, [](lv_event_t* e) {
++            if (!static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->offline_) return;
++            Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
++        }, LV_EVENT_CLICKED, this);
 +        cap_timer_ = lv_timer_create([](lv_timer_t* t) {
 +            auto* d = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++            if (d->offline_) return;   // "No Wi-Fi" stays until it is back
 +            lv_obj_add_flag(d->cap_, LV_OBJ_FLAG_HIDDEN);
++            if (d->mood_ == Mood::None) lv_obj_add_flag(d->halo_, LV_OBJ_FLAG_HIDDEN);   // the charging arc goes with its words
 +            lv_timer_pause(t);
 +        }, 4000, this);
 +        lv_timer_pause(cap_timer_);
@@ -2469,11 +2481,56 @@ index 88b2d83..b392c6a 100644
 +            ShowNotification(text, duration_ms);
 +            return;
 +        }
-+        lv_label_set_text(cap_text_, text);
-+        lv_obj_remove_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++        Pill(text, 0x9CA3B2, 0x121318, 0x262934);
 +        lv_timer_set_period(cap_timer_, duration_ms);
 +        lv_timer_reset(cap_timer_);
 +        lv_timer_resume(cap_timer_);
++    }
++
++    void Pill(const char* text, uint32_t ink, uint32_t ground, uint32_t edge) {
++        lv_label_set_text(cap_text_, text);
++        lv_obj_set_style_text_color(cap_text_, lv_color_hex(ink), 0);
++        lv_obj_set_style_bg_color(cap_, lv_color_hex(ground), 0);
++        Edge(cap_, edge, LV_OPA_COVER);
++        lv_obj_remove_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++    }
++    // Plugged in while it waits: a green arc round the character fills to the battery's level, and says so under
++    // it, for a few seconds; then the character goes back to its day.
++    void ShowCharging(int level, int duration_ms) override {
++        DisplayLockGuard lock(this);
++        if (halo_ == nullptr) BuildMoods();
++        if (mood_ != Mood::None || !idle_ || carded_) return;
++        lv_anim_delete(halo_, nullptr);
++        lv_arc_set_rotation(halo_, 270);
++        lv_obj_set_style_arc_color(halo_, lv_color_hex(0x34D399), LV_PART_INDICATOR);
++        lv_obj_remove_flag(halo_, LV_OBJ_FLAG_HIDDEN);
++        lv_anim_t a;   // it fills, rather than appears
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, halo_);
++        lv_anim_set_values(&a, 0, std::clamp(level, 1, 100) * 36 / 10);
++        lv_anim_set_duration(&a, 900);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_angles((lv_obj_t*)o, 0, v); });
++        lv_anim_start(&a);
++        std::string words = std::to_string(level) + "%  \xC2\xB7  Charging";
++        Pill(words.c_str(), 0x34D399, 0x0E2921, 0x1F5A45);
++        lv_timer_set_period(cap_timer_, duration_ms);
++        lv_timer_reset(cap_timer_);
++        lv_timer_resume(cap_timer_);
++    }
++    // Off its network while it waits: a red pill under the character that a tap turns into Wi-Fi set-up.
++    bool offline_ = false;
++    void Offline(bool off) {
++        if (halo_ == nullptr) BuildMoods();
++        if (!off && !offline_) return;
++        offline_ = off;
++        if (off) {   // shown again each time: a change of mood hides the pill it shares with captions
++            Pill("No Wi-Fi  \xC2\xB7  tap to set up", 0xFF5A5F, 0x2E1216, 0x6A2A2C);
++            lv_obj_add_flag(cap_, LV_OBJ_FLAG_CLICKABLE);
++        } else {
++            lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
++            lv_obj_remove_flag(cap_, LV_OBJ_FLAG_CLICKABLE);
++        }
 +    }
 +
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
@@ -2513,7 +2570,7 @@ index 88b2d83..b392c6a 100644
      }
  };
  
-@@ -147,6 +2053,46 @@ protected:
+@@ -147,6 +2110,46 @@ protected:
      }
  };
  
@@ -2560,7 +2617,7 @@ index 88b2d83..b392c6a 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2102,94 @@ private:
+@@ -156,58 +2159,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2691,7 +2748,7 @@ index 88b2d83..b392c6a 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2236,7 @@ private:
+@@ -254,6 +2293,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2699,7 +2756,7 @@ index 88b2d83..b392c6a 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2341,33 @@ private:
+@@ -358,11 +2398,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2734,7 +2791,7 @@ index 88b2d83..b392c6a 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2391,11 @@ public:
+@@ -386,6 +2448,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2746,7 +2803,7 @@ index 88b2d83..b392c6a 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2414,55 @@ public:
+@@ -404,16 +2471,67 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -2771,7 +2828,7 @@ index 88b2d83..b392c6a 100644
 +        else if (battery && discharging && mark < warned && Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
 +            warned = mark;   // only once it can be shown: crossed mid-conversation, it is said when that ends
 +            int now = level;
-+            Application::GetInstance().Schedule([this, now]() { React("sad", "Battery low, " + std::to_string(now) + "%", 6000); });
++            Application::GetInstance().Schedule([this, now]() { Low(now); });
          }
 +        bool changed = discharging != last_discharging;
 +        last_discharging = discharging;
@@ -2783,14 +2840,26 @@ index 88b2d83..b392c6a 100644
 -        level = pmic_->GetBatteryLevel();
 -        return true;
 +    // Just plugged in, while it waits: the character smiles for three seconds and says it is charging.
-+    void Plugged(int level) { React("happy", "Charging, " + std::to_string(level) + "%", 3000); }
++    void Plugged(int level) {
++        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
++        React("happy", "", 4000);
++        static_cast<Display*>(display_)->ShowCharging(level, 4000);   // public on the base, as the app calls it
++    }
++    // Low, while it waits: a card, amber at 15%, red at 5%.
++    void Low(int level) {
++        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
++        power_save_timer_->WakeUp();
++        const char* mood = level <= 5 ? "crying" : "sad";
++        std::string words = std::to_string(level) + (level <= 5 ? "% left. Plug me in now, or I'll switch off." : "% left. Plug me in soon.");
++        if (static_cast<Display*>(display_)->ShowCard(level <= 5 ? "Battery very low" : "Battery low", words.c_str(), mood)) display_->SetEmotion(mood);
++    }
 +
 +    // While it waits: a face and a line at the top for a few seconds, then the face as it was.
 +    void React(const char* emotion, const std::string& line, int ms) {
 +        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
 +        power_save_timer_->WakeUp();   // shown on a lit screen, not a dark one
 +        display_->SetEmotion(emotion);
-+        display_->ShowNotification(line.c_str(), ms);
++        if (!line.empty()) display_->ShowNotification(line.c_str(), ms);
 +        if (calm_timer_ == nullptr) {
 +            esp_timer_create_args_t calm = {
 +                .callback = [](void*) {
@@ -4064,10 +4133,10 @@ index 0000000..6a49dbd
 +
 +}  // namespace muse
 diff --git a/main/display/display.h b/main/display/display.h
-index c5b0c42..cd97753 100644
+index c5b0c42..8fd7f50 100644
 --- a/main/display/display.h
 +++ b/main/display/display.h
-@@ -49,6 +49,17 @@ public:
+@@ -49,6 +49,19 @@ public:
      // physical refresh has already completed. Callers are free to ignore the result.
      virtual bool SetEmotion(const char* emotion);
      virtual void SetChatMessage(const char* role, const char* content);
@@ -4082,6 +4151,8 @@ index c5b0c42..cd97753 100644
 +    virtual void NotesResult(const char* state, int seconds, const char* summary) {}
 +    // What HQ is doing ("Searching..."), while it thinks: a note at the top unless the face has a place for it.
 +    virtual void ShowCaption(const char* text, int duration_ms) { ShowNotification(text, duration_ms); }
++    // Just plugged in: how full it is, for a few seconds.
++    virtual void ShowCharging(int level, int duration_ms) { ShowNotification(("Charging, " + std::to_string(level) + "%").c_str(), duration_ms); }
      // Remove a matching message without clearing newer content, when supported.
      virtual void RemoveChatMessage(const char* role, const char* content) {}
      virtual void ClearChatMessages();

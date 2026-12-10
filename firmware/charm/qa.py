@@ -9,7 +9,7 @@ board as a line: state (the device's state, and whether the screen still
 answers), wifiqr on|off (the Wi-Fi set-up code, staying on the network),
 wipes on|off (off: sheets drawn whole, to tell a wipe's fault from the panel's),
 wifisetup (as Apps > Wi-Fi > Join a network), back (as the button below),
-caption <text> (as the hub's caption), alert <emotion>|<label>|<words> (as the hub's alert, a card), notes start|pause|resume|stop (as Notes' tile and buttons), imu <g>|real (a tilt read instead of the motion sensor's: -1 face down, 1 face up), level <0..100>|real (how loud the room is for Notes' bars), approve <tag\\nquestion\\nreason> (as the hub's approval, with its card and keys), press pwr|boot (the buttons above and below), wifi drop (lose the network; it reconnects), swipe up|down|left|right [slow], show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
+caption <text> (as the hub's caption), alert <emotion>|<label>|<words> (as the hub's alert, a card), notes start|pause|resume|stop (as Notes' tile and buttons), imu <g>|real (a tilt read instead of the motion sensor's: -1 face down, 1 face up), level <0..100>|real (how loud the room is for Notes' bars), approve <tag\\nquestion\\nreason> (as the hub's approval, with its card and keys), plug <level> (as a battery just plugged in), press pwr|boot (the buttons above and below), wifi drop (lose the network; it reconnects), swipe up|down|left|right [slow], show face|chat|apps|settings|wifi|about, show app <n> (a tap on the open
 Apps sheet), status idle|listening|speaking, chat user|assistant <text>,
 emotion <name>, tap approve|deny, and perf: frame timing since the last
 perf (each frame as interval/render ms/thousand pixels redrawn), free PSRAM
