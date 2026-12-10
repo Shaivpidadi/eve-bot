@@ -31,17 +31,26 @@ describe("charm check-version", () => {
   it("shows an unknown board a code, then hands it its socket and token once paired", async () => {
     const { otaAnswer } = await import("../agent/lib/charm/ota");
     const { claimCode } = await import("../agent/lib/charm/pairing");
-    const first = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0);
+    const first = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0, "UTC");
     expect(first).toMatchObject({ server_time: { timestamp: T0, timezone_offset: 0 }, activation: { timeout_ms: 600_000 } });
     expect(first).not.toHaveProperty("websocket");
     expect(first).not.toHaveProperty("mqtt");
     const { code, challenge } = first.activation as { code: string; challenge: string };
     expect(challenge).toMatch(/^[0-9a-f]{32}$/);
     await claimCode({ workspaceId: "acme", code, name: "Keychain", by: "owner", now: T0 + 1_000 });
-    const second = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0 + 2_000);
+    const second = await otaAnswer(BOARD, "ws://h:4275/charm/v1/ws", T0 + 2_000, "UTC");
     expect(second).toMatchObject({ websocket: { url: "ws://h:4275/charm/v1/ws", version: 1 } });
     expect((second.websocket as { token: string }).token).toMatch(/^bdv\.acme\./);
     expect(second).not.toHaveProperty("activation");
     expect(second).not.toHaveProperty("firmware");
+  });
+
+  it("sets the board's clock in the owner's timezone, summer time included", async () => {
+    const { zoneOffset } = await import("../agent/lib/charm/ota");
+    expect(zoneOffset("America/New_York", T0)).toBe(-300);
+    expect(zoneOffset("America/New_York", Date.parse("2026-07-01T12:00:00Z"))).toBe(-240);
+    expect(zoneOffset("Asia/Kolkata", T0)).toBe(330);
+    expect(zoneOffset("UTC", T0)).toBe(0);
+    expect(zoneOffset("Not/AZone", T0)).toBe(0);
   });
 });

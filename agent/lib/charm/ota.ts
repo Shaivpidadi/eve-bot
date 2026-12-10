@@ -1,5 +1,6 @@
 import { deviceForBoard, noteConnected } from "./devices";
 import { startPairing } from "./pairing";
+import { defaultTimezone } from "../schedule";
 
 /**
  * The answer to the charm's check-version request at boot
@@ -41,8 +42,20 @@ export function socketUrl(request: Request, env: Readonly<Record<string, string 
   return `${secure ? "wss" : "ws"}://${bracketed}:${CHARM_LOCAL_PORT}${CHARM_PATH}`;
 }
 
-export async function otaAnswer(board: BoardHeaders, socket: string, now = Date.now()): Promise<Record<string, unknown>> {
-  const serverTime = { timestamp: now, timezone_offset: 0 };
+/** Minutes `zone` is ahead of UTC at `now` (New York in December: -300); 0 for a zone it cannot read. */
+export function zoneOffset(zone: string, now: number): number {
+  try {
+    const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" }).formatToParts(now).find((part) => part.type === "timeZoneName")?.value ?? "";
+    const match = /GMT([+-])(\d{2}):(\d{2})/.exec(name);
+    return match === null ? 0 : (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3]));
+  } catch {
+    return 0;
+  }
+}
+
+// The board's clock is set from this: the owner's timezone (Settings), else the hub's own, never plain UTC.
+export async function otaAnswer(board: BoardHeaders, socket: string, now = Date.now(), zone = defaultTimezone()): Promise<Record<string, unknown>> {
+  const serverTime = { timestamp: now, timezone_offset: zoneOffset(zone, now) };
   const paired = await deviceForBoard(board.deviceId, board.clientId);
   if (paired !== null) {
     // Its check at boot is the charm reaching the hub: its socket opens only when someone talks to it.
