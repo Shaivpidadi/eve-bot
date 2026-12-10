@@ -54,6 +54,25 @@ async function talk(r: ReturnType<typeof rig>) {
 }
 
 describe("CharmSession", () => {
+  it("tells the board it is still thinking through a long turn, which it would otherwise hang up on after 120 s", async () => {
+    const slow: CharmHub = {
+      ...replying([]),
+      async *turn() {
+        await new Promise((resolve) => setTimeout(resolve, 100_000));
+        yield { kind: "text", delta: "Done." };
+        yield { kind: "done" };
+      },
+    };
+    const r = rig({ hub: slow });
+    await talk(r);
+    const thinking = () => r.texts.filter((t) => t.type === "llm" && t.emotion === "thinking").length;
+    const first = thinking();
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(thinking() - first).toBe(3);   // at 30, 60 and 90 s
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(thinking() - first).toBe(3);   // none once it answered
+  });
+
   it("answers hello with our audio, ignores everything before it, and closes a socket that never says hello", async () => {
     const r = rig();
     r.session.onText('{"type":"listen","state":"start"}');

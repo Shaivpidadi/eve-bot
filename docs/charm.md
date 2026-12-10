@@ -131,7 +131,10 @@ after 8 s of silence the charm goes back to sleep. After an answer it listens
   near the charm can do that, as anyone holding it can. A Mac action that
   cannot be undone is always asked, and the charm says so; what can be undone
   runs without asking ([mac.md](mac.md)). A budget, or anything without
-  choices, stays in the console.
+  choices, stays in the console. A question asked while an earlier turn waits
+  on one hears that approval first: it runs once the approval is answered.
+- **Long turns:** while HQ works, the hub re-sends the thinking face every 30 s,
+  so the board (which hangs up after 120 s of silence) stays on the line.
 
 The charm's conversation is the `charm` thread in the console.
 

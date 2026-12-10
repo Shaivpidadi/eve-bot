@@ -253,7 +253,17 @@ export class CharmSession {
         const text = captionFor(tool);
         if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
       };
-      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
+      // The board hangs up after 120 s with nothing from here (stock firmware): a long job keeps it with the thinking face again.
+      let alive: unknown = null;
+      const nudge = () => {
+        alive = this.timers.setTimeout(() => {
+          if (this.turn !== turn || turn.signal.aborted) return;
+          if (this.state === "thinking") this.send(emotion("thinking"));
+          nudge();
+        }, LIMITS.nudgeMs);
+      };
+      nudge();
+      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling }).finally(() => this.timers.clearTimeout(alive));
       // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
       if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
         const said = reply.said!.trim();

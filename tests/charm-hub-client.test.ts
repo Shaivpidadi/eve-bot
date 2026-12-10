@@ -96,6 +96,18 @@ describe("httpHub", () => {
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "text", delta: "Yes." }, { kind: "done" }]);
   });
 
+  it("asks an approval an earlier turn waits on, as the words queued behind it start only once it is answered", async () => {
+    const earlier = [
+      line("call.input", { name: "run_job", kind: "tool" }),
+      JSON.stringify({ type: "interaction.opened", cursor: 9, data: { interactionId: "ask-1", request: { kind: "approval", prompt: "Run lsappinfo?", title: "Run lsappinfo?" } } }),
+      line("turn.paused", {}),
+    ];
+    const { client } = hub(earlier);
+    const got = await collect(client.turn(WORDS, new AbortController().signal));
+    expect(got.map((event) => event.kind)).toEqual(["ask", "done"]);
+    expect(got[0]).toMatchObject({ ask: { requestId: "ask-1", prompt: "Run lsappinfo?" } });
+  });
+
   it("names the tool a turn calls, from the first line of its input", async () => {
     const lines = [
       line("delivery.consumed", { parts: [{ kind: "text", text: WORDS }] }),

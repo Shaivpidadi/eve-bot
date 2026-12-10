@@ -84,7 +84,7 @@ export function httpHub(options: HubClientOptions): CharmHub {
   // Where this conversation's reading got to, so an answer picks the turn up where it paused.
   let cursor = 0;
   /** Follows the stream from `from` until the turn settles or pauses; `ours` says when the reading is about our turn. */
-  async function* follow(from: number, ours: (event: Line) => boolean, signal: AbortSignal): AsyncGenerator<HubEvent> {
+  async function* follow(from: number, ours: (event: Line) => boolean, signal: AbortSignal, queued = false): AsyncGenerator<HubEvent> {
     let mine = false;
     const kinds = new Map<string, string>();
     // A stream can end before the turn does (the room moved to a new session): pick up from the last line seen.
@@ -94,6 +94,13 @@ export function httpHub(options: HubClientOptions): CharmHub {
         const data = event.data ?? {};
         if (!mine) {
           mine = ours(event);
+          // Our words wait behind a turn that now waits on a person: they start only once it is answered, so it is asked now.
+          const ask = queued && !mine && event.type === "interaction.opened" ? askOf(data, event.cursor) : null;
+          if (ask !== null) {
+            yield { kind: "ask", ask };
+            yield { kind: "done" };
+            return;
+          }
           continue;
         }
         if (event.type === "call.started") {
@@ -142,7 +149,7 @@ export function httpHub(options: HubClientOptions): CharmHub {
         const parts = event.type === "delivery.consumed" && Array.isArray(event.data?.parts) ? (event.data.parts as { text?: unknown }[]) : [];
         return parts.some((part) => typeof part.text === "string" && part.text.trim() === words.trim());
       };
-      yield* follow(length, consumed, signal);
+      yield* follow(length, consumed, signal, true);
     },
     async news(from, signal) {
       const { length } = (await (await call("/length", { signal })).json()) as { length: number };

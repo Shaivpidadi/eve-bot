@@ -84,6 +84,8 @@ export const LIMITS = {
   idleMs: 45_000,
   /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
   handOffMs: 240_000,
+  /** How often a long turn tells the board it is still thinking: the stock firmware hangs up after 120 s of nothing. */
+  nudgeMs: 30_000,
   /** The longest the words heard may take to come back: a stalled speech server ends the turn, not the charm. */
   transcribeMs: 25_000,
   /** Packets sent at once before pacing starts. */
