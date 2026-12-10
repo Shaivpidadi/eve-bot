@@ -22,6 +22,10 @@ The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | Click or fill on that page | `mac_browse` | Confirm |
 | Press Enter, or click what submits, sends, pays or deletes | `mac_browse` | Destructive |
 
+Only a job HQ marks as about your Mac (`forMac`) reaches it: a question that has
+nothing to do with the Mac cannot turn into a command there. (Jobs made before
+this mark existed are not held back.)
+
 A command eve does not know (`python3`, `make`, `open file`) can do anything,
 so it is destructive. So is anything that names keys or passwords (`~/.ssh`,
 `~/.aws`, `.env`, the Keychains), a read too, since what a read returns goes to

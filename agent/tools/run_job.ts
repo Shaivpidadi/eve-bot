@@ -650,7 +650,7 @@ async function claimForRun(
   return {
     ok: true,
     token,
-    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model, mac: await (await import("../lib/mac/hands")).onlineMac(claimed.job.workspaceId ?? workspaceId).catch(() => null) }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
+    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model, mac: claimed.job.forMac === false ? null : await (await import("../lib/mac/hands")).onlineMac(claimed.job.workspaceId ?? workspaceId).catch(() => null) }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
     engine,
     botId: bot.id,
     botName: bot.name,

@@ -302,6 +302,17 @@ describe("the hub's approval, by bucket", () => {
     expect(await approval.request({ session, toolInput: { argv: script }, callId: "o2" })).toBe("user-approval");
   });
 
+  it("keeps a job that is not about the Mac off it, and lets one that is, or an older job, through", async () => {
+    const { approval } = await rigHub();
+    const { assignJob } = await import("../agent/lib/jobs");
+    const { NOT_FOR_MAC } = await import("../agent/subagents/teammate/lib/mac");
+    const job = (forMac?: boolean) => assignJob({ workspaceId: "default", botId: "bot_1", requestedBy: "owner", title: "t", brief: "a brief", ...(forMac === undefined ? {} : { forMac }) });
+    const ask = async (jobId: string) => approval.request({ session, toolInput: { argv: ["git", "status"], jobId }, callId: jobId });
+    expect(await ask((await job(false)).id)).toEqual({ type: "denied", reason: NOT_FOR_MAC });
+    expect(await ask((await job(true)).id)).toBe("not-applicable");
+    expect(await ask((await job()).id)).toBe("not-applicable");
+  });
+
   it("lets a tap approve confirm and destructive alike, once each was asked", async () => {
     const { approval, respond } = await rigHub();
     await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" });

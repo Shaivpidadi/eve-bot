@@ -83,6 +83,7 @@ export async function assignJob(input: {
   everyMinutes?: number | null;
   schedule?: Schedule | null;
   requiresSignoff?: boolean;
+  forMac?: boolean;
   priority?: "normal" | "high";
   effort?: JobEffort;
   effortBy?: Job["effortBy"];
@@ -107,6 +108,7 @@ export async function assignJob(input: {
     everyMinutes: input.everyMinutes ?? null,
     ...(input.schedule == null ? {} : { schedule: input.schedule }),
     requiresSignoff: input.requiresSignoff ?? false,
+    ...(input.forMac === undefined ? {} : { forMac: input.forMac }),
     room: input.room ?? "desk",
     requestedBy: input.requestedBy,
     createdAt: now,

@@ -80,6 +80,11 @@ export default defineTool({
       .describe(
         "Ask a human to approve the deliverable before the job closes. Only when the operator asked to review it first, or it goes somewhere public, irreversible, or expensive. Research, analysis, files, and monitors do not need it.",
       ),
+    forMac: looseBoolean()
+      .optional()
+      .describe(
+        "True only when the work is on the owner's own Mac: its files, folders, git repositories or apps. Leave it out for anything else; that job's Bot cannot touch the Mac.",
+      ),
     priority: z.enum(["normal", "high"]).optional(),
     effort: z
       .enum(JOB_EFFORTS)
@@ -167,6 +172,7 @@ export default defineTool({
       ...(input.everyMinutes !== undefined ? { everyMinutes: input.everyMinutes } : {}),
       ...(schedule === null ? {} : { schedule }),
       ...(input.requiresSignoff !== undefined ? { requiresSignoff: input.requiresSignoff } : {}),
+      forMac: input.forMac === true,
       ...(input.priority ? { priority: input.priority } : {}),
       effort: rating.effort,
       effortBy: rating.by,

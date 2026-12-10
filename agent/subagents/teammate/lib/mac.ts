@@ -85,6 +85,8 @@ export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion
  * confirm (a change that can be undone) run at once; destructive makes a card a tap or a yes
  * answers, marked as such, so what cannot be undone is always asked and nothing else is.
  */
+export const NOT_FOR_MAC = "This job is not about the owner's Mac, so the Mac is not used for it. Do the job without Mac tools; if it truly needs the Mac, say so in your result.";
+
 export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan, label: (input: I) => string) {
   return {
     // The card says which bucket, and for a destructive action what to say.
@@ -97,6 +99,9 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       if (mac === null) return { type: "denied", reason: noMac };
       const blocked = blockedReason(mac);
       if (blocked !== null) return { type: "denied", reason: blocked };
+      // A job that is not about the Mac never reaches it: a trivia question does not become a command there.
+      const forJob = (toolInput as { jobId?: unknown } | undefined)?.jobId;
+      if (typeof forJob === "string" && (await getJob(mac.workspaceId, forJob).catch(() => null))?.forMac === false) return { type: "denied", reason: NOT_FOR_MAC };
       const step = plan(toolInput as I, mac.allowlist);
       // Refused here, before the Mac sees it: the Bot learns from it too.
       const refuse = (reason: string): ApprovalStatus => {
