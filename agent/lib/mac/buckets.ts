@@ -187,6 +187,17 @@ function matchesRule(rule: BucketRule, argv: readonly string[]): boolean {
 const SECRETS = /(^|\/)(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.docker|\.kube|\.config\/gh|keychains|cookies|login data|\.env(\.[\w.-]+)?)(\/|$)/i;
 export const touchesSecrets = (values: readonly string[]) => values.some((value) => SECRETS.test(value.normalize("NFKC").replace(/\\/g, "/")));
 
+/**
+ * Commands that run whatever they are given, or drive other apps and the system: approving one says
+ * nothing about the next, so unlisted they are asked every time and never remembered (remembered.ts).
+ */
+export const RUNS_ANYTHING = new Set([
+  "osascript", "shortcuts", "automator", "open", "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "nohup", "sudo",
+  "python", "python3", "node", "deno", "bun", "npx", "bunx", "ruby", "perl", "php", "swift", "tsx", "lua",
+  "curl", "wget", "ssh", "scp", "sftp", "nc", "security", "launchctl", "defaults", "crontab", "tccutil", "sqlite3", "pbcopy", "pbpaste",
+]);
+export const runsAnything = (argv: readonly string[]) => RUNS_ANYTHING.has(baseName(argv[0] ?? ""));
+
 /** On an open Mac, commands eve knows how to place; any other can do anything, so it is destructive. */
 const KNOWN_CHANGES = new Set(["git", "mkdir", "touch"]);
 const known = (argv: readonly string[]) => KNOWN_CHANGES.has(baseName(argv[0] ?? "")) || commandFloor(argv) !== null;
@@ -212,7 +223,7 @@ export function classifyCommand(list: Allowlist, argv: readonly string[], probed
   const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : list.open && !known(argv) ? 3 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? UNKNOWN_COMMAND : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? (runsAnything(argv) ? `${baseName(argv[0]!)} can run anything, so it is asked every time` : UNKNOWN_COMMAND) : "a change";
   const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }

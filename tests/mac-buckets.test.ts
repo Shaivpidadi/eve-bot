@@ -290,6 +290,18 @@ describe("the hub's approval, by bucket", () => {
     expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" })).toBe("user-approval");
   });
 
+  it("asks every time about a command that runs anything, such as osascript, and never remembers it", async () => {
+    const { approval, respond } = await rigHub();
+    const { hello } = await import("../agent/lib/mac/hands");
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: OPEN_LIST });
+    const script = ["osascript", "-e", 'tell application "Terminal" to get name of every window'];
+    expect(await approval.request({ session, toolInput: { argv: script }, callId: "o1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "o1", input: { argv: script } })).toBe(`Destructive, cannot be undone: ${script.join(" ")} (osascript can run anything, so it is asked every time). Approve?`);
+    expect(await respond("o1", "i1")).toEqual({ status: "allowed" });
+    expect(await approval.request({ session, toolInput: { argv: script }, callId: "o2" })).toBe("user-approval");
+  });
+
   it("lets a tap approve confirm and destructive alike, once each was asked", async () => {
     const { approval, respond } = await rigHub();
     await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" });

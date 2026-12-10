@@ -130,7 +130,11 @@ again without asking. Approve?` Approve it once and the same command line,
 exactly, runs without a card from then on, still sent at the level you
 approved, so the companion checks it as before. A denial remembers nothing,
 and nothing eve knows to be destructive, near keys or passwords, or `sudo` is
-ever remembered.
+ever remembered. Nor is a command that runs whatever it is given or drives
+other apps (`osascript`, `shortcuts`, `open`, a shell, `python3`, `node`, `curl`,
+`ssh`, `security`, `defaults`): approving one says nothing about the next, so
+unless your allowlist lists it, its card says it cannot be undone and it is
+asked every time.
 
 **Always asked.** A destructive action is never run without you: the card
 says "Destructive, cannot be undone" and why, and a tap on Approve does it
