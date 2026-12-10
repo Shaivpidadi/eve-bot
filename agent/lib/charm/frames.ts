@@ -88,13 +88,14 @@ export type ServerMessage =
 
 /** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
 export function captionFor(tool: string): string | null {
-  if (tool.startsWith("mac_")) return tool === "mac_look" ? "Looking at your Mac…" : "Working on your Mac…";
-  if (tool.startsWith("browser_") || tool.startsWith("page_")) return "Using the browser…";
+  // Short: the charm's status bar fits about 16 characters between its icons.
+  if (tool.startsWith("mac_")) return tool === "mac_look" ? "Looking at Mac..." : "Using your Mac...";
+  if (tool.startsWith("browser_") || tool.startsWith("page_")) return "Browsing...";
   const captions: Record<string, string> = {
-    assign_job: "Starting a job…", run_job: "Starting a job…", hire_bot: "Hiring a teammate…",
-    list_jobs: "Checking your jobs…", job_status: "Checking your jobs…", cancel_job: "Stopping a job…",
-    web_search: "Searching the web…", message_teammate: "Asking a teammate…",
-    read_file: "Reading a file…", write_file: "Writing a file…", bash: "Running a command…",
+    assign_job: "Starting a job...", run_job: "Starting a job...", hire_bot: "Hiring a bot...",
+    list_jobs: "Checking jobs...", job_status: "Checking jobs...", cancel_job: "Stopping a job...",
+    web_search: "Searching...", message_teammate: "Asking a bot...",
+    read_file: "Reading a file...", write_file: "Writing a file...", bash: "Running...",
   };
   return captions[tool] ?? null;
 }

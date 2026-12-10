@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..e9a184a 100644
+index 300a36c..ea127a7 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -297,6 +297,14 @@ void Application::Run() {
@@ -61,7 +61,19 @@ index 300a36c..e9a184a 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -794,7 +806,8 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -713,6 +725,11 @@ void Application::InitializeProtocol() {
+                     display->SetEmotion(emotion_str.c_str());
+                 });
+             }
++        } else if (strcmp(type->valuestring, "caption") == 0) {   // eve: a few words on what HQ is doing, over the thinking dot
++            auto text = cJSON_GetObjectItem(root, "text");
++            if (cJSON_IsString(text)) {
++                Schedule([display, caption = std::string(text->valuestring)]() { display->ShowNotification(caption.c_str(), 4000); });
++            }
+         } else if (strcmp(type->valuestring, "mcp") == 0) {
+             auto payload = cJSON_GetObjectItem(root, "payload");
+             if (cJSON_IsObject(payload)) {
+@@ -794,7 +811,8 @@ void Application::Alert(const char* status, const char* message, const char* emo
      display->SetStatus(status);
      display->SetEmotion(emotion);
      display->SetChatMessage("system", message);
@@ -71,7 +83,7 @@ index 300a36c..e9a184a 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -811,6 +824,29 @@ void Application::DismissAlert() {
+@@ -811,6 +829,29 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -233,7 +245,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..451fdbb 100644
+index 88b2d83..82f0f16 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -242,7 +254,7 @@ index 88b2d83..451fdbb 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,38 @@
+@@ -17,14 +19,39 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -269,6 +281,7 @@ index 88b2d83..451fdbb 100644
 +#include "muse_setup.h"
 +#include <mbedtls/base64.h>
 +#include <numeric>
++#include <cmath>
 +#include <wifi_manager.h>
 +#include <ssid_manager.h>
 +
@@ -281,7 +294,7 @@ index 88b2d83..451fdbb 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +82,46 @@ public:
+@@ -56,23 +83,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -334,7 +347,7 @@ index 88b2d83..451fdbb 100644
      }
  };
  
-@@ -123,8 +172,1159 @@ public:
+@@ -123,8 +173,1163 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -550,6 +563,10 @@ index 88b2d83..451fdbb 100644
 +        if (verb == "status") {
 +            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
 +            SetStatus(status);
++            return "ok";
++        }
++        if (verb == "caption") {   // as the hub's caption: what HQ is doing, for a few seconds
++            ShowNotification(rest.c_str(), 4000);
 +            return "ok";
 +        }
 +        if (verb == "chat") {
@@ -1494,12 +1511,57 @@ index 88b2d83..451fdbb 100644
      }
  };
  
-@@ -156,58 +1356,48 @@ private:
+@@ -147,6 +1352,41 @@ protected:
+     }
+ };
+ 
++// The QMI8658 motion sensor on the shared bus (0x6B), for one thing: which way the screen faces. The bus is
++// shared with touch, so any read may fail; a failed read is no reading, never a restart (I2cDevice aborts).
++struct Imu {
++    i2c_master_dev_handle_t dev = nullptr;
++    i2c_master_bus_handle_t bus = nullptr;
++    int tries = 0;   // it may not answer in the first moments after a reset: asked again, a few times, as it is read
++    bool Begin() {
++        // The bus can be busy just after start (touch, the codec): a few tries before deciding it is not there.
++        bool there = false;
++        for (int i = 0; i < 3 && !there; i++) there = i2c_master_probe(bus, 0x6B, 50) == ESP_OK || (vTaskDelay(pdMS_TO_TICKS(20)), false);
++        if (!there) return false;
++        i2c_device_config_t cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = 0x6B, .scl_speed_hz = 400000};
++        if (i2c_master_bus_add_device(bus, &cfg, &dev) != ESP_OK) return false;
++        uint8_t who = 0;
++        if (!Read(0x00, &who, 1) || who != 0x05) { i2c_master_bus_rm_device(dev); dev = nullptr; return false; }   // WHO_AM_I
++        return Write(0x02, 0x40) && Write(0x03, 0x06) && Write(0x08, 0x01);   // auto-increment; ±2 g; accelerometer on
++    }
++    bool Write(uint8_t reg, uint8_t v) { uint8_t b[2] = {reg, v}; return i2c_master_transmit(dev, b, 2, 50) == ESP_OK; }
++    bool Read(uint8_t reg, uint8_t* out, size_t n) { return i2c_master_transmit_receive(dev, &reg, 1, out, n, 50) == ESP_OK; }
++    // The pull through the screen, in g: about +1 lying face up, -1 face down; NAN when there is no reading.
++    float Z() {
++        uint8_t b[2];
++        if (dev == nullptr && bus != nullptr && tries < 10) {
++            tries++;
++            bool on = Begin();
++            if (on || tries == 10) ESP_LOGI("Imu", "Motion sensor: %s", on ? "on" : "not found");
++            return NAN;   // its first sample comes next time
++        }
++        if (dev == nullptr || !Read(0x39, b, 2)) return NAN;
++        return (int16_t)(b[0] | (b[1] << 8)) / 16384.0f * kFaceUp;
++    }
++    // The sensor sits behind the screen, its Z out of the back: lying face up it read -1.1 g on the board.
++    static constexpr float kFaceUp = -1.0f;
++};
++
+ class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
+ private:
+     i2c_master_bus_handle_t codec_i2c_bus_;
+@@ -156,58 +1396,67 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
 +    esp_timer_handle_t dark_timer_ = nullptr;   // the screen goes dark a while after it dims
-+    esp_timer_handle_t calm_timer_ = nullptr;   // the face back to neutral after the plug-in smile
++    esp_timer_handle_t calm_timer_ = nullptr;
++    Imu imu_;
++    int face_down_ = 0;   // reads in a row with the screen down
++    bool turnable_ = false;   // this conversation began face up, so turning it over means something   // the face back to neutral after the plug-in smile
      TaskHandle_t power_button_task_handle_ = nullptr;
 -    bool returning_to_brookesia_ = false;
  
@@ -1518,6 +1580,22 @@ index 88b2d83..451fdbb 100644
 +                }
 +                ESP_LOGI(TAG, "Back button: %s", back ? "closed what was open" : "nothing open, the conversation ends");
 +                if (!back) Application::GetInstance().CancelChat();
++            }
++            // Laid face down while it listens or talks, it stops, as Muse pauses: twice in a row, half a second apart.
++            static int tick = 0;
++            if (++tick % 5 == 0) {
++                float z = self->imu_.Z();
++                self->face_down_ = z < -0.8f ? self->face_down_ + 1 : 0;
++                auto state = Application::GetInstance().GetDeviceState();
++                bool talking = state == kDeviceStateListening || state == kDeviceStateSpeaking;
++                // Only a turn over counts: a charm already lying face down when it started (or read wrongly) is never stopped by it.
++                if (!talking) self->turnable_ = false;
++                else if (!self->turnable_ && self->face_down_ == 0 && !std::isnan(z)) self->turnable_ = true;
++                if (self->turnable_ && self->face_down_ == 2) {
++                    self->turnable_ = false;
++                    ESP_LOGI(TAG, "Face down: the conversation stops");
++                    Application::GetInstance().CancelChat();
++                }
              }
              vTaskDelay(pdMS_TO_TICKS(100));
          }
@@ -1578,7 +1656,15 @@ index 88b2d83..451fdbb 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -358,11 +1548,31 @@ private:
+@@ -254,6 +1503,7 @@ private:
+     void InitializeAxp2101() {
+         ESP_LOGI(TAG, "Init AXP2101");
+         pmic_ = new Pmic(codec_i2c_bus_, 0x34);
++        imu_.bus = codec_i2c_bus_;   // started from the button task, once the bus has settled
+         pmic_->EnablePowerButtonShortPressIrq();
+     }
+ 
+@@ -358,11 +1608,31 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1611,7 +1697,7 @@ index 88b2d83..451fdbb 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1596,11 @@ public:
+@@ -386,6 +1656,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1623,7 +1709,7 @@ index 88b2d83..451fdbb 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -405,15 +1620,39 @@ public:
+@@ -405,15 +1680,50 @@ public:
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
          static bool last_discharging = false;
@@ -1632,6 +1718,15 @@ index 88b2d83..451fdbb 100644
          discharging = pmic_->IsDischarging();
 +        if (was_charging == 0 && charging) Application::GetInstance().Schedule([this]() { Plugged(); });
 +        was_charging = charging;
++        // Low: said once at 15% and again at 5%, so a flat charm never just looks dead.
++        static int warned = 100;
++        int level_now = pmic_->GetBatteryLevel();
++        int mark = level_now <= 5 ? 5 : level_now <= 15 ? 15 : 100;
++        if (charging || mark == 100) warned = 100;
++        else if (discharging && mark < warned) {
++            warned = mark;
++            Application::GetInstance().Schedule([this, level_now]() { React("sad", "Battery low, " + std::to_string(level_now) + "%: plug it in", 6000); });
++        }
          if (discharging != last_discharging) {
              power_save_timer_->SetEnabled(discharging);
              last_discharging = discharging;
@@ -1643,11 +1738,13 @@ index 88b2d83..451fdbb 100644
 +    }
 +
 +    // Just plugged in, while it waits: the character smiles for three seconds and says it is charging.
-+    void Plugged() {
++    void Plugged() { React("happy", "Charging, " + std::to_string(pmic_->GetBatteryLevel()) + "%", 3000); }
++
++    // While it waits: a face and a line at the top for a few seconds, then the face as it was.
++    void React(const char* emotion, const std::string& line, int ms) {
 +        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
-+        int level = pmic_->GetBatteryLevel();
-+        display_->SetEmotion("happy");
-+        display_->ShowNotification(("Charging, " + std::to_string(level) + "%").c_str(), 3000);
++        display_->SetEmotion(emotion);
++        display_->ShowNotification(line.c_str(), ms);
 +        if (calm_timer_ == nullptr) {
 +            esp_timer_create_args_t calm = {
 +                .callback = [](void*) {
@@ -1660,7 +1757,7 @@ index 88b2d83..451fdbb 100644
 +            if (esp_timer_create(&calm, &calm_timer_) != ESP_OK) return;
 +        }
 +        esp_timer_stop(calm_timer_);
-+        esp_timer_start_once(calm_timer_, 3000000ULL);
++        esp_timer_start_once(calm_timer_, ms * 1000ULL);
      }
  
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {

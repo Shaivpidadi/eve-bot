@@ -23,6 +23,9 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
 | Off its network | "No Wi-Fi" where "Ready" (or the clock) was, as soon as it drops, and "Ready" again when it is back |
 | Just plugged in | The character smiles for 3 s and "Charging, 54%" shows at the top |
+| Battery low | At 15% and again at 5%: a sad face and "Battery low, 9%: plug it in" for 6 s |
+| HQ working | Over the thinking dot, a few words on what it is doing ("Using your Mac..."), sent by the hub as a `caption` |
+| Turned face down | While it listens or talks, it stops, as the button below would (the QMI8658 motion sensor; only a turn over counts, not a charm already lying face down) |
 
 The conversation is not written on the face: swipe down for the chat, which
 keeps it and fills in as it talks. The charm's own notes (an alert, set-up
