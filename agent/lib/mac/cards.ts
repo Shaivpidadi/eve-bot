@@ -14,7 +14,7 @@ const spokenKey = (interactionId: string) => `mac/spoken/${interactionId}.json`;
 const recent = new Map<string, Classified>();
 
 /** A card as kept: its classification, and for a command, the command line (to remember an approved unknown one). */
-export type Card = Classified & { readonly command?: { readonly workspaceId: string; readonly argv: readonly string[] } };
+export type Card = Classified & { readonly command?: { readonly workspaceId: string; readonly argv: readonly string[]; readonly cwd?: string } };
 
 export async function noteCard(sessionId: string, callId: string, classified: Classified, command?: Card["command"]): Promise<void> {
   recent.set(callId, classified);

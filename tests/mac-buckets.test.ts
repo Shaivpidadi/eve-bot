@@ -283,6 +283,13 @@ describe("the hub's approval, by bucket", () => {
     // Approved: the same command line runs without asking; another still asks.
     expect(await respond("u2", "i2")).toEqual({ status: "allowed" });
     expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u3" })).toBe("not-applicable");
+    // The ledger names who approved it, though no one was asked this time.
+    const { approvalOf } = await import("../agent/lib/actions");
+    expect((await approvalOf("ses_1", "u3"))?.approver).toBe("owner");
+    // The same command in another folder is another command.
+    const { remembered } = await import("../agent/lib/mac/remembered");
+    expect(await remembered("default", stats, "/Users/me/Code")).toMatchObject({ approver: "owner" });
+    expect(await remembered("default", stats, "/Users/me/Downloads")).toBeNull();
     expect(await approval.request({ session, toolInput: { argv: ["dscacheutil", "-flushcache"] }, callId: "u4" })).toBe("user-approval");
     // A command eve knows to be destructive is never remembered, however often it is approved.
     await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d1" });

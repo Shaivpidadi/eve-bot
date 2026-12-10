@@ -6,7 +6,7 @@ import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../l
 import { allowed, guardOwnFiles, MAC_REFUSED, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
 import { getJob } from "../../../lib/jobs";
 import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, UNKNOWN_COMMAND, type Bucket, type Classified, type Phrase } from "../../../lib/mac/buckets";
-import { isRemembered, rememberCommand } from "../../../lib/mac/remembered";
+import { remembered, rememberCommand } from "../../../lib/mac/remembered";
 import { probeable } from "../../../lib/mac/probe";
 import { cardOf, noteCard, readCard } from "../../../lib/mac/cards";
 import { callMac, onlineMac, type MacAnswer, type MacComputer } from "../../../lib/mac/hands";
@@ -117,10 +117,13 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       }
       const classified = await classifyPlan(mac.workspaceId, mac, step);
       const argv = step.tool === "run" && Array.isArray(step.args.argv) ? step.args.argv.map(String) : undefined;
+      const cwd = typeof step.args.cwd === "string" ? step.args.cwd : "";
       // Kept even when no one is asked: a no-op carries what was found, and the Mac checks it is still nothing.
-      await noteCard(session.id, callId ?? "", classified, argv !== undefined ? { workspaceId: mac.workspaceId, argv } : undefined);
-      // A command eve has no rule for, that the owner approved before, exactly: it runs as approved then.
-      if (classified.bucket === 3 && classified.why === UNKNOWN_COMMAND && argv !== undefined && (await isRemembered(mac.workspaceId, argv))) return "not-applicable";
+      await noteCard(session.id, callId ?? "", classified, argv !== undefined ? { workspaceId: mac.workspaceId, argv, cwd } : undefined);
+      // A command eve has no rule for, that the owner approved before, exactly, in this folder: it runs as approved
+      // then, and the ledger names who approved it.
+      const before = classified.bucket === 3 && classified.why === UNKNOWN_COMMAND && argv !== undefined ? await remembered(mac.workspaceId, argv, cwd) : null;
+      if (before !== null) return await noteApproval(session.id, callId ?? "", before.approver), "not-applicable";
       // Only what cannot be undone asks the owner; a read or a change that can be undone just runs (the Mac still
       // checks it, and the ledger records it). An owner who wants one asked raises it with a `buckets` rule.
       if (classified.bucket <= 2) return "not-applicable";
@@ -134,7 +137,7 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       await noteApproval(session.id, request.callId, response.principal.principalId);
       // An approved command eve had no rule for is remembered, so the same one is not asked about again.
       const card = response.decision !== "deny" ? await readCard(session.id, request.callId) : null;
-      if (card?.bucket === 3 && card.why === UNKNOWN_COMMAND && card.command !== undefined) await rememberCommand(card.command.workspaceId, card.command.argv).catch(() => undefined);
+      if (card?.bucket === 3 && card.why === UNKNOWN_COMMAND && card.command !== undefined) await rememberCommand(card.command.workspaceId, card.command.argv, card.command.cwd ?? "", response.principal.principalId).catch(() => undefined);
       return { status: "allowed" as const };
     },
   };

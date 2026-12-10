@@ -131,7 +131,8 @@ is made and again by the companion before it runs
 such as `dscacheutil -statistics`) is asked as plainly as that: `Not known to
 eve: dscacheutil -statistics. Once you approve it, this exact command runs
 again without asking. Approve?` Approve it once and the same command line,
-exactly, runs without a card from then on, still sent at the level you
+exactly, in the same folder, runs without a card from then on (the ledger
+still names who approved it), still sent at the level you
 approved, so the companion checks it as before. A denial remembers nothing,
 and nothing eve knows to be destructive, near keys or passwords, or `sudo` is
 ever remembered. Nor is a command that runs whatever it is given or drives
