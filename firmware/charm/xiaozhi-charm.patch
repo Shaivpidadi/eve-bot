@@ -11,10 +11,18 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..cabb960 100644
+index 300a36c..d48c255 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -297,6 +297,14 @@ void Application::Run() {
+@@ -263,6 +263,7 @@ void Application::Run() {
+ 
+         if (bits & MAIN_EVENT_SEND_AUDIO) {
+             while (auto packet = audio_service_.PopPacketFromSendQueue()) {
++                if (notes_ && notes_paused_) continue;   // a paused meeting: nothing of it leaves the charm
+                 if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
+                     // Drop the remaining packets. Leaving them in the queue would
+                     // stall the Opus codec task (it waits for queue space), which in
+@@ -297,6 +298,14 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -29,7 +37,7 @@ index 300a36c..cabb960 100644
              auto display = Board::GetInstance().GetDisplay();
              display->UpdateStatusBar();
  
-@@ -339,6 +347,7 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -339,6 +348,7 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -37,7 +45,7 @@ index 300a36c..cabb960 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -356,6 +365,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +366,7 @@ void Application::HandleNetworkDisconnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -45,7 +53,7 @@ index 300a36c..cabb960 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -592,6 +602,7 @@ void Application::InitializeProtocol() {
+@@ -592,6 +603,7 @@ void Application::InitializeProtocol() {
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
          if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -53,7 +61,18 @@ index 300a36c..cabb960 100644
              audio_service_.PushPacketToDecodeQueue(std::move(packet));
          }
      });
-@@ -663,6 +674,7 @@ void Application::InitializeProtocol() {
+@@ -611,6 +623,10 @@ void Application::InitializeProtocol() {
+         Schedule([this]() {
+             auto display = Board::GetInstance().GetDisplay();
+             display->SetChatMessage("system", "");
++            if (notes_) {   // the line went (Wi-Fi): the hub still writes up what it had
++                notes_ = notes_paused_ = false;
++                display->ShowNotes(false);
++            }
+             SetDeviceState(kDeviceStateIdle);
+         });
+     });
+@@ -663,6 +679,7 @@ void Application::InitializeProtocol() {
              if (strcmp(state->valuestring, "start") == 0) {
                  Schedule([this]() {
                      aborted_ = false;
@@ -61,10 +80,14 @@ index 300a36c..cabb960 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +725,11 @@ void Application::InitializeProtocol() {
+@@ -713,6 +730,15 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
++        } else if (strcmp(type->valuestring, "notes") == 0) {   // eve: "take notes" was said, or an hour is up
++            auto state = cJSON_GetObjectItem(root, "state");
++            if (cJSON_IsString(state) && strcmp(state->valuestring, "start") == 0) StartNotes();
++            else if (cJSON_IsString(state) && strcmp(state->valuestring, "stop") == 0) StopNotes();
 +        } else if (strcmp(type->valuestring, "caption") == 0) {   // eve: a few words on what HQ is doing, over the thinking dot
 +            auto text = cJSON_GetObjectItem(root, "text");
 +            if (cJSON_IsString(text)) {
@@ -73,7 +96,7 @@ index 300a36c..cabb960 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -791,10 +808,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +817,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -91,7 +114,7 @@ index 300a36c..cabb960 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +824,7 @@ void Application::DismissAlert() {
+@@ -803,6 +833,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -99,7 +122,7 @@ index 300a36c..cabb960 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,6 +833,29 @@ void Application::DismissAlert() {
+@@ -811,11 +842,74 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -128,9 +151,70 @@ index 300a36c..cabb960 100644
 +
  void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
  
++void Application::StartNotes() {
++    Schedule([this]() {
++        auto state = GetDeviceState();
++        if (notes_ || !protocol_ || (state != kDeviceStateIdle && state != kDeviceStateListening)) return;
++        notes_ = true;
++        notes_paused_ = false;
++        Board::GetInstance().GetDisplay()->ShowNotes(true);
++        if (state == kDeviceStateListening) {   // asked by voice: the listen under way goes on, as the meeting
++            protocol_->SendNotes("start");
++        } else if (!protocol_->IsAudioChannelOpened()) {   // as a press: the line opens, then it listens until Stop
++            SetDeviceState(kDeviceStateConnecting);
++            Schedule([this]() { ContinueOpenAudioChannel(kListeningModeManualStop); });
++        } else {
++            SetListeningMode(kListeningModeManualStop);
++        }
++    });
++}
++
++void Application::StopNotes() {
++    Schedule([this]() {
++        if (!notes_) return;
++        notes_ = notes_paused_ = false;
++        Board::GetInstance().GetDisplay()->ShowNotes(false);
++        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->SendNotes("stop");
++        HandleStopListeningEvent();   // the listen ends; the hub writes it up and says so
++    });
++}
++
++void Application::PauseNotes(bool paused) {
++    Schedule([this, paused]() {
++        if (!notes_) return;
++        notes_paused_ = paused;
++        Board::GetInstance().GetDisplay()->NotesPaused(paused);
++    });
++}
++
  void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
+ 
+ void Application::HandleToggleChatEvent() {
++    if (notes_) {   // the button ends a meeting being recorded
++        StopNotes();
++        return;
++    }
+     auto state = GetDeviceState();
+ 
+     if (state == kDeviceStateNotifying) {
+@@ -937,6 +1031,7 @@ void Application::HandleWakeWordDetectedEvent() {
+         return;
+     }
+ 
++    if (notes_) return;   // a meeting's own words never wake it
+     auto state = GetDeviceState();
+     auto wake_word = audio_service_.GetLastWakeWord();
+     ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
+@@ -1183,6 +1278,7 @@ void Application::StartListeningAudio() {
+ 
+     // Send the start listening command
+     protocol_->SendStartListening(listening_mode_);
++    if (notes_) protocol_->SendNotes("start");   // this listen is a meeting
+     audio_service_.EnableVoiceProcessing(true);
+ 
+     ConfigureWakeWordForListening();
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..aaf09c2 100644
+index 866c2a7..d6ad969 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -8,6 +8,7 @@
@@ -141,18 +225,33 @@ index 866c2a7..aaf09c2 100644
  #include <deque>
  #include <memory>
  #include <functional>
-@@ -97,6 +98,10 @@ public:
+@@ -97,6 +98,16 @@ public:
       * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
       */
      void ToggleChatState();
 +    // Stops what it is saying or hearing, and ends the conversation.
 +    void CancelChat();
++    // Notes mode (Muse's meeting notes): it records until Stop, the hub transcribes, HQ writes it up.
++    void StartNotes();
++    void StopNotes();
++    void PauseNotes(bool paused);
++    bool IsNotes() const { return notes_; }
++    bool IsNotesPaused() const { return notes_paused_; }
 +    // A word tapped on the screen (Approve, Deny), sent as a wake word is: it opens the conversation if needed.
 +    void SendTappedWord(const std::string& word);
  
      /**
       * Start listening (event-based, thread-safe)
-@@ -158,6 +163,9 @@ private:
+@@ -129,6 +140,8 @@ public:
+     void ResetProtocol();
+ 
+ private:
++    bool notes_ = false;          // recording a meeting
++    bool notes_paused_ = false;   // its microphone audio is dropped, not sent
+     Application();
+     ~Application();
+ 
+@@ -158,6 +171,9 @@ private:
      bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
@@ -3099,16 +3198,19 @@ index 0000000..985f318
 +
 +}  // namespace muse
 diff --git a/main/display/display.h b/main/display/display.h
-index c5b0c42..9f49af0 100644
+index c5b0c42..1a16e0e 100644
 --- a/main/display/display.h
 +++ b/main/display/display.h
-@@ -49,6 +49,9 @@ public:
+@@ -49,6 +49,12 @@ public:
      // physical refresh has already completed. Callers are free to ignore the result.
      virtual bool SetEmotion(const char* emotion);
      virtual void SetChatMessage(const char* role, const char* content);
 +    // An alert as a card (a label, the words, the character under them); false where the display has none.
 +    virtual bool ShowCard(const char* tag, const char* text, const char* emotion) { return false; }
 +    virtual void HideCard() {}
++    // Notes mode's screen: on or off, and paused or recording.
++    virtual void ShowNotes(bool on) {}
++    virtual void NotesPaused(bool paused) {}
      // Remove a matching message without clearing newer content, when supported.
      virtual void RemoveChatMessage(const char* role, const char* content) {}
      virtual void ClearChatMessages();
@@ -3156,18 +3258,31 @@ index 7be9bad..ebccb6f 100644
          .trans_size = 0,
          .hres = static_cast<uint32_t>(width_),
          .vres = static_cast<uint32_t>(height_),
-diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
-index d7abd36..3cb2f37 100755
---- a/scripts/build_default_assets.py
-+++ b/scripts/build_default_assets.py
-@@ -862,6 +862,10 @@ def get_emoji_collection_path(default_emoji_collection, noto_fonts_path, project
-     if not default_emoji_collection:
-         return None
-     
-+    # A folder of <emotion>.png/.gif files (a custom character).
-+    if os.path.isdir(default_emoji_collection):
-+        return default_emoji_collection
+diff --git a/main/protocols/protocol.cc b/main/protocols/protocol.cc
+index 7383081..ed415b9 100644
+--- a/main/protocols/protocol.cc
++++ b/main/protocols/protocol.cc
+@@ -110,6 +110,10 @@ void Protocol::SendStopListening() {
+     SendText(message);
+ }
+ 
++void Protocol::SendNotes(const char* state) {
++    SendText("{\"session_id\":\"" + session_id_ + "\",\"type\":\"notes\",\"state\":\"" + state + "\"}");
++}
 +
-     # Special handling for otto-gif collection
-     if default_emoji_collection == 'otto-gif':
-         if project_root:
+ void Protocol::SendMcpMessage(const std::string& payload) {
+     std::string message =
+         "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";
+diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
+index b14dbde..ecded82 100644
+--- a/main/protocols/protocol.h
++++ b/main/protocols/protocol.h
+@@ -71,6 +71,8 @@ public:
+     virtual void SendStopListening();
+     virtual void SendAbortSpeaking(AbortReason reason);
+     virtual void SendMcpMessage(const std::string& message);
++    // Notes mode (eve's hub): "start" (this listen is a meeting, until "stop") or "stop".
++    virtual void SendNotes(const char* state);
+ 
+ protected:
+     std::function<void(const cJSON* root)> on_incoming_json_;
