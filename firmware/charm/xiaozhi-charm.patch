@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..e2d7a36 100644
+index 300a36c..e9a184a 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -297,6 +297,14 @@ void Application::Run() {
@@ -29,7 +29,23 @@ index 300a36c..e2d7a36 100644
              auto display = Board::GetInstance().GetDisplay();
              display->UpdateStatusBar();
  
-@@ -592,6 +600,7 @@ void Application::InitializeProtocol() {
+@@ -339,6 +347,7 @@ void Application::HandleNetworkConnectedEvent() {
+     // Update the status bar immediately to show the network state
+     auto display = Board::GetInstance().GetDisplay();
+     display->UpdateStatusBar(true);
++    if (state == kDeviceStateIdle && last_error_message_.empty()) display->SetStatus(Lang::Strings::STANDBY);   // "Ready" again
+ }
+ 
+ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +365,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+     // Update the status bar immediately to show the network state
+     auto display = Board::GetInstance().GetDisplay();
+     display->UpdateStatusBar(true);
++    if (GetDeviceState() == kDeviceStateIdle && last_error_message_.empty()) display->SetStatus(Lang::Strings::STANDBY);   // "No Wi-Fi" in place of "Ready"
+ }
+ 
+ void Application::HandleActivationDoneEvent() {
+@@ -592,6 +602,7 @@ void Application::InitializeProtocol() {
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
          if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -37,7 +53,7 @@ index 300a36c..e2d7a36 100644
              audio_service_.PushPacketToDecodeQueue(std::move(packet));
          }
      });
-@@ -663,6 +672,7 @@ void Application::InitializeProtocol() {
+@@ -663,6 +674,7 @@ void Application::InitializeProtocol() {
              if (strcmp(state->valuestring, "start") == 0) {
                  Schedule([this]() {
                      aborted_ = false;
@@ -45,7 +61,17 @@ index 300a36c..e2d7a36 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -811,6 +821,29 @@ void Application::DismissAlert() {
+@@ -794,7 +806,8 @@ void Application::Alert(const char* status, const char* message, const char* emo
+     display->SetStatus(status);
+     display->SetEmotion(emotion);
+     display->SetChatMessage("system", message);
+-    if (!sound.empty()) {
++    // Silent (Settings): the alert shows, without its sound.
++    if (!sound.empty() && !Settings("audio").GetBool("silent", false)) {
+         audio_service_.PlaySound(sound);
+     }
+ }
+@@ -811,6 +824,29 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -207,7 +233,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..8c64656 100644
+index 88b2d83..451fdbb 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -308,7 +334,7 @@ index 88b2d83..8c64656 100644
      }
  };
  
-@@ -123,8 +172,1157 @@ public:
+@@ -123,8 +172,1159 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -346,7 +372,9 @@ index 88b2d83..8c64656 100644
 +        bool idle = strcmp(status, Lang::Strings::STANDBY) == 0;
 +        bool listening = strcmp(status, Lang::Strings::LISTENING) == 0;
 +        bool speaking = strcmp(status, Lang::Strings::SPEAKING) == 0;
-+        SpiLcdDisplay::SetStatus(idle ? "Ready" : (listening || speaking) ? "" : status);
++        // Off its network, the face says so where "Ready" (or the clock) would be, rather than failing at the next press.
++        bool offline = (idle || clock) && !WifiManager::GetInstance().IsConnected() && !WifiManager::GetInstance().IsConfigMode();
++        SpiLcdDisplay::SetStatus(offline ? "No Wi-Fi" : idle ? "Ready" : (listening || speaking) ? "" : status);
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
 +        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
@@ -1466,9 +1494,12 @@ index 88b2d83..8c64656 100644
      }
  };
  
-@@ -157,52 +1355,30 @@ private:
+@@ -156,58 +1356,48 @@ private:
+     CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
++    esp_timer_handle_t dark_timer_ = nullptr;   // the screen goes dark a while after it dims
++    esp_timer_handle_t calm_timer_ = nullptr;   // the face back to neutral after the plug-in smile
      TaskHandle_t power_button_task_handle_ = nullptr;
 -    bool returning_to_brookesia_ = false;
  
@@ -1528,11 +1559,26 @@ index 88b2d83..8c64656 100644
 +        // On battery it dims after a minute idle, and stays on: stock firmware
 +        // powered it off after five minutes, and then neither a touch nor the
 +        // top button could bring it back. Hold PWR 4 s to power it off.
++        // Then it goes dark after Settings' "Dark after" (minutes idle, 5 unless changed; 0 never): the AMOLED's
++        // black is off, so a dark screen is most of the battery a waiting charm saves. A touch or a button wakes it.
 +        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
++        esp_timer_create_args_t dark = {
++            .callback = [](void* arg) { static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg)->GetBacklight()->SetBrightness(0); },
++            .arg = this, .dispatch_method = ESP_TIMER_TASK, .name = "screen_dark", .skip_unhandled_events = true,
++        };
++        ESP_ERROR_CHECK(esp_timer_create(&dark, &dark_timer_));
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-@@ -358,11 +1534,31 @@ private:
++            int minutes = Settings("display").GetInt("screen_off", 5);
++            if (minutes > 0) esp_timer_start_once(dark_timer_, std::max(1, minutes * 60 - 60) * 1000000ULL);   // counted from idle, which dimmed at a minute
+         });
+         power_save_timer_->OnExitSleepMode([this]() {
++            esp_timer_stop(dark_timer_);
+             GetDisplay()->SetPowerSaveMode(false);
+             GetBacklight()->RestoreBrightness();
+         });
+@@ -358,11 +1548,31 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1565,7 +1611,7 @@ index 88b2d83..8c64656 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1582,11 @@ public:
+@@ -386,6 +1596,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1577,21 +1623,53 @@ index 88b2d83..8c64656 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -413,7 +1614,7 @@ public:
+@@ -405,15 +1620,39 @@ public:
+ 
+     virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
+         static bool last_discharging = false;
++        static int was_charging = -1;   // unknown until the first read: a charm started on the cable is not "just plugged in"
+         charging = pmic_->IsCharging();
+         discharging = pmic_->IsDischarging();
++        if (was_charging == 0 && charging) Application::GetInstance().Schedule([this]() { Plugged(); });
++        was_charging = charging;
+         if (discharging != last_discharging) {
+             power_save_timer_->SetEnabled(discharging);
+             last_discharging = discharging;
          }
  
          level = pmic_->GetBatteryLevel();
 -        return true;
 +        return pmic_->HasBattery();   // none: no battery icon, and About says so
++    }
++
++    // Just plugged in, while it waits: the character smiles for three seconds and says it is charging.
++    void Plugged() {
++        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
++        int level = pmic_->GetBatteryLevel();
++        display_->SetEmotion("happy");
++        display_->ShowNotification(("Charging, " + std::to_string(level) + "%").c_str(), 3000);
++        if (calm_timer_ == nullptr) {
++            esp_timer_create_args_t calm = {
++                .callback = [](void*) {
++                    Application::GetInstance().Schedule([]() {
++                        if (Application::GetInstance().GetDeviceState() == kDeviceStateIdle) Board::GetInstance().GetDisplay()->SetEmotion("neutral");
++                    });
++                },
++                .arg = nullptr, .dispatch_method = ESP_TIMER_TASK, .name = "plug_calm", .skip_unhandled_events = true,
++            };
++            if (esp_timer_create(&calm, &calm_timer_) != ESP_OK) return;
++        }
++        esp_timer_stop(calm_timer_);
++        esp_timer_start_once(calm_timer_, 3000000ULL);
      }
  
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..c3f2757
+index 0000000..c4b237c
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,177 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -1607,6 +1685,7 @@ index 0000000..c3f2757
 +#include <material_symbols.h>
 +#include <wifi_manager.h>
 +#include <string>
++#include <utility>
 +
 +namespace muse {
 +
@@ -1676,7 +1755,24 @@ index 0000000..c3f2757
 +    return s;
 +}
 +
-+// Settings: the speaker's volume, the screen's brightness, and a restart.
++// A button that steps through `count` choices on each tap: `look(step)` is its icon and name, `keep(step)` saves it.
++using Look = std::pair<const char*, const char*> (*)(int);
++inline void Toggle(lv_obj_t* p, int y, Look look, int step, int count, void (*keep)(int)) {
++    struct State { Look look; int step, count; void (*keep)(int); };
++    auto* state = new State{look, step, count, keep};
++    lv_obj_t* b = Button(p, look(step).first, look(step).second, LV_HOR_RES * 8 / 10, 64, [](lv_event_t* e) {
++        auto* b = lv_event_get_current_target_obj(e);
++        auto* state = (State*)lv_event_get_user_data(e);
++        state->step = (state->step + 1) % state->count;
++        state->keep(state->step);
++        lv_label_set_text(lv_obj_get_child(b, 0), state->look(state->step).first);
++        lv_label_set_text(lv_obj_get_child(b, 1), state->look(state->step).second);
++    }, state);
++    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, y);
++    lv_obj_add_event_cb(b, [](lv_event_t* e) { delete (State*)lv_event_get_user_data(e); }, LV_EVENT_DELETE, state);
++}
++
++// Settings: the speaker's volume, the screen's brightness, Silent, and when the screen goes dark.
 +inline void SettingsPage(lv_obj_t* p) {
 +    auto& board = Board::GetInstance();
 +    Slider(p, 84, "Volume", 0, 100, board.GetAudioCodec()->output_volume(), [](lv_event_t* e) {
@@ -1684,15 +1780,21 @@ index 0000000..c3f2757
 +        Board::GetInstance().GetAudioCodec()->SetOutputVolume(lv_slider_get_value(lv_event_get_target_obj(e)));
 +    });
 +    // The brightness kept, not the dimmed one while it idles.
-+    Slider(p, 180, "Brightness", 10, 100, Settings("display").GetInt("brightness", board.GetBacklight()->brightness()), [](lv_event_t* e) {
++    Slider(p, 170, "Brightness", 10, 100, Settings("display").GetInt("brightness", board.GetBacklight()->brightness()), [](lv_event_t* e) {
 +        int v = lv_slider_get_value(lv_event_get_target_obj(e));
 +        if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) Board::GetInstance().GetBacklight()->SetBrightness(v);
 +        if (lv_event_get_code(e) == LV_EVENT_RELEASED) Settings("display", true).SetInt("brightness", v);
 +    });
-+    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
-+        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
-+    }, nullptr);
-+    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -56);
++    // Silent: alerts (news, an approval, an error) show without their sound; what it answers is still said.
++    Toggle(p, 266, [](int step) -> std::pair<const char*, const char*> {
++        return step ? std::make_pair(MATERIAL_SYMBOLS_VOLUME_OFF, "Silent") : std::make_pair(MATERIAL_SYMBOLS_NOTIFICATIONS, "Alert sounds on");
++    }, Settings("audio").GetBool("silent", false) ? 1 : 0, 2, [](int step) { Settings("audio", true).SetBool("silent", step == 1); });
++    // On battery it dims after a minute idle; then the screen goes dark after this long, until a touch or a button.
++    static const int kMinutes[] = {2, 5, 0};
++    int now = Settings("display").GetInt("screen_off", 5);
++    Toggle(p, 340, [](int step) -> std::pair<const char*, const char*> {
++        return std::make_pair(MATERIAL_SYMBOLS_SCHEDULE, step == 0 ? "Dark after 2 min" : step == 1 ? "Dark after 5 min" : "Never dark");
++    }, now == 2 ? 0 : now == 0 ? 2 : 1, 3, [](int step) { Settings("display", true).SetInt("screen_off", kMinutes[step]); });
 +}
 +
 +// Wi-Fi: the network it is on, and joining another through its own hotspot.
@@ -1727,7 +1829,7 @@ index 0000000..c3f2757
 +    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -LV_HOR_RES / 10, y);
 +}
 +
-+// About: the firmware, the battery, the network and the memory left.
++// About: the firmware, the battery, the network and the memory left, and a restart.
 +inline void AboutPage(lv_obj_t* p) {
 +    int level = 0;
 +    bool charging = false, discharging = false;
@@ -1738,6 +1840,10 @@ index 0000000..c3f2757
 +    Row(p, 172, "Address", wifi.IsConnected() ? wifi.GetIpAddress() : "offline");
 +    Row(p, 216, "Memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free");
 +    Row(p, 260, "Device", wifi.GetMacAddress());
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
++    }, nullptr);
++    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -56);
 +}
 +
 +}  // namespace muse

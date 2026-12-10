@@ -21,6 +21,8 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Done | It waits again |
 | An approval | The character eases up and shrinks; the question on a card, Approve and Deny under it |
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
+| Off its network | "No Wi-Fi" where "Ready" (or the clock) was, as soon as it drops, and "Ready" again when it is back |
+| Just plugged in | The character smiles for 3 s and "Charging, 54%" shows at the top |
 
 The conversation is not written on the face: swipe down for the chat, which
 keeps it and fills in as it talks. The charm's own notes (an alert, set-up
@@ -68,12 +70,13 @@ passed over, 2-4 ms, so it keeps up with the screen.
 | Press the button below the screen (PWR) | Back: out of an app, then the sheet; with nothing open, it cancels the conversation |
 | Tap Approve or Deny | Answers an approval waiting on the hub (status "Approve?"), as saying "approve" or "deny" would; it reconnects if it must |
 
-Settings has the volume, the brightness (both kept across restarts) and a
-restart. Wi-Fi shows the network, its signal and the address; **Join a
+Settings has the volume and the brightness, **Silent** (alerts such as news,
+an approval or an error show without their sound; answers are still spoken)
+and when the screen goes dark, all kept across restarts. Wi-Fi shows the network, its signal and the address; **Join a
 network** opens the charm's own hotspot: join it from a phone and pick a
 network on the page it shows. Changed your mind? The button below (or a
 swipe right or down) closes the hotspot and it joins the network it knew. About has the version, battery, address, free
-memory and MAC. When the charm listens, thinks or answers, the face comes back.
+memory and MAC, and Restart. When the charm listens, thinks or answers, the face comes back.
 Stock firmware sent that button's press to Waveshare's launcher partition,
 which this build does not have.
 
@@ -114,10 +117,16 @@ confused
 Back up the flash once before the first time
 (`esptool read-flash 0 0x1000000 backup.bin`).
 
-**Power.** On battery the screen dims after a minute idle, and a touch or a
-button wakes it. Stock firmware also powered the charm off after five
-minutes, after which only PWR could start it again; this build stays on. Hold
-PWR 4 s to power it off.
+**Power.** On battery the screen dims after a minute idle and goes dark
+after five (Settings → "Dark after": 2 min, 5 min, or never); a touch or a
+button wakes it. Black is off on an AMOLED, so a dark screen is most of what
+a waiting charm can save; the radio stays up, so it still answers at once.
+Stock firmware powered the charm off after five minutes, after which only PWR
+could start it again; this build stays on.
+
+**Stuck?** Holding PWR 4 s powers it off at any time, set-up included: the
+power chip does it, not the firmware. In set-up, PWR (or a swipe right) goes
+back to the network it knew; a new charm's set-up times out on its own.
 
 **QA over USB.** With the board on its USB cable, `qa.py` drives a small
 console in the firmware: it opens any sheet or app, sets the face's state,
