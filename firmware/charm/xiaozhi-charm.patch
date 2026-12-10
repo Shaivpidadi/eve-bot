@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..ea127a7 100644
+index 300a36c..cabb960 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -297,6 +297,14 @@ void Application::Run() {
@@ -73,17 +73,33 @@ index 300a36c..ea127a7 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -794,7 +811,8 @@ void Application::Alert(const char* status, const char* message, const char* emo
-     display->SetStatus(status);
+@@ -791,10 +808,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+                         const std::string_view& sound) {
+     ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
+     auto display = Board::GetInstance().GetDisplay();
+-    display->SetStatus(status);
++    // On a waiting face it is a card; an approval ("Approve?") keeps its own card, with its buttons.
++    if (strcmp(status, "Approve?") == 0 || !display->ShowCard(status, message, emotion)) {
++        display->SetStatus(status);
++        display->SetChatMessage("system", message);
++    }
      display->SetEmotion(emotion);
-     display->SetChatMessage("system", message);
+-    display->SetChatMessage("system", message);
 -    if (!sound.empty()) {
 +    // Silent (Settings): the alert shows, without its sound.
 +    if (!sound.empty() && !Settings("audio").GetBool("silent", false)) {
          audio_service_.PlaySound(sound);
      }
  }
-@@ -811,6 +829,29 @@ void Application::DismissAlert() {
+@@ -803,6 +824,7 @@ void Application::DismissAlert() {
+     last_error_message_.clear();
+     if (GetDeviceState() == kDeviceStateIdle) {
+         auto display = Board::GetInstance().GetDisplay();
++        display->HideCard();
+         display->SetStatus(Lang::Strings::STANDBY);
+         display->SetEmotion("neutral");
+         display->SetChatMessage("system", "");
+@@ -811,6 +833,29 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -245,7 +261,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..97dbadd 100644
+index 88b2d83..f3ed0ba 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -254,7 +270,7 @@ index 88b2d83..97dbadd 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,41 @@
+@@ -17,14 +19,42 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -283,6 +299,7 @@ index 88b2d83..97dbadd 100644
 +#include <numeric>
 +#include <cmath>
 +#include <mutex>
++#include <functional>
 +#include <atomic>
 +#include <wifi_manager.h>
 +#include <ssid_manager.h>
@@ -296,7 +313,7 @@ index 88b2d83..97dbadd 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +85,46 @@ public:
+@@ -56,23 +86,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -349,7 +366,7 @@ index 88b2d83..97dbadd 100644
      }
  };
  
-@@ -123,8 +175,1183 @@ public:
+@@ -123,8 +176,1283 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -393,6 +410,7 @@ index 88b2d83..97dbadd 100644
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
 +        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
++        if (!idle && !clock && !offline) HideCard();   // a conversation or an approval takes the screen
 +        // An approval waits: Approve and Deny stay up through what is said, until a tap, an answer, or another alert.
 +        bool approve = strcmp(status, "Approve?") == 0;
 +        if (!clock) ShowWifiQr(strcmp(status, Lang::Strings::WIFI_CONFIG_MODE) == 0);   // the minute's clock never takes the code away
@@ -413,7 +431,13 @@ index 88b2d83..97dbadd 100644
 +    }
 +
 +    // The button below: out of Wi-Fi set-up first (it covers everything), then out of a sheet.
-+    bool Back() { return LeaveWifiSetup() || panels_.Back(); }
++    bool Back() {
++        if (carded_) {   // a heads-up is put away first
++            HideCard();
++            return true;
++        }
++        return LeaveWifiSetup() || panels_.Back();
++    }
 +
 +    // A note at the top (a caption, "Charging") moves the thinking dot under it while it shows: neither covers the other.
 +    using SpiLcdDisplay::ShowNotification;
@@ -586,6 +610,14 @@ index 88b2d83..97dbadd 100644
 +            SetStatus(status);
 +            return "ok";
 +        }
++        if (verb == "alert") {   // as the hub's alert, "emotion|label|words": a card on a waiting face
++            auto a = rest.find('|'), b = rest.find('|', a + 1);
++            if (a == std::string::npos || b == std::string::npos) return "alert needs emotion|label|words";
++            std::string emotion = rest.substr(0, a);
++            if (!ShowCard(rest.substr(a + 1, b - a - 1).c_str(), rest.substr(b + 1).c_str(), emotion.c_str())) return "no card (not waiting)";
++            SetEmotion(emotion.c_str());
++            return "ok";
++        }
 +        if (verb == "caption") {   // as the hub's caption: what HQ is doing, for a few seconds
 +            ShowNotification(rest.c_str(), 4000);
 +            return "ok";
@@ -671,6 +703,84 @@ index 88b2d83..97dbadd 100644
 +            return "ok";
 +        }
 +        return "unknown: " + line;
++    }
++
++    // An alert as a card, as Muse shows a heads-up: a label at the top, the words large under it, and the
++    // character small below them. It stays until a touch, a press, a conversation, or two minutes.
++    std::function<void()> on_card_;   // the board wakes a dimmed or dark screen for it
++    bool ShowCard(const char* tag, const char* text, const char* emotion) override {
++        DisplayLockGuard lock(this);
++        if (ring_ == nullptr || emoji_box_ == nullptr || !idle_ || up_ || approving_) return false;
++        if (card_ == nullptr) {
++            card_ = lv_obj_create(lv_layer_top());
++            lv_obj_remove_style_all(card_);
++            lv_obj_set_size(card_, LV_HOR_RES * 82 / 100, LV_SIZE_CONTENT);
++            lv_obj_align(card_, LV_ALIGN_TOP_MID, 0, 64);
++            lv_obj_set_flex_flow(card_, LV_FLEX_FLOW_COLUMN);
++            lv_obj_set_flex_align(card_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_row(card_, 12, 0);
++            lv_obj_remove_flag(card_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_remove_flag(card_, LV_OBJ_FLAG_SCROLLABLE);
++            lv_obj_set_style_text_font(card_, &font_noto_sans_basic_20_4, 0);
++            card_tag_ = lv_label_create(card_);
++            lv_obj_set_style_radius(card_tag_, 8, 0);
++            lv_obj_set_style_bg_opa(card_tag_, LV_OPA_COVER, 0);
++            lv_obj_set_style_pad_hor(card_tag_, 12, 0);
++            lv_obj_set_style_pad_ver(card_tag_, 3, 0);
++            card_text_ = lv_label_create(card_);
++            lv_obj_set_width(card_text_, lv_pct(100));
++            lv_obj_set_style_text_align(card_text_, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_color(card_text_, lv_color_hex(muse::kText), 0);
++            lv_obj_set_style_text_line_space(card_text_, 2, 0);
++            lv_obj_set_style_max_height(card_text_, 5 * (lv_font_get_line_height(&font_noto_sans_basic_20_4) + 2), 0);
++            lv_label_set_long_mode(card_text_, LV_LABEL_LONG_MODE_DOTS);
++            card_timer_ = lv_timer_create([](lv_timer_t* t) {
++                static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->HideCard();
++            }, 120000, this);
++        }
++        // The label's colour says what kind of news: good (green), a warning (amber), anything else (purple).
++        bool good = strcmp(emotion, "happy") == 0 || strcmp(emotion, "laughing") == 0 || strcmp(emotion, "cool") == 0;
++        bool bad = strcmp(emotion, "sad") == 0 || strcmp(emotion, "crying") == 0 || strcmp(emotion, "angry") == 0 || strcmp(emotion, "shocked") == 0;
++        uint32_t ink = good ? 0x6FF0BF : bad ? 0xFFB547 : 0xD8B4FF, ground = good ? 0x12301F : bad ? 0x3A2610 : 0x2A1C3D;
++        std::string label(tag);
++        for (auto& c : label) c = toupper((unsigned char)c);
++        lv_label_set_text(card_tag_, label.c_str());
++        lv_obj_set_style_text_color(card_tag_, lv_color_hex(ink), 0);
++        lv_obj_set_style_bg_color(card_tag_, lv_color_hex(ground), 0);
++        lv_label_set_text(card_text_, text);
++        lv_obj_remove_flag(card_, LV_OBJ_FLAG_HIDDEN);
++        if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
++        lv_timer_reset(card_timer_);
++        lv_timer_resume(card_timer_);
++        if (!carded_) {
++            carded_ = true;
++            Behave(Act::Home);
++            CardEase(true);
++        }
++        if (on_card_) on_card_();
++        return true;
++    }
++    void HideCard() override {
++        DisplayLockGuard lock(this);
++        if (!carded_) return;
++        carded_ = false;
++        lv_obj_add_flag(card_, LV_OBJ_FLAG_HIDDEN);
++        lv_timer_pause(card_timer_);
++        if (!up_) CardEase(false);
++        if (idle_) SetEmotion("neutral");   // the card's mood goes with it
++    }
++    void CardEase(bool down) {
++        ease_dy_ = LV_VER_RES * 19 / 100;
++        lv_anim_delete(this, Ease);
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, this);
++        lv_anim_set_exec_cb(&a, Ease);
++        lv_anim_set_values(&a, down ? 0 : 256, down ? 256 : 0);
++        lv_anim_set_duration(&a, 300);
++        lv_anim_set_delay(&a, LV_DEF_REFR_PERIOD);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++        lv_anim_start(&a);
 +    }
 +
 +    virtual void SetChatMessage(const char* role, const char* content) override {
@@ -981,6 +1091,11 @@ index 88b2d83..97dbadd 100644
 +
 +    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
 +    // when it cannot), what it does in white, and why, dimmer. The hub sends them as lines.
++    lv_obj_t* card_ = nullptr;
++    lv_obj_t* card_tag_ = nullptr;
++    lv_obj_t* card_text_ = nullptr;
++    lv_timer_t* card_timer_ = nullptr;
++    bool carded_ = false;
 +    lv_obj_t* approve_card_ = nullptr;
 +    lv_obj_t* approve_tag_ = nullptr;
 +    lv_obj_t* approve_what_ = nullptr;
@@ -1138,6 +1253,7 @@ index 88b2d83..97dbadd 100644
 +    // end the image is a copy made at that size, shown unscaled.
 +    int32_t base_ = 256;
 +    static constexpr int32_t kSmall = 160;
++    int32_t ease_dy_ = -LV_VER_RES * 18 / 100;   // where Ease takes it: up for a reply, down under a card
 +    void ApplyScale() {
 +        if (emoji_image_ == nullptr) return;
 +        auto found = FlatFor(lv_image_get_src(emoji_image_));
@@ -1206,7 +1322,7 @@ index 88b2d83..97dbadd 100644
 +    // Making room for a reply, t from 0 (full size, centred) to 256 (up and small).
 +    static void Ease(void* self, int32_t t) {
 +        auto* d = static_cast<CustomLcdDisplay*>(self);
-+        lv_obj_set_y(d->emoji_box_, -LV_VER_RES * 18 / 100 * t / 256);
++        lv_obj_set_y(d->emoji_box_, d->ease_dy_ * t / 256);
 +        d->base_ = 256 - (256 - kSmall) * t / 256;
 +        d->ApplyScale();
 +    }
@@ -1329,7 +1445,7 @@ index 88b2d83..97dbadd 100644
 +            d->blink_at_ = now + (esp_random() % 5 == 0 ? 260 : 2000 + esp_random() % 3500);   // now and then twice
 +        }
 +        // Only awake: asleep (power save shows "sleepy") it stays put.
-+        if (d->idle_ && d->face_ == d->neutral_ && !d->up_ && !d->approving_ && d->blink_end_ == 0 && now >= d->wander_at_ && d->wander_at_ != 0) {
++        if (d->idle_ && d->face_ == d->neutral_ && !d->up_ && !d->carded_ && !d->approving_ && d->blink_end_ == 0 && now >= d->wander_at_ && d->wander_at_ != 0) {
 +            d->act_ = Act::Wander;
 +            d->Move(esp_random() % 2 ? kOff : -kOff, 60, Wandered);
 +        }
@@ -1519,6 +1635,7 @@ index 88b2d83..97dbadd 100644
 +        }
 +        if (up != up_ && emoji_box_ != nullptr) {
 +            up_ = up;
++            ease_dy_ = -LV_VER_RES * 18 / 100;
 +            lv_anim_delete(this, Ease);
 +            lv_anim_t a;
 +            lv_anim_init(&a);
@@ -1533,7 +1650,7 @@ index 88b2d83..97dbadd 100644
      }
  };
  
-@@ -147,6 +1374,44 @@ protected:
+@@ -147,6 +1475,44 @@ protected:
      }
  };
  
@@ -1578,7 +1695,7 @@ index 88b2d83..97dbadd 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1421,76 @@ private:
+@@ -156,58 +1522,76 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -1690,7 +1807,7 @@ index 88b2d83..97dbadd 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1537,7 @@ private:
+@@ -254,6 +1638,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -1698,7 +1815,7 @@ index 88b2d83..97dbadd 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1642,31 @@ private:
+@@ -358,11 +1743,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1716,7 +1833,9 @@ index 88b2d83..97dbadd 100644
 +        lv_indev_add_event_cb(indev, [](lv_event_t* e) {
 +            auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(lv_event_get_user_data(e));
 +            self->power_save_timer_->WakeUp();
++            self->display_->HideCard();   // a heads-up is put away by a touch
 +        }, LV_EVENT_PRESSED, this);
++        display_->on_card_ = [this]() { power_save_timer_->WakeUp(); };
          ESP_LOGI(TAG, "Touch panel initialized successfully");
      }
  
@@ -1731,7 +1850,7 @@ index 88b2d83..97dbadd 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1690,11 @@ public:
+@@ -386,6 +1793,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1743,7 +1862,7 @@ index 88b2d83..97dbadd 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +1713,55 @@ public:
+@@ -404,16 +1816,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -2979,6 +3098,20 @@ index 0000000..985f318
 +}
 +
 +}  // namespace muse
+diff --git a/main/display/display.h b/main/display/display.h
+index c5b0c42..9f49af0 100644
+--- a/main/display/display.h
++++ b/main/display/display.h
+@@ -49,6 +49,9 @@ public:
+     // physical refresh has already completed. Callers are free to ignore the result.
+     virtual bool SetEmotion(const char* emotion);
+     virtual void SetChatMessage(const char* role, const char* content);
++    // An alert as a card (a label, the words, the character under them); false where the display has none.
++    virtual bool ShowCard(const char* tag, const char* text, const char* emotion) { return false; }
++    virtual void HideCard() {}
+     // Remove a matching message without clearing newer content, when supported.
+     virtual void RemoveChatMessage(const char* role, const char* content) {}
+     virtual void ClearChatMessages();
 diff --git a/main/display/lcd_display.cc b/main/display/lcd_display.cc
 index 7be9bad..ebccb6f 100644
 --- a/main/display/lcd_display.cc

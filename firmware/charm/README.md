@@ -19,6 +19,7 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Your words heard | Ring off; the character paces while it thinks; a purple dot (#E07BFF) breathing every 1.6 s at the top |
 | Answering | The character runs back to the middle; a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | It waits again |
+| News (an alert) | A card, as Muse's heads-ups: the alert's title as a label at the top (green good news, amber a warning, purple anything else), its words large under it, the character small below. A touch, the button below, or a conversation puts it away; it goes by itself after 2 minutes, and it lights a dark screen |
 | An approval | The character eases up and shrinks; the question on a card, Approve and Deny under it |
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
 | Off its network | "No Wi-Fi" where "Ready" (or the clock) was, as soon as it drops, and "Ready" again when it is back |
