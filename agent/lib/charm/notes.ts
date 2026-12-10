@@ -112,7 +112,7 @@ export function notesMessage(transcript: string, seconds: number, maxChars = DEF
   const prefix =
     `Meeting notes from the charm, ${minutes} min recorded. Write them up as a note: a two-line summary, then ` +
     `decisions, then action items with owners where named. Save it with write_file as ` +
-    `notes/<date and time> meeting.md, then say in one short spoken sentence that it is saved and the ` +
+    `shared/notes/<date and time> meeting.md (the team's files), then say in one short spoken sentence that it is saved and the ` +
     `single most important point.\n\nTranscript:\n`;
   if (prefix.length + clean.length <= maxChars) return prefix + clean;
   const room = maxChars - prefix.length;

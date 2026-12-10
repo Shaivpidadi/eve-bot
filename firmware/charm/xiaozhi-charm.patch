@@ -11,10 +11,18 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..d48c255 100644
+index 300a36c..cc0dcbd 100644
 --- a/main/application.cc
 +++ b/main/application.cc
-@@ -263,6 +263,7 @@ void Application::Run() {
+@@ -19,6 +19,7 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <limits>
++#include <wifi_manager.h>
+ 
+ #define TAG "Application"
+ 
+@@ -263,6 +264,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
              while (auto packet = audio_service_.PopPacketFromSendQueue()) {
@@ -22,7 +30,7 @@ index 300a36c..d48c255 100644
                  if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                      // Drop the remaining packets. Leaving them in the queue would
                      // stall the Opus codec task (it waits for queue space), which in
-@@ -297,6 +298,14 @@ void Application::Run() {
+@@ -297,8 +299,17 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -36,8 +44,11 @@ index 300a36c..d48c255 100644
 +            }
              auto display = Board::GetInstance().GetDisplay();
              display->UpdateStatusBar();
++            CheckIn();
  
-@@ -339,6 +348,7 @@ void Application::HandleNetworkConnectedEvent() {
+             // Print debug info every 10 seconds
+             if (clock_ticks_ % 10 == 0) {
+@@ -339,6 +350,7 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -45,7 +56,7 @@ index 300a36c..d48c255 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -356,6 +366,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +368,7 @@ void Application::HandleNetworkDisconnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -53,7 +64,7 @@ index 300a36c..d48c255 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -592,6 +603,7 @@ void Application::InitializeProtocol() {
+@@ -592,12 +605,13 @@ void Application::InitializeProtocol() {
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
          if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -61,7 +72,14 @@ index 300a36c..d48c255 100644
              audio_service_.PushPacketToDecodeQueue(std::move(packet));
          }
      });
-@@ -611,6 +623,10 @@ void Application::InitializeProtocol() {
+ 
+     protocol_->OnAudioChannelOpened([this, codec, &board]() {
+-        board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
++        if (checking_in_ == 0) board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);   // a quiet check-in leaves the screen as it was
+         if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
+             ESP_LOGW(TAG,
+                      "Server sample rate %d does not match device output sample rate %d, "
+@@ -611,6 +625,10 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
@@ -72,7 +90,7 @@ index 300a36c..d48c255 100644
              SetDeviceState(kDeviceStateIdle);
          });
      });
-@@ -663,6 +679,7 @@ void Application::InitializeProtocol() {
+@@ -663,6 +681,7 @@ void Application::InitializeProtocol() {
              if (strcmp(state->valuestring, "start") == 0) {
                  Schedule([this]() {
                      aborted_ = false;
@@ -80,7 +98,7 @@ index 300a36c..d48c255 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +730,15 @@ void Application::InitializeProtocol() {
+@@ -713,6 +732,15 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -96,7 +114,15 @@ index 300a36c..d48c255 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -791,10 +817,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -730,6 +758,7 @@ void Application::InitializeProtocol() {
+                 }
+             }
+         } else if (strcmp(type->valuestring, "alert") == 0) {
++            checkin_heard_ = true;   // a check-in that brought news stays open, for a tap on it
+             auto status = cJSON_GetObjectItem(root, "status");
+             auto message = cJSON_GetObjectItem(root, "message");
+             auto emotion = cJSON_GetObjectItem(root, "emotion");
+@@ -791,10 +820,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -114,7 +140,7 @@ index 300a36c..d48c255 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +833,7 @@ void Application::DismissAlert() {
+@@ -803,6 +836,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -122,7 +148,7 @@ index 300a36c..d48c255 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +842,74 @@ void Application::DismissAlert() {
+@@ -811,11 +845,101 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -151,6 +177,33 @@ index 300a36c..d48c255 100644
 +
  void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_START_LISTENING); }
  
++// Idle, a quiet visit to the hub now and then (5 minutes on the cable, 15 on battery): news and approvals
++// reach a charm nobody pressed, as Muse's heads-ups do. Nothing shows unless it brings something; the hub
++// shows that as a card. A visit that brings nothing closes after 8 s; one that does is left to the hub's idle close.
++void Application::CheckIn() {
++    bool open = protocol_ && protocol_->IsAudioChannelOpened();
++    auto state = GetDeviceState();
++    if (checking_in_ > 0) {
++        if (!open || state != kDeviceStateIdle || checkin_heard_) checking_in_ = 0;   // closed, pressed, or it brought news
++        else if (clock_ticks_ - checking_in_ >= 8) protocol_->CloseAudioChannel();
++        return;
++    }
++    int level = 0;
++    bool charging = false, discharging = false;
++    int every = Board::GetInstance().GetBatteryLevel(level, charging, discharging) && discharging ? 900 : 300;
++    if (state != kDeviceStateIdle || open || notes_) {   // in use: counted again from when it is put down
++        checkin_at_ = clock_ticks_ + every;
++        return;
++    }
++    if (clock_ticks_ < checkin_at_) return;
++    checkin_at_ = clock_ticks_ + every;
++    if (!protocol_ || !WifiManager::GetInstance().IsConnected()) return;
++    checkin_heard_ = false;
++    checking_in_ = clock_ticks_;
++    ESP_LOGI(TAG, "Checking in with the hub");
++    if (!protocol_->OpenAudioChannel()) checking_in_ = 0;
++}
++
 +void Application::StartNotes() {
 +    Schedule([this]() {
 +        auto state = GetDeviceState();
@@ -197,7 +250,7 @@ index 300a36c..d48c255 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1031,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1061,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -205,7 +258,7 @@ index 300a36c..d48c255 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1183,6 +1278,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1308,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -214,7 +267,7 @@ index 300a36c..d48c255 100644
  
      ConfigureWakeWordForListening();
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..d6ad969 100644
+index 866c2a7..854fdc7 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -8,6 +8,7 @@
@@ -242,16 +295,21 @@ index 866c2a7..d6ad969 100644
  
      /**
       * Start listening (event-based, thread-safe)
-@@ -129,6 +140,8 @@ public:
+@@ -129,6 +140,13 @@ public:
      void ResetProtocol();
  
  private:
 +    bool notes_ = false;          // recording a meeting
 +    bool notes_paused_ = false;   // its microphone audio is dropped, not sent
++    // The idle check-in: when the next is due (clock ticks), when the one under way opened, and whether it brought news.
++    int checkin_at_ = 60;
++    int checking_in_ = 0;
++    bool checkin_heard_ = false;
++    void CheckIn();
      Application();
      ~Application();
  
-@@ -158,6 +171,9 @@ private:
+@@ -158,6 +176,9 @@ private:
      bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
@@ -2459,7 +2517,7 @@ index 0000000..5a32f5f
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
 new file mode 100644
-index 0000000..c8da8d4
+index 0000000..584f107
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_console.h
 @@ -0,0 +1,84 @@
@@ -2543,16 +2601,16 @@ index 0000000..c8da8d4
 +inline void StartConsole(Console* console) {
 +    usb_serial_jtag_driver_config_t config = {.tx_buffer_size = 1024, .rx_buffer_size = 512};
 +    if (usb_serial_jtag_driver_install(&config) != ESP_OK) return;
-+    xTaskCreate(ConsoleTask, "qa_console", 6144, console, 2, nullptr);
++    xTaskCreate(ConsoleTask, "qa_console", 10240, console, 2, nullptr);   // a snapshot draws scaled images on this stack
 +}
 +
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..2de0ce6
+index 0000000..00f0b62
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,197 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -2597,6 +2655,10 @@ index 0000000..2de0ce6
 +        if (what.rfind("app ", 0) == 0) {   // as a tap on the open Apps sheet
 +            if (sheet_ == nullptr || !apps_ || page_ != nullptr) return false;
 +            int app = atoi(what.c_str() + 4);
++            if (app == 4) {   // Notes, as its tile does
++                Application::GetInstance().StartNotes();
++                return true;
++            }
 +            if (app < 0 || app > 3) return false;
 +            Quiet quiet;
 +            Open(app);
@@ -2696,24 +2758,31 @@ index 0000000..2de0ce6
 +        lv_obj_t* p = Sheet(lv_layer_top(), "Apps");
 +        lv_obj_t* grid = lv_obj_create(p);
 +        lv_obj_remove_style_all(grid);
-+        lv_obj_set_size(grid, 2 * 128 + 20, 2 * 128 + 20);
-+        lv_obj_align(grid, LV_ALIGN_CENTER, 0, 10);
++        lv_obj_set_size(grid, 2 * 128 + 20, 3 * 100 + 2 * 12);
++        lv_obj_align(grid, LV_ALIGN_CENTER, 0, 24);
 +        lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-+        lv_obj_set_style_pad_row(grid, 20, 0);
++        lv_obj_set_style_pad_row(grid, 12, 0);
 +        lv_obj_set_style_pad_column(grid, 20, 0);
 +        lv_obj_remove_flag(grid, LV_OBJ_FLAG_CLICKABLE);
 +        lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
-+        Button(grid, MATERIAL_SYMBOLS_CHAT_BUBBLE, "Chat", 128, 128, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_SETTINGS, "Settings", 128, 128, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_WIFI, "Wi-Fi", 128, 128, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_INFO, "About", 128, 128, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_CHAT_BUBBLE, "Chat", 128, 100, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_SETTINGS, "Settings", 128, 100, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_WIFI, "Wi-Fi", 128, 100, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_INFO, "About", 128, 100, OnApp, this);
++        Button(grid, MATERIAL_SYMBOLS_MIC, "Notes", 128, 100, OnApp, this);
 +        return p;
 +    }
 +
 +    static void OnApp(lv_event_t* e) {
 +        auto* self = (Panels*)lv_event_get_user_data(e);
 +        Quiet quiet;
-+        if (self->sheet_ != nullptr && self->page_ == nullptr) self->Open(lv_obj_get_index(lv_event_get_current_target_obj(e)));
++        if (self->sheet_ == nullptr || self->page_ != nullptr) return;
++        int app = lv_obj_get_index(lv_event_get_current_target_obj(e));
++        if (app == 4) {   // Notes: no page, the meeting starts (its own screen covers the sheets)
++            Application::GetInstance().StartNotes();
++            return;
++        }
++        self->Open(app);
 +    }
 +
 +    void Open(int app) {
@@ -3444,3 +3513,18 @@ index b14dbde..ecded82 100644
  
  protected:
      std::function<void(const cJSON* root)> on_incoming_json_;
+diff --git a/scripts/build_default_assets.py b/scripts/build_default_assets.py
+index d7abd36..3cb2f37 100755
+--- a/scripts/build_default_assets.py
++++ b/scripts/build_default_assets.py
+@@ -862,6 +862,10 @@ def get_emoji_collection_path(default_emoji_collection, noto_fonts_path, project
+     if not default_emoji_collection:
+         return None
+     
++    # A folder of <emotion>.png/.gif files (a custom character).
++    if os.path.isdir(default_emoji_collection):
++        return default_emoji_collection
++
+     # Special handling for otto-gif collection
+     if default_emoji_collection == 'otto-gif':
+         if project_root:

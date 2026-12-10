@@ -21,6 +21,7 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Done | It waits again |
 | News (an alert) | A card, as Muse's heads-ups: the alert's title as a label at the top (green good news, amber a warning, purple anything else), its words large under it, the character small below. A touch, the button below, or a conversation puts it away; it goes by itself after 2 minutes, and it lights a dark screen |
 | Notes (a meeting) | The whole screen yellow, as Muse's: a mic and the character at the top, LIVE (or PAUSED) and the time recorded, Pause and Stop under them. The button above (PWR) pauses and resumes, so does laying it face down and picking it up; the button below (BOOT) stops it |
+| Checking in | Nothing: idle, it visits the hub quietly every 5 minutes (15 on battery), the screen left as it was. News or an approval waiting comes back as a card; with none, it hangs up after 8 s |
 | An approval | The character eases up and shrinks; the question on a card, Approve and Deny under it |
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
 | Off its network | "No Wi-Fi" where "Ready" (or the clock) was, as soon as it drops, and "Ready" again when it is back |

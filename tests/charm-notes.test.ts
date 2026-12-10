@@ -121,7 +121,7 @@ describe("notesMessage", () => {
     expect(notesMessage("Ship on Friday.", 60)).toContain("1 min recorded.");
     const msg = notesMessage("Ship on Friday.", 61);
     expect(msg).toContain("Meeting notes from the charm, 2 min recorded.");
-    expect(msg).toContain("notes/<date and time> meeting.md");
+    expect(msg).toContain("shared/notes/<date and time> meeting.md");
     expect(msg).toMatch(/\n\nTranscript:\nShip on Friday\.$/);
   });
 
