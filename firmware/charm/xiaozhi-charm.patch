@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..cc0dcbd 100644
+index 300a36c..0a3ce63 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -148,7 +148,7 @@ index 300a36c..cc0dcbd 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +845,101 @@ void Application::DismissAlert() {
+@@ -811,11 +845,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -188,9 +188,13 @@ index 300a36c..cc0dcbd 100644
 +        else if (clock_ticks_ - checking_in_ >= 8) protocol_->CloseAudioChannel();
 +        return;
 +    }
-+    int level = 0;
-+    bool charging = false, discharging = false;
-+    int every = Board::GetInstance().GetBatteryLevel(level, charging, discharging) && discharging ? 900 : 300;
++    // On battery or the cable, read once a minute: the status bar reads the same chip each second.
++    static int every = 300;
++    if (clock_ticks_ % 60 == 0) {
++        int level = 0;
++        bool charging = false, discharging = false;
++        every = Board::GetInstance().GetBatteryLevel(level, charging, discharging) && discharging ? 900 : 300;
++    }
 +    if (state != kDeviceStateIdle || open || notes_) {   // in use: counted again from when it is put down
 +        checkin_at_ = clock_ticks_ + every;
 +        return;
@@ -250,7 +254,7 @@ index 300a36c..cc0dcbd 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1061,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1065,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -258,7 +262,7 @@ index 300a36c..cc0dcbd 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1183,6 +1308,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1312,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -418,7 +422,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..d22b2fc 100644
+index 88b2d83..fe549f4 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -427,7 +431,7 @@ index 88b2d83..d22b2fc 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,42 @@
+@@ -17,14 +19,48 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -454,6 +458,12 @@ index 88b2d83..d22b2fc 100644
 +#include "muse_setup.h"
 +#include <mbedtls/base64.h>
 +#include <numeric>
++#include <atomic>
++#include <cmath>
++
++// The QA console's stand-in for a hand turning the charm over: a tilt (in g) read instead of the motion
++// sensor's, through the same path, until "imu real". NAN: the sensor's own reading.
++static std::atomic<float> qa_tilt{NAN};
 +#include <cmath>
 +#include <mutex>
 +#include <functional>
@@ -470,7 +480,7 @@ index 88b2d83..d22b2fc 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +86,46 @@ public:
+@@ -56,23 +92,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -523,7 +533,7 @@ index 88b2d83..d22b2fc 100644
      }
  };
  
-@@ -123,8 +176,1421 @@ public:
+@@ -123,8 +182,1427 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -765,6 +775,12 @@ index 88b2d83..d22b2fc 100644
 +        if (verb == "status") {
 +            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
 +            SetStatus(status);
++            return "ok";
++        }
++        if (verb == "imu") {   // "imu -1" lays it face down, "imu 1" picks it up, "imu real" hands back to the sensor
++            if (rest == "real") qa_tilt = NAN;
++            else if (!rest.empty()) qa_tilt = strtof(rest.c_str(), nullptr);
++            else return "imu <g>|real";
 +            return "ok";
 +        }
 +        if (verb == "notes") {   // as Notes' tile and buttons: start, pause, resume, stop
@@ -1945,7 +1961,7 @@ index 88b2d83..d22b2fc 100644
      }
  };
  
-@@ -147,6 +1613,44 @@ protected:
+@@ -147,6 +1625,46 @@ protected:
      }
  };
  
@@ -1973,6 +1989,8 @@ index 88b2d83..d22b2fc 100644
 +    bool Read(uint8_t reg, uint8_t* out, size_t n) { return i2c_master_transmit_receive(dev, &reg, 1, out, n, 50) == ESP_OK; }
 +    // The pull through the screen, in g: about +1 lying face up, -1 face down; NAN when there is no reading.
 +    float Z() {
++        float fake = qa_tilt.load();
++        if (!std::isnan(fake)) return fake;
 +        uint8_t b[2];
 +        if (dev == nullptr && bus != nullptr && tries < 10) {
 +            tries++;
@@ -1990,7 +2008,7 @@ index 88b2d83..d22b2fc 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1660,94 @@ private:
+@@ -156,58 +1674,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2121,7 +2139,7 @@ index 88b2d83..d22b2fc 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1794,7 @@ private:
+@@ -254,6 +1808,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2129,7 +2147,7 @@ index 88b2d83..d22b2fc 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1899,33 @@ private:
+@@ -358,11 +1913,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2164,7 +2182,7 @@ index 88b2d83..d22b2fc 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1949,11 @@ public:
+@@ -386,6 +1963,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2176,7 +2194,7 @@ index 88b2d83..d22b2fc 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +1972,55 @@ public:
+@@ -404,16 +1986,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
