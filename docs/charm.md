@@ -133,6 +133,11 @@ after 8 s of silence the charm goes back to sleep. After an answer it listens
   runs without asking ([mac.md](mac.md)). A budget, or anything without
   choices, stays in the console. A question asked while an earlier turn waits
   on one hears that approval first: it runs once the approval is answered.
+- **Meeting notes:** say "take notes" (or open Notes in Apps) and the charm
+  records the meeting, up to an hour, on a yellow LIVE screen with a timer.
+  The hub transcribes it in 30 s pieces as it goes; at Stop, HQ writes it up
+  (summary, decisions, action items), saves it under `notes/`, and says the
+  main point. A recording cut off by Wi-Fi is still written up, as news.
 - **Long turns:** while HQ works, the hub re-sends the thinking face every 30 s,
   so the board (which hangs up after 120 s of silence) stays on the line.
 

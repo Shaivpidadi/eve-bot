@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { APOLOGY, CharmSession } from "../agent/lib/charm/session";
+import { APOLOGY, CharmSession, NOTES_START } from "../agent/lib/charm/session";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** The charm session state machine (plan C1.4), on fake timers with a fake socket, voice and hub. */
@@ -54,6 +54,40 @@ async function talk(r: ReturnType<typeof rig>) {
 }
 
 describe("CharmSession", () => {
+  it("records a meeting in notes mode, keeps the line open, and asks HQ to write it up", async () => {
+    const asked: string[] = [];
+    const hub: CharmHub = { ...replying([]), async *turn(words) { asked.push(words); yield { kind: "text", delta: "Saved." }; yield { kind: "done" }; } };
+    const r = rig({ hub, words: "we ship on friday" });
+    r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
+    r.session.onText('{"type":"notes","state":"start"}');
+    expect(r.session.state).toBe("notes");
+    for (let i = 0; i < 600; i += 1) r.session.onBinary(new Uint8Array([0xf8, i & 0xff]));
+    r.session.onText('{"type":"listen","state":"start","mode":"manual"}');   // ignored: still the meeting
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(r.closed).toEqual([]);   // no idle close mid-meeting
+    expect(r.texts.filter((t) => t.type === "notes" && t.state === "live")).toHaveLength(2);
+    r.session.onText('{"type":"notes","state":"stop"}');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(r.texts).toContainEqual(expect.objectContaining({ type: "caption", text: "Writing notes..." }));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatch(/^Meeting notes from the charm, 1 min recorded\./);
+    expect(asked[0]).toContain("we ship on friday we ship on friday");   // two chunks: 500 packets, then 100
+    expect(r.spoken).toContain("Saved.");
+  });
+
+  it("starts notes on the board when asked to take notes, and sends HQ nothing", async () => {
+    const asked: string[] = [];
+    const hub: CharmHub = { ...replying([]), async *turn(words) { asked.push(words); yield { kind: "done" }; } };
+    const r = rig({ hub, words: "Could you take some notes?" });
+    await talk(r);
+    expect(r.texts).toContainEqual(expect.objectContaining({ type: "notes", state: "start" }));
+    expect(asked).toEqual([]);
+    expect(NOTES_START.test("take notes")).toBe(true);
+    expect(NOTES_START.test("start taking meeting notes")).toBe(true);
+    expect(NOTES_START.test("what did my notes say")).toBe(false);
+  });
+
   it("tells the board it is still thinking through a long turn, which it would otherwise hang up on after 120 s", async () => {
     const slow: CharmHub = {
       ...replying([]),

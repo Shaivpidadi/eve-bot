@@ -19,7 +19,9 @@ export type DeviceMessage =
   | { readonly type: "hello"; readonly version: number; readonly audio: AudioParams; readonly mcp: boolean }
   | { readonly type: "listen"; readonly state: "start" | "stop" | "detect"; readonly mode: ListenMode | null; readonly text: string | null }
   | { readonly type: "abort"; readonly reason: string | null }
-  | { readonly type: "mcp"; readonly payload: unknown };
+  | { readonly type: "mcp"; readonly payload: unknown }
+  /** Notes mode on this repo's firmware: the listen that follows (or the one under way) is a meeting, until stop. */
+  | { readonly type: "notes"; readonly state: "start" | "stop" };
 
 /** The audio the device records: 16 kHz mono, 60 ms Opus (it says so in `hello`). */
 export const DEVICE_AUDIO: AudioParams = { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 };
@@ -69,6 +71,8 @@ export function parseDeviceMessage(frame: string): DeviceMessage | null {
       return { type: "abort", reason: text(raw.reason) };
     case "mcp":
       return { type: "mcp", payload: raw.payload };
+    case "notes":
+      return raw.state === "start" || raw.state === "stop" ? { type: "notes", state: raw.state } : null;
     default:
       return null;
   }
@@ -84,7 +88,9 @@ export type ServerMessage =
   | { readonly type: "alert"; readonly status: string; readonly message: string; readonly emotion: string }
   | { readonly type: "mcp"; readonly payload: unknown }
   /** A few words on what HQ is doing while it works; this repo's firmware shows them at the top for a few seconds, stock firmware ignores them. */
-  | { readonly type: "caption"; readonly text: string };
+  | { readonly type: "caption"; readonly text: string }
+  /** Notes mode: start or stop it on the board ("take notes", or an hour recorded), or, while it records, a sign of life. */
+  | { readonly type: "notes"; readonly state: "start" | "stop" | "live"; readonly seconds?: number };
 
 /** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
 export function captionFor(name: string): string | null {

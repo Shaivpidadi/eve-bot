@@ -2,6 +2,7 @@ import { captionFor, darkTheme, emotion, encodeServerMessage, parseDeviceMessage
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
+import { NotesRecorder, notesMessage } from "./notes";
 import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
@@ -11,6 +12,8 @@ export const APOLOGY = "Sorry, something went wrong. Try again?";
 export const NOTHING_WAITING = "Nothing is waiting for your OK now.";
 /** Said when a turn heard words and ended with nothing to say (an answered sign-off): the board leaves its turn only when speech stops. */
 export const OKAY = "Okay.";
+/** "Take notes", "start taking meeting notes", "could you take some notes": the charm records the meeting instead. */
+export const NOTES_START = /^(?:(?:hey|ok|okay|can you|could you|please|now)[\s,]+)*(?:start|take|begin)\s+(?:taking\s+)?(?:the\s+|some\s+|meeting\s+|my\s+)*notes?\b/i;
 
 /**
  * What was heard, without the wake word the board says it woke on ("Hi, ESP. Approve." is "Approve.").
@@ -45,7 +48,7 @@ export const FOLLOW_UP_LOGPROB = -1.0;
 /** How long past its wait a listen the server ends may run when the board sends no audio at all. */
 export const LISTEN_GRACE_MS = 10_000;
 
-export type SessionState = "hello" | "idle" | "listening" | "thinking" | "speaking" | "closed";
+export type SessionState = "hello" | "idle" | "listening" | "notes" | "thinking" | "speaking" | "closed";
 
 /**
  * One charm conversation over one socket (docs/plan/charm.md, C1.4):
@@ -85,6 +88,9 @@ export class CharmSession {
   private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
   /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
   private held: ServerMessage[] = [];
+  /** A meeting being recorded (Notes mode), and the timer that tells the board the line is still open. */
+  private notes: NotesRecorder | null = null;
+  private notesAlive: unknown = null;
 
   constructor(
     private readonly socket: CharmSocket,
@@ -117,6 +123,9 @@ export class CharmSession {
       if (this.meter === null) void this.loadMeter();
     } else if (this.state === "hello") {
       return;
+    } else if (message.type === "notes") {
+      if (message.state === "start") this.startNotes();
+      else this.stopNotes();
     } else if (message.type === "abort") {
       this.abort("the charm sent abort");
     } else if (message.type === "listen" && message.state === "detect" && (message.text === "approve" || message.text === "deny")) {
@@ -128,7 +137,7 @@ export class CharmSession {
     } else if (message.type === "listen" && message.state === "detect") {
       this.wake = message.text;
     } else if (message.type === "listen" && message.state === "start") {
-      if (this.tapped) return;
+      if (this.tapped || this.state === "notes") return;   // a meeting being recorded is not a new request
       this.abort("the charm listened again");
       this.againUntil = null;   // a new press: its own window
       // After a reply the device listens for a follow-up, long enough to think of one: a conversation goes on without a press.
@@ -141,6 +150,14 @@ export class CharmSession {
   }
 
   onBinary(data: Uint8Array): void {
+    if (this.state === "notes" && this.notes !== null) {
+      this.notes.push(data);
+      if (this.notes.full) {   // an hour: stopped here, and the board told
+        this.send({ type: "notes", state: "stop" });
+        this.stopNotes();
+      }
+      return;
+    }
     if (this.state !== "listening") return;
     if (this.packets.length < LIMITS.maxPackets) this.packets.push(data);
     const heard = this.endpointer?.push(data) ?? null;
@@ -158,6 +175,18 @@ export class CharmSession {
     if (this.state !== "closed") this.trace(`closed while ${this.state}`);
     // A turn cut here still goes on in eve; its reply waits for the next connection's news.
     if (this.turn !== null) this.report(new Error(`Turn cut while ${this.state}: the charm disconnected.`));
+    // A meeting cut off (Wi-Fi lost, the battery out) is still written up: what was recorded goes to HQ, its reply waits as news.
+    const notes = this.notes;
+    this.notes = null;
+    this.timers.clearTimeout(this.notesAlive);
+    if (notes !== null) {
+      void notes
+        .finish()
+        .then(async (transcript) => {
+          for await (const _event of this.hub.turn(notesMessage(transcript, notes.seconds), new AbortController().signal));
+        })
+        .catch(this.report);
+    }
     this.meter?.close();
     this.meter = null;
     this.turn?.abort();
@@ -196,7 +225,7 @@ export class CharmSession {
     if (alert !== undefined) this.notify(alert);
   }
 
-  private async answer(packets: readonly Uint8Array[], tap?: string): Promise<void> {
+  private async answer(packets: readonly Uint8Array[], tap?: string, note?: Promise<string>): Promise<void> {
     this.state = "thinking";
     this.endpointer = null;
     this.disarm();   // the listen's clock: a turn takes as long as it takes, and ends in toIdle's timer
@@ -210,9 +239,21 @@ export class CharmSession {
       this.state = "speaking";
       return this.speaker.say(sentence, turn.signal, subtitle);
     };
+    // The board hangs up after 120 s with nothing from here (stock firmware): a long job, or a meeting's
+    // transcript still being made, keeps it with the thinking face again.
+    let alive: unknown = null;
+    const nudge = () => {
+      alive = this.timers.setTimeout(() => {
+        if (this.turn !== turn || turn.signal.aborted) return;
+        if (this.state === "thinking") this.send(emotion("thinking"));
+        nudge();
+      }, LIMITS.nudgeMs);
+    };
+    nudge();
     try {
       // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
-      const words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
+      // A meeting's notes come as the message for HQ, once the recording is all transcribed.
+      const words = note !== undefined ? await note : tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
       marks.heard = this.timers.now();
       if (turn.signal.aborted) return;
       if (words === "") {
@@ -229,10 +270,15 @@ export class CharmSession {
         return;
       }
       this.againUntil = null;
-      if (tap === undefined) this.send({ type: "stt", text: words });
+      // "Take notes": the board records the meeting (it answers with notes start); nothing goes to HQ yet.
+      if (note === undefined && tap === undefined && NOTES_START.test(words)) {
+        this.send({ type: "notes", state: "start" });
+        return;
+      }
+      if (tap === undefined && note === undefined) this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
       // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
-      const asked = this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null;
+      const asked = note !== undefined ? null : (this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null);
       // A bare "yes, approved" with nothing waiting (it was settled, or the hub did not say in time) is never sent as a new message:
       // it would queue behind the room's turn and reach HQ long after, as if it were a request.
       if (asked === null && (tap !== undefined || isBareAnswer(words))) return await say(NOTHING_WAITING, NOTHING_WAITING);
@@ -254,17 +300,7 @@ export class CharmSession {
         const text = captionFor(tool);
         if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
       };
-      // The board hangs up after 120 s with nothing from here (stock firmware): a long job keeps it with the thinking face again.
-      let alive: unknown = null;
-      const nudge = () => {
-        alive = this.timers.setTimeout(() => {
-          if (this.turn !== turn || turn.signal.aborted) return;
-          if (this.state === "thinking") this.send(emotion("thinking"));
-          nudge();
-        }, LIMITS.nudgeMs);
-      };
-      nudge();
-      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling }).finally(() => this.timers.clearTimeout(alive));
+      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
       // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
       if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
         const said = reply.said!.trim();
@@ -290,6 +326,7 @@ export class CharmSession {
         });
       }
     } finally {
+      this.timers.clearTimeout(alive);
       // The last sentence plays out before the turn ends (a cut turn has already stopped it).
       if (this.turn === turn && !this.again && !turn.signal.aborted) await this.speaker.finish();
       this.timed(marks, tap !== undefined ? "a tap" : `${packets.length} packets`);
@@ -334,6 +371,37 @@ export class CharmSession {
   }
 
   /** Stops the turn under way, saying why in the log: a cut turn is otherwise silent on both ends. */
+  /** Notes mode: what the board sends from here on is a meeting, kept and transcribed in chunks as it goes. */
+  private startNotes(): void {
+    if (this.state === "notes") return;
+    this.abort("notes started");   // the "take notes" turn, if it is still finishing
+    this.state = "notes";
+    this.endpointer = null;
+    this.packets = [];
+    this.disarm();   // a meeting takes as long as it takes
+    this.notes = new NotesRecorder({ transcribe: (ogg, signal) => this.voice.transcribe(ogg, signal), timers: this.timers, report: (error) => this.report(error) });
+    this.trace("notes started");
+    const beat = () => {
+      this.notesAlive = this.timers.setTimeout(() => {
+        if (this.state !== "notes" || this.notes === null) return;
+        this.send({ type: "notes", state: "live", seconds: this.notes.seconds });
+        beat();
+      }, LIMITS.nudgeMs);
+    };
+    beat();
+  }
+
+  /** The meeting is over: its transcript goes to HQ to be written up, and the charm says it is saved. */
+  private stopNotes(): void {
+    const notes = this.notes;
+    if (this.state !== "notes" || notes === null) return;
+    this.notes = null;
+    this.timers.clearTimeout(this.notesAlive);
+    this.trace(`notes stopped after ${notes.seconds} s`);
+    this.send({ type: "caption", text: "Writing notes..." });
+    void this.answer([], undefined, notes.finish().then((transcript) => notesMessage(transcript, notes.seconds)));
+  }
+
   private abort(why: string): void {
     const turn = this.turn;
     if (turn === null) return;
