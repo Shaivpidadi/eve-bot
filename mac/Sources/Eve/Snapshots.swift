@@ -23,7 +23,7 @@ enum Snapshots {
             ("add-wifi-none", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi)) {})),
             ("add-name", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .name, networks: networks)) {})),
             ("add-failed", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: AddCharmFlow.explain(SetupError.broken("the charm stopped answering")))) {})),
-            ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…"))) {})),
+            ("add-working", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .working("Restarting onto Home and reaching your hub…", stage: 1), networks: networks)) {})),
             ("companion", AnyView(HStack(spacing: 0) { ForEach([Companion.Mood.idle, .searching, .working, .happy, .sad], id: \.self) { Companion(mood: $0, size: 64) } }.padding(20).background(Theme.canvas))),
             ("add-done", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .done("Charm AABC"))) {})),
         ]

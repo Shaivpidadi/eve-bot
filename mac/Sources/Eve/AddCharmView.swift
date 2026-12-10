@@ -25,8 +25,8 @@ struct AddCharmView: View {
                 case .code: code
                 case .wifi: wifi
                 case .name: naming
-                case .working(let text): Moment(title: text, detail: "Keep the charm close.") { ProgressView().controlSize(.small) }
-                case .done(let name): Moment(title: "Say hello to \(name)", detail: "It's on its Wi-Fi and talking to your hub.") { EmptyView() }
+                case .working(let text, let stage): Moment(title: text, detail: "Keep the charm close.") { Progress(stage: stage, ssid: flow.ssid) }
+                case .done(let name): Moment(title: "Say hello to \(name)", detail: "It's on its Wi-Fi and talking to your hub.") { hello }
                 case .failed(let why, let detail): failed(why, detail: detail)
                 }
             }
@@ -223,6 +223,12 @@ struct AddCharmView: View {
         }
     }
 
+    /// The first thing to try, so the owner hears it answer before closing this.
+    var hello: some View {
+        Label("Tap its button and say “hello”: it should answer.", systemImage: "waveform")
+            .font(.callout).foregroundStyle(Theme.dim).card(padding: 12)
+    }
+
     func failed(_ why: String, detail: String?) -> some View {
         VStack(spacing: 12) {
             Header(title: "That didn't work", detail: why)
@@ -249,6 +255,31 @@ private struct Moment<Accessory: View>: View {
             accessory
             Spacer().frame(minHeight: 60)   // a little above centre, under eve
         }
+    }
+}
+
+/// Joining, reaching the hub, its hello: done ones ticked, the current one turning.
+private struct Progress: View {
+    let stage: Int
+    let ssid: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array([ssid.isEmpty ? "On its Wi-Fi" : "On \(ssid)", "Reached your hub", "Said hello"].enumerated()), id: \.offset) { i, label in
+                HStack(spacing: 10) {
+                    Group {
+                        if i < stage { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.ok) }
+                        else if i == stage { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "circle").foregroundStyle(Theme.dim.opacity(0.5)) }
+                    }
+                    .frame(width: 18)
+                    Text(label).foregroundStyle(i <= stage ? .primary : Theme.dim)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(i < stage ? "done" : i == stage ? "in progress" : "next")
+            }
+        }
+        .font(.callout).card(padding: 14)
+        .animation(Theme.spring, value: stage)
     }
 }
 

@@ -7,7 +7,7 @@ import Foundation
 final class AddCharmFlow: ObservableObject {
     enum Step: Equatable {
         case finding, code, wifi, name
-        case working(String)
+        case working(String, stage: Int = 0)   // 0 joining its Wi-Fi, 1 reaching the hub, 2 waiting for its hello
         case done(String)
         case failed(String, detail: String? = nil)   // what happened, as a person would say it; the error itself behind it
     }
@@ -174,12 +174,12 @@ final class AddCharmFlow: ObservableObject {
             case .joined:
                 try await charm.finish()
                 radio.disconnect()
-                step = .working("Restarting onto \(ssid) and reaching your hub…")
+                step = .working("Restarting onto \(ssid) and reaching your hub…", stage: 1)
                 switch try await hub.pairWhenReady(identity, name: name.trimmingCharacters(in: .whitespaces).isEmpty ? "Charm" : name) {
                 case .paired(let paired, _):
                     // Paired is a record; ready is the charm checking in with the hub after this set-up began
                     // (each boot's check is noted; a few seconds allow for the hub's clock).
-                    step = .working("Waiting for \(paired) to say hello to your hub…")
+                    step = .working("Waiting for \(paired) to say hello to your hub…", stage: 2)
                     let ready = try await reached(identity, since: began.addingTimeInterval(-5))
                     if ready { Feedback.ready() }
                     step = ready
