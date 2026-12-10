@@ -109,4 +109,27 @@ describe("a stream the endpoint drops early", () => {
     const gaveUp = await collect(tolerateTruncation(streamOf([{ type: "error", error: truncated() }]) as never, always, 2));
     expect(gaveUp.map((part) => part.type)).toEqual(["error"]);
   });
+
+  it("takes a stream gone silent as dropped: ends on what came, or asks again, never waits for ever", async () => {
+    const hang = (parts: unknown[]) => new ReadableStream<never>({ start(c) { for (const p of parts) c.enqueue(p as never); } });   // never closes
+    const said = await collect(tolerateTruncation(hang([{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Saved." }]) as never, undefined, 2, 20));
+    expect(said.map((p) => p.type)).toEqual(["text-start", "text-delta", "text-end", "finish"]);
+    const again = async () => streamOf([{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Hi." }, { type: "text-end", id: "t" }, { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: {} }]) as never;
+    const retried = await collect(tolerateTruncation(hang([{ type: "stream-start", warnings: [] }]) as never, again, 2, 20));
+    expect(retried.filter((p) => p.type === "text-delta").map((p) => p.delta)).toEqual(["Hi."]);
+    await expect(collect(tolerateTruncation(hang([]) as never, undefined, 2, 20))).rejects.toThrow(/went silent/);
+  });
+
+  it("stops the silent request, asks again only once, and closes a stream that went quiet after its finish", async () => {
+    const hang = (parts: unknown[]) => new ReadableStream<never>({ start(c) { for (const p of parts) c.enqueue(p as never); } });
+    let aborts = 0;
+    let asked = 0;
+    const silentAgain = async () => (asked += 1, hang([{ type: "stream-start", warnings: [] }]) as never);
+    await expect(collect(tolerateTruncation(hang([]) as never, silentAgain, 2, 20, () => void (aborts += 1)))).rejects.toThrow(/went silent/);
+    expect(asked).toBe(1);   // one retry for a stall, not two
+    expect(aborts).toBeGreaterThanOrEqual(2);   // each silent request stopped
+    const whole = [{ type: "text-start", id: "t" }, { type: "text-delta", id: "t", delta: "Done." }, { type: "text-end", id: "t" }, { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: {} }];
+    const ended = await collect(tolerateTruncation(hang(whole) as never, undefined, 2, 20));
+    expect(ended.map((p) => p.type)).toEqual(["text-start", "text-delta", "text-end", "finish"]);
+  });
 });
