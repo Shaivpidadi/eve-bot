@@ -139,7 +139,9 @@ asked every time.
 **Always asked.** A destructive action is never run without you: the card
 says "Destructive, cannot be undone" and why, and a tap on Approve does it
 (on the charm, the console or Telegram), or on the charm the word "approve":
-a passing "okay" or "sure" does not. A no or Deny does not run it.
+a passing "okay" or "sure" does not. A no or Deny does not run it. A Mac card
+nobody answers within 30 minutes is denied: the Mac changes under it, and it
+should not greet you on the charm a day later.
 
 **Unknown or unclear is stricter.** A tool or action the hub does not know
 is destructive. A command listed under `commands` is never safe. A read

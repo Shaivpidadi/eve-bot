@@ -28,7 +28,7 @@ import { CATALOG } from "../lib/catalog";
 import { addConnector, completeOAuth, confirmGuessedReads, disconnectOAuth, getConnector, listConnectors, needsConnect, OAUTH_CALLBACK_PATH, publicConnector, recheckConnector, removeConnector, replaceKey, startOAuth, updateConnector } from "../lib/connectors";
 import { hostIsProtected, PROBE_MARKER, PROBE_PATH, requestHost } from "../lib/protection";
 import { botIdForRoom, HQ_ROOM, isRoomName, roomAddress, roomAttributes, roomForBot, TELEGRAM_ROOM } from "../lib/rooms";
-import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, restartRoomFrom, roomGeneration } from "../lib/roomstate";
+import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, staleMacApprovals, restartRoomFrom, roomGeneration } from "../lib/roomstate";
 import { buildId, overrideBuildId } from "../lib/build";
 import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
@@ -378,6 +378,18 @@ async function resolveRoom(access: Access, raw: string | undefined): Promise<str
  * The console's answers as eve's: it names a request by `requestId` (the
  * interaction's id) and still says "cancel" for eve's old Deny.
  */
+/**
+ * Denies the Mac approvals in a room that waited too long (roomstate, MAC_APPROVAL_TTL_MS), before
+ * anyone is shown them or queues behind them: what nobody answered for half an hour never runs.
+ */
+async function denyStaleMacApprovals(from: RouteHandlerArgs["from"], access: Access, room: string, state: RoomState | null): Promise<RoomState | null> {
+  const stale = staleMacApprovals(state?.pending ?? [], Date.now());
+  if (stale.length === 0) return state;
+  await from(await addressOf(access.workspaceId, room)).respond(stale.map((entry) => ({ interactionId: entry.requestId, optionId: "deny", text: "Nobody answered in time, so it was not done." })), { auth: principal(access, room) });
+  await noteAnswered(access.workspaceId, room, stale.map((entry) => ({ requestId: entry.requestId, optionId: "deny" })));
+  return getRoomState(access.workspaceId, room);
+}
+
 function asAnswers(raw: unknown): unknown {
   if (!Array.isArray(raw)) return raw;
   return raw.map((entry: unknown) => {
@@ -714,7 +726,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       // started a turn is restarted before this one goes in, so an API caller
       // who never sees the console is not stuck behind a dead session.
       const { workspaceId } = gate.access;
-      const state = await getRoomState(workspaceId, room);
+      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(workspaceId, room)).catch(() => getRoomState(workspaceId, room));
       const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
       const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) && (await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0), true);
 
@@ -939,13 +951,13 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * sessions, then the current one). A reader that starts there sees only
      * what comes next: the charm reads its turn's reply this way (plan C1.5).
      */
-    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, params, resolveSession }) => {
+    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, from, params, resolveSession }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       const room = await resolveRoom(gate.access, params.room);
       if (room instanceof Response) return room;
       const live = await resolveSession(await addressOf(gate.access.workspaceId, room));
-      const state = await getRoomState(gate.access.workspaceId, room);
+      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(gate.access.workspaceId, room)).catch(() => getRoomState(gate.access.workspaceId, room));
       const sessionId = live?.id ?? state?.sessionId ?? null;
       let length = 0;
       for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));

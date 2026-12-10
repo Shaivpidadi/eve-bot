@@ -338,6 +338,15 @@ export function noteSession(workspaceId: string, room: string, sessionId: string
   );
 }
 
+/** How long a Mac approval waits for a person: the Mac changes under it, and a card hours old is answered without its context. */
+export const MAC_APPROVAL_TTL_MS = 30 * 60_000;
+const MAC_CARD = /^(Not known to eve:|Destructive, cannot be undone:|Reversible\.)/;
+
+/** The Mac approvals that waited past MAC_APPROVAL_TTL_MS: denied for the owner, so they stop holding up the room. */
+export function staleMacApprovals(pending: readonly PendingInput[], now: number): PendingInput[] {
+  return pending.filter((entry) => entry.kind === "approval" && MAC_CARD.test(entry.prompt) && now - Date.parse(entry.at) > MAC_APPROVAL_TTL_MS);
+}
+
 /** What a client is shown of the requests waiting in a room: a question's choices go with it, so the charm can answer a sign-off by voice. */
 export function pendingToShow(pending: readonly PendingInput[]): { requestId: string; kind: string; prompt: string; options?: PendingInput["options"] }[] {
   return pending.map(({ requestId, kind, prompt, options }) => ({ requestId, kind, prompt, ...(options ? { options } : {}) }));
