@@ -382,9 +382,10 @@ async function resolveRoom(access: Access, raw: string | undefined): Promise<str
  * Denies the Mac approvals in a room that waited too long (roomstate, MAC_APPROVAL_TTL_MS), before
  * anyone is shown them or queues behind them: what nobody answered for half an hour never runs.
  */
-async function denyStaleMacApprovals(from: RouteHandlerArgs["from"], access: Access, room: string, state: RoomState | null): Promise<RoomState | null> {
+async function denyStaleMacApprovals(from: RouteHandlerArgs["from"], access: Access, room: string, state: RoomState | null, denied: string[] = []): Promise<RoomState | null> {
   const stale = staleMacApprovals(state?.pending ?? [], Date.now());
   if (stale.length === 0) return state;
+  denied.push(...stale.map((entry) => entry.prompt));
   await from(await addressOf(access.workspaceId, room)).respond(stale.map((entry) => ({ interactionId: entry.requestId, optionId: "deny", text: "Nobody answered in time, so it was not done." })), { auth: principal(access, room) });
   await noteAnswered(access.workspaceId, room, stale.map((entry) => ({ requestId: entry.requestId, optionId: "deny" })));
   return getRoomState(access.workspaceId, room);
@@ -957,14 +958,15 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const room = await resolveRoom(gate.access, params.room);
       if (room instanceof Response) return room;
       const live = await resolveSession(await addressOf(gate.access.workspaceId, room));
-      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(gate.access.workspaceId, room)).catch(() => getRoomState(gate.access.workspaceId, room));
+      const expired: string[] = [];   // denied just now for waiting too long: the charm says so once
+      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(gate.access.workspaceId, room), expired).catch(() => getRoomState(gate.access.workspaceId, room));
       const sessionId = live?.id ?? state?.sessionId ?? null;
       let length = 0;
       for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
       if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
       // What still waits on a person here (approvals, questions), so a client that was away can offer it (the charm).
       const pending = pendingToShow(state?.pending ?? []);
-      return json({ room, length, pending });
+      return json({ room, length, pending, ...(expired.length > 0 ? { expired } : {}) });
     }),
 
     /**

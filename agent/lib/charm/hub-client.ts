@@ -116,9 +116,11 @@ export function httpHub(options: HubClientOptions): CharmHub {
     }
     if (!signal.aborted) throw new Error(mine ? "The hub's stream ended before the reply did." : "The hub's stream never showed this turn.");
   }
+  const expired: string[] = [];
   /** What still waits on a person in the room, as the hub records it. */
   async function waiting(signal: AbortSignal): Promise<CharmAsk[]> {
-    const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown; options?: unknown }[] };
+    const body = (await (await call("/length", { signal })).json()) as { pending?: { requestId?: unknown; kind?: unknown; prompt?: unknown; options?: unknown }[]; expired?: unknown };
+    if (Array.isArray(body.expired)) expired.push(...body.expired.filter((prompt): prompt is string => typeof prompt === "string"));
     // A question's own choices when the hub kept them (a job's sign-off: Approve, Send back); an approval's are Approve and Deny.
     const choices = (p: { kind?: unknown; options?: unknown }) => {
       const kept = Array.isArray(p.options) ? p.options.filter((o): o is { id: string; label: string } => typeof o?.id === "string" && typeof o?.label === "string") : [];
@@ -174,6 +176,7 @@ export function httpHub(options: HubClientOptions): CharmHub {
       await call("/messages", { method: "POST", body: JSON.stringify({ message: followThroughMessage(reply) }) });
     },
     waiting,
+    expired: () => expired.splice(0),
     async *answer(requestId, response, signal): AsyncGenerator<HubEvent> {
       // Tapped before the news was read, it knows no place in the room yet: from the end, not the room's first line.
       const from = cursor > 0 ? cursor : ((await (await call("/length", { signal })).json()) as { length: number }).length;

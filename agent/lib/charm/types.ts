@@ -46,6 +46,8 @@ export interface CharmHub {
   news(from: number, signal: AbortSignal): Promise<{ readonly said: readonly string[]; readonly end: number; readonly waiting?: readonly CharmAsk[] }>;
   /** What still waits on a person in the room, as the hub records it: an approval opened while the charm was away. */
   waiting?(signal: AbortSignal): Promise<readonly CharmAsk[]>;
+  /** The Mac approvals the hub denied, on the last `waiting`, for waiting too long; each is given once. */
+  expired?(): readonly string[];
   /** How far this conversation has read the room. */
   position(): number;
   /**

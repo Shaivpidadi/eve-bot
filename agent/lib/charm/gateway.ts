@@ -94,7 +94,9 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
     // An approval that opened while it was away outranks news: it is offered, for a word or a tap to answer.
     // A press or a tap got in first (or is listening now): that turn reads the room for itself, and what was read here may be settled since.
     if (session.turns !== turns || session.state !== "idle") return;
+    const gone = hub.expired?.() ?? [];
     if (open.length > 0) session.offer(open.at(-1)!);
+    else if (gone.length > 0) session.notify({ type: "alert", status: "Cancelled", message: gone.length === 1 ? "An old Mac request waited too long, so I didn't do it." : `${gone.length} old Mac requests waited too long, so I didn't do them.`, emotion: "neutral" });
     else if (last !== undefined) session.notify({ type: "alert", status: "While you were away", message: clip(last), emotion: "happy" });
     heard(Math.min(end, session.openAskCursor() ?? Number.MAX_SAFE_INTEGER));   // never past an ask still open
   };

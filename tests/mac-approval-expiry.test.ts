@@ -38,7 +38,8 @@ describe("a Mac approval that waits too long", () => {
     const from = () => ({ respond: async (answers: unknown) => (responded.push(answers), { sessionId: "s" }) });
     const route = await lengthRoute();
     const response = await route.handler(new Request("http://localhost/bot/v1/rooms/charm/length"), { from, params: { room: "charm" }, resolveSession: async () => null, attachSession: () => ({}) });
-    const body = (await response.json()) as { pending: { requestId: string }[] };
+    const body = (await response.json()) as { pending: { requestId: string }[]; expired?: string[] };
+    expect(body.expired).toEqual(["Not known to eve: On the Mac, in /: osascript -e x. Approve?"]);
     expect(responded).toEqual([[{ interactionId: "old", optionId: "deny", text: "Nobody answered in time, so it was not done." }]]);
     expect(body.pending.map((entry) => entry.requestId)).toEqual(["fresh"]);
     expect((await getRoomState("default", "charm"))?.pending.map((entry) => entry.requestId)).toEqual(["fresh"]);

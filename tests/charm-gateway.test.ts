@@ -73,4 +73,21 @@ describe("attachCharm", () => {
     expect(sent.map((s) => JSON.parse(s)).find((m) => m.type === "alert")).toMatchObject({ status: "While you were away", message: "Your report on the Q3 numbers is ready in the console." });
     expect(heard).toEqual([{ cursor: 9 }]);
   });
+
+  it("says once, on its return, that an old Mac request ran out instead of asking it", async () => {
+    const fetcher = (async (url: string) => {
+      const path = url.replace("http://hub", "");
+      if (path === "/bot/v1/charm/session") return Response.json({ room: "charm", token: "api", expiresIn: 900, heard: 9 });
+      if (path === "/bot/v1/charm/heard") return Response.json({});
+      if (path.endsWith("/length")) return Response.json({ length: 9, pending: [], expired: ["Not known to eve: On the Mac, in /: osascript -e x. Approve?"] });
+      return new Response("");
+    }) as typeof fetch;
+    const prepared = (await prepareCharm({ hubBase: "http://hub", deviceToken: "bdv.x", fetcher }))!;
+    const sent: string[] = [];
+    const ws = Object.assign(new EventEmitter(), { send: (data: unknown) => sent.push(String(data)), close: () => undefined });
+    attachCharm(ws as never, prepared, fetcher);
+    ws.emit("message", Buffer.from('{"type":"hello"}'), false);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent.map((s) => JSON.parse(s)).filter((m) => m.type === "alert")).toMatchObject([{ type: "alert", status: "Cancelled", message: "An old Mac request waited too long, so I didn't do it.", emotion: "neutral" }]);
+  });
 });
