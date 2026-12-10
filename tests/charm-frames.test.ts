@@ -52,5 +52,7 @@ describe("server messages", () => {
   it("sends the board plain marks its fonts have: dashes, quotes, an ellipsis", () => {
     const sent = JSON.parse(encodeServerMessage({ type: "caption", text: "Saved \u2014 Maya\u2019s \u201Croadmap\u201D, pages 3\u20135\u2026" }, "s"));
     expect(sent.text).toBe(`Saved - Maya's "roadmap", pages 3-5...`);
+    const note = JSON.parse(encodeServerMessage({ type: "notes", state: "saved", seconds: 90, summary: "Maya\u2019s plan \u2014 ship Friday\u2026" }, "s"));
+    expect(note).toMatchObject({ type: "notes", state: "saved", seconds: 90, summary: "Maya's plan - ship Friday..." });
   });
 });

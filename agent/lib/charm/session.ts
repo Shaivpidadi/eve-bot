@@ -15,6 +15,22 @@ export const OKAY = "Okay.";
 /** "Take notes", "start taking meeting notes", "could you take some notes": the charm records the meeting instead. */
 export const NOTES_START = /^(?:(?:hey|ok|okay|can you|could you|please|now)[\s,]+)*(?:start|take|begin)\s+(?:taking\s+)?(?:the\s+|some\s+|meeting\s+|my\s+)*notes?\b/i;
 
+/** One short line for the charm's "Notes saved" card: first sentence, without a leading "Saved -", clipped at a word. */
+export function noteSummary(reply: string | null | undefined, max = 90): string {
+  const cleaned = (reply ?? "").trim().replace(/\s+/g, " ").replace(/^saved\s*(?:[\u2014\u2013:-]+\s*)/i, "");
+  if (cleaned === "") return "";
+  const first = cleaned.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? cleaned;
+  if (first.length <= max) return first;
+  const cut = first.slice(0, max - 3);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > 20 ? cut.slice(0, space) : cut).replace(/[,;:\s-]+$/, "")}...`;
+}
+
+interface PendingNote {
+  readonly seconds: number;
+  readonly transcript: Promise<string>;
+}
+
 /**
  * What was heard, without the wake word the board says it woke on ("Hi, ESP. Approve." is "Approve.").
  * Matched on letters alone, so "Hi,ESP" from the board finds "Hi, E.S.P." from speech to text.
@@ -190,6 +206,7 @@ export class CharmSession {
       void notes
         .finish()
         .then(async (transcript) => {
+          if (transcript.trim() === "") return;
           for await (const _event of this.hub.turn(notesMessage(transcript, notes.seconds, undefined, meetingStamp()), new AbortController().signal));
         })
         .catch(this.report);
@@ -232,7 +249,7 @@ export class CharmSession {
     if (alert !== undefined) this.notify(alert);
   }
 
-  private async answer(packets: readonly Uint8Array[], tap?: string, note?: Promise<string>): Promise<void> {
+  private async answer(packets: readonly Uint8Array[], tap?: string, note?: PendingNote): Promise<void> {
     this.state = "thinking";
     this.endpointer = null;
     this.disarm();   // the listen's clock: a turn takes as long as it takes, and ends in toIdle's timer
@@ -258,11 +275,21 @@ export class CharmSession {
     };
     nudge();
     try {
-      // The wake word alone (a pause after "Hi, ESP" ended the listen) is not a request: listen on for it.
-      // A meeting's notes come as the message for HQ, once the recording is all transcribed.
-      const words = note !== undefined ? await note : tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
-      marks.heard = this.timers.now();
-      if (turn.signal.aborted) return;
+      let words: string;
+      if (note !== undefined) {
+        const transcript = (await note.transcript).trim();
+        marks.heard = this.timers.now();
+        if (turn.signal.aborted) return;
+        if (transcript === "") {
+          this.send({ type: "notes", state: "empty", seconds: note.seconds });
+          return;
+        }
+        words = notesMessage(transcript, note.seconds, undefined, meetingStamp());
+      } else {
+        words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
+        marks.heard = this.timers.now();
+        if (turn.signal.aborted) return;
+      }
       if (words === "") {
         // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
         const listening = tap === undefined && packets.length > 0 && (this.mode === "auto" || this.mode === "realtime");
@@ -308,6 +335,10 @@ export class CharmSession {
         if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
       };
       const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
+      if (note !== undefined && !turn.signal.aborted && reply.end === "done") {
+        const summary = noteSummary(reply.said);
+        this.send({ type: "notes", state: "saved", seconds: note.seconds, ...(summary !== "" ? { summary } : {}) });
+      }
       // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
       if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
         const said = reply.said!.trim();
@@ -326,6 +357,7 @@ export class CharmSession {
     } catch (error) {
       this.report(error);
       if (!turn.signal.aborted) {
+        if (note !== undefined) this.send({ type: "notes", state: "failed", seconds: note.seconds });
         await say(APOLOGY, APOLOGY).catch((again: unknown) => {
           // Speech itself failed: the apology goes on screen, and the stop below ends the turn on the device.
           this.report(again);
@@ -411,7 +443,7 @@ export class CharmSession {
     this.timers.clearTimeout(this.notesAlive);
     this.trace(`notes stopped after ${notes.seconds} s`);
     this.send({ type: "caption", text: "Writing notes..." });
-    void this.answer([], undefined, notes.finish().then((transcript) => notesMessage(transcript, notes.seconds, undefined, meetingStamp())));
+    void this.answer([], undefined, { seconds: notes.seconds, transcript: notes.finish() });
   }
 
   private abort(why: string): void {

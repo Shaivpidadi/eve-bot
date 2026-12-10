@@ -89,8 +89,9 @@ export type ServerMessage =
   | { readonly type: "mcp"; readonly payload: unknown }
   /** A few words on what HQ is doing while it works; this repo's firmware shows them at the top for a few seconds, stock firmware ignores them. */
   | { readonly type: "caption"; readonly text: string }
-  /** Notes mode: start or stop it on the board ("take notes", or an hour recorded), or, while it records, a sign of life. */
-  | { readonly type: "notes"; readonly state: "start" | "stop" | "live"; readonly seconds?: number };
+  /** Notes mode: start/stop, keep-alive tick, or the meeting's outcome (saved with a short summary, empty, or failed). */
+  | { readonly type: "notes"; readonly state: "start" | "stop" | "live"; readonly seconds?: number }
+  | { readonly type: "notes"; readonly state: "saved" | "empty" | "failed"; readonly seconds: number; readonly summary?: string };
 
 /** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
 export function captionFor(name: string): string | null {

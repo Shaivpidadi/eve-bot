@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { APOLOGY, CharmSession, NOTES_START } from "../agent/lib/charm/session";
+import { APOLOGY, CharmSession, NOTES_START, noteSummary } from "../agent/lib/charm/session";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** The charm session state machine (plan C1.4), on fake timers with a fake socket, voice and hub. */
@@ -76,6 +76,60 @@ describe("CharmSession", () => {
     expect(asked[0]).toMatch(/^Meeting notes from the charm, under a minute recorded\. This is a new meeting/);
     expect(asked[0]).toContain("we ship on friday we ship on friday");   // two chunks: 500 packets, then 100
     expect(r.spoken).toContain("Saved.");
+    const savedAt = r.texts.findIndex((t) => t.type === "notes" && t.state === "saved");
+    const stopAt = r.texts.findIndex((t) => t.type === "tts" && t.state === "stop");
+    expect(savedAt).toBeGreaterThan(-1);
+    expect(savedAt).toBeLessThan(stopAt);
+    expect(r.texts[savedAt]).toMatchObject({ type: "notes", state: "saved", seconds: 36, summary: "Saved." });
+  });
+
+  it("sends notes saved/empty/failed outcomes, skips HQ on empty stop or close, and never sends failed on abort", async () => {
+    expect(noteSummary("Saved \u2014 Release 2.4 ships Friday. Second sentence.")).toBe("Release 2.4 ships Friday.");
+    expect(noteSummary(`Saved: ${"word ".repeat(30)}end.`).length).toBeLessThanOrEqual(90);
+    expect(noteSummary(`Saved: ${"word ".repeat(30)}end.`)).toMatch(/\.\.\.$/);
+
+    const speech = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    const run = async (opts: { words?: string; hub?: CharmHub; packets?: Uint8Array[]; end: "stop" | "abort" | "close" }) => {
+      const r = rig({ words: opts.words, hub: opts.hub });
+      r.session.onText(JSON.stringify({ type: "hello", version: 1 }));
+      r.session.onText('{"type":"notes","state":"start"}');
+      for (const p of opts.packets ?? []) r.session.onBinary(p);
+      if (opts.end === "close") {
+        r.session.onClose();
+      } else {
+        r.session.onText('{"type":"notes","state":"stop"}');
+        if (opts.end === "abort") r.session.onText('{"type":"abort","reason":"button"}');
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      return r;
+    };
+
+    // Empty stop: sends state "empty", skips HQ and TTS completely.
+    const askedEmpty: string[] = [];
+    const emptyHub: CharmHub = { ...replying([]), async *turn(w) { askedEmpty.push(w); yield { kind: "done" }; } };
+    const empty = await run({ hub: emptyHub, end: "stop" });
+    expect(empty.texts).toContainEqual(expect.objectContaining({ type: "notes", state: "empty", seconds: 0 }));
+    expect(askedEmpty).toEqual([]);
+    expect(empty.spoken).toEqual([]);
+    expect(empty.texts.some((t) => t.type === "tts")).toBe(false);
+
+    // Failed stop: sends state "failed".
+    const failingHub: CharmHub = { ...replying([]), /* eslint-disable-next-line require-yield */ async *turn() { throw new Error("hub down"); } };
+    const failed = await run({ hub: failingHub, words: "ship friday", packets: speech, end: "stop" });
+    expect(failed.texts).toContainEqual(expect.objectContaining({ type: "notes", state: "failed" }));
+
+    // Aborted stop: sends neither saved nor failed.
+    const slowHub: CharmHub = { ...replying([]), async *turn() { await new Promise((res) => setTimeout(res, 10_000)); yield { kind: "done" }; } };
+    const aborted = await run({ hub: slowHub, words: "ship friday", packets: speech, end: "abort" });
+    expect(aborted.texts.some((t) => t.type === "notes" && (t.state === "saved" || t.state === "failed"))).toBe(false);
+
+    // onClose with empty transcript skips hub.turn; with speech still sends to HQ.
+    const askedClose: string[] = [];
+    const closeHub: CharmHub = { ...replying([]), async *turn(w) { askedClose.push(w); yield { kind: "done" }; } };
+    await run({ hub: closeHub, end: "close" });
+    expect(askedClose).toEqual([]);
+    await run({ hub: closeHub, words: "ship friday", packets: speech, end: "close" });
+    expect(askedClose).toHaveLength(1);
   });
 
   it("starts notes on the board when asked to take notes, and sends HQ nothing", async () => {
