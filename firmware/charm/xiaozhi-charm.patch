@@ -532,7 +532,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..0f07301 100644
+index 88b2d83..f541e45 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -648,7 +648,7 @@ index 88b2d83..0f07301 100644
      }
  };
  
-@@ -123,8 +187,1692 @@ public:
+@@ -123,8 +187,1726 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -930,6 +930,13 @@ index 88b2d83..0f07301 100644
 +            SetEmotion(emotion.c_str());
 +            return "ok";
 +        }
++        if (verb == "approve") {   // as the hub's approval: "Cannot be undone\nDelete 3 files?\nThey're in Downloads."
++            std::string said = rest;
++            for (size_t at; (at = said.find("\\n")) != std::string::npos;) said.replace(at, 2, "\n");
++            SetStatus("Approve?");
++            SetChatMessage("system", said.c_str());
++            return "ok";
++        }
 +        if (verb == "caption") {   // as the hub's caption: what HQ is doing, for a few seconds
 +            ShowNotification(rest.c_str(), 4000);
 +            return "ok";
@@ -1026,34 +1033,49 @@ index 88b2d83..0f07301 100644
 +        if (card_ == nullptr) {
 +            card_ = lv_obj_create(lv_layer_top());
 +            lv_obj_remove_style_all(card_);
-+            lv_obj_set_size(card_, LV_HOR_RES * 82 / 100, LV_SIZE_CONTENT);
-+            lv_obj_align(card_, LV_ALIGN_TOP_MID, 0, 64);
++            lv_obj_set_size(card_, LV_HOR_RES * 87 / 100, LV_SIZE_CONTENT);
++            lv_obj_align(card_, LV_ALIGN_TOP_MID, 0, 58);
 +            lv_obj_set_flex_flow(card_, LV_FLEX_FLOW_COLUMN);
-+            lv_obj_set_flex_align(card_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-+            lv_obj_set_style_pad_row(card_, 12, 0);
++            lv_obj_set_flex_align(card_, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
++            lv_obj_set_style_pad_row(card_, 14, 0);
++            lv_obj_set_style_pad_all(card_, 20, 0);   // a framed card on the black, its edge in the news' colour
++            lv_obj_set_style_radius(card_, 24, 0);
++            lv_obj_set_style_bg_color(card_, lv_color_hex(0x121318), 0);
++            lv_obj_set_style_bg_opa(card_, LV_OPA_COVER, 0);
 +            lv_obj_remove_flag(card_, LV_OBJ_FLAG_CLICKABLE);
 +            lv_obj_remove_flag(card_, LV_OBJ_FLAG_SCROLLABLE);
 +            lv_obj_set_style_text_font(card_, &font_noto_sans_basic_20_4, 0);
 +            card_tag_ = lv_label_create(card_);
-+            lv_obj_set_style_radius(card_tag_, 8, 0);
++            lv_obj_set_style_radius(card_tag_, 14, 0);
 +            lv_obj_set_style_bg_opa(card_tag_, LV_OPA_COVER, 0);
 +            lv_obj_set_style_pad_hor(card_tag_, 12, 0);
-+            lv_obj_set_style_pad_ver(card_tag_, 3, 0);
++            lv_obj_set_style_pad_ver(card_tag_, 4, 0);
++            lv_obj_set_style_text_font(card_tag_, &font_noto_sans_basic_16_4, 0);
 +            card_text_ = lv_label_create(card_);
 +            lv_obj_set_width(card_text_, lv_pct(100));
-+            lv_obj_set_style_text_align(card_text_, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_align(card_text_, LV_TEXT_ALIGN_LEFT, 0);
 +            lv_obj_set_style_text_color(card_text_, lv_color_hex(muse::kText), 0);
 +            lv_obj_set_style_text_line_space(card_text_, 2, 0);
 +            lv_obj_set_style_max_height(card_text_, 4 * (lv_font_get_line_height(&font_noto_sans_basic_20_4) + 2), 0);   // clear of the character's head
 +            lv_label_set_long_mode(card_text_, LV_LABEL_LONG_MODE_DOTS);
++            // Dismiss, under the character: the button below does the same.
++            card_done_ = Box(lv_layer_top(), 140, 40, 20, 0x121318);
++            Edge(card_done_, 0x262934, LV_OPA_COVER);
++            lv_obj_align(card_done_, LV_ALIGN_BOTTOM_MID, 0, -22);
++            lv_obj_center(Words(card_done_, &font_noto_sans_basic_16_4, 0xF4F5F8, "Dismiss"));
++            lv_obj_add_flag(card_done_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_add_event_cb(card_done_, [](lv_event_t* e) { static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->HideCard(); }, LV_EVENT_CLICKED, this);
++            lv_obj_add_flag(card_done_, LV_OBJ_FLAG_HIDDEN);
 +            card_timer_ = lv_timer_create([](lv_timer_t* t) {
 +                static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->HideCard();
 +            }, 120000, this);
 +        }
-+        // The label's colour says what kind of news: good (green), a warning (amber), anything else (purple).
++        // The chip and the card's edge say what kind of news: good (green), a warning (amber), an error (red), anything else (purple).
 +        bool good = strcmp(emotion, "happy") == 0 || strcmp(emotion, "laughing") == 0 || strcmp(emotion, "cool") == 0;
-+        bool bad = strcmp(emotion, "sad") == 0 || strcmp(emotion, "crying") == 0 || strcmp(emotion, "angry") == 0 || strcmp(emotion, "shocked") == 0 || strcmp(emotion, "cancel") == 0;
-+        uint32_t ink = good ? 0x6FF0BF : bad ? 0xFFB547 : 0xD8B4FF, ground = good ? 0x12301F : bad ? 0x3A2610 : 0x2A1C3D;
++        bool error = strcmp(emotion, "cancel") == 0 || strcmp(emotion, "crying") == 0 || strcmp(emotion, "angry") == 0 || strcmp(emotion, "cloud_off") == 0;
++        bool warn = strcmp(emotion, "sad") == 0 || strcmp(emotion, "shocked") == 0 || strcmp(emotion, "warning") == 0;
++        uint32_t ink = good ? 0x34D399 : error ? 0xFF5A5F : warn ? 0xFFB020 : 0xA78BFA, ground = good ? 0x0E2921 : error ? 0x2E1216 : warn ? 0x2B200E : 0x221B38;
++        Edge(card_, ink, LV_OPA_50, 2);
 +        std::string label(tag);
 +        for (auto& c : label) c = toupper((unsigned char)c);
 +        lv_label_set_text(card_tag_, label.c_str());
@@ -1063,6 +1085,7 @@ index 88b2d83..0f07301 100644
 +        lv_obj_set_style_bg_color(card_tag_, lv_color_hex(ground), 0);
 +        lv_label_set_text(card_text_, text);
 +        lv_obj_remove_flag(card_, LV_OBJ_FLAG_HIDDEN);
++        lv_obj_remove_flag(card_done_, LV_OBJ_FLAG_HIDDEN);
 +        if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_reset(card_timer_);
 +        lv_timer_resume(card_timer_);
@@ -1079,6 +1102,7 @@ index 88b2d83..0f07301 100644
 +        if (!carded_) return;
 +        carded_ = false;
 +        lv_obj_add_flag(card_, LV_OBJ_FLAG_HIDDEN);
++        lv_obj_add_flag(card_done_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_pause(card_timer_);
 +        if (!up_) CardEase(false);
 +        if (idle_) SetEmotion("neutral");   // the card's mood goes with it
@@ -1183,7 +1207,8 @@ index 88b2d83..0f07301 100644
 +        int w = LV_HOR_RES * 41 / 100;
 +        muse::Button(approve_bar_, MATERIAL_SYMBOLS_CLOSE, "Deny", w, 64, OnApproveTap, this);
 +        lv_obj_t* yes = muse::Button(approve_bar_, MATERIAL_SYMBOLS_CHECK, "Approve", w, 64, OnApproveTap, this);
-+        lv_obj_set_style_bg_color(yes, lv_color_hex(0x3A2F66), 0);
++        lv_obj_set_style_bg_color(yes, lv_color_hex(0x221B38), 0);   // the one to press, in eve's purple
++        Edge(yes, 0xA78BFA, LV_OPA_60, 2);
 +        lv_obj_add_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN);
 +    }
 +
@@ -1590,7 +1615,7 @@ index 88b2d83..0f07301 100644
 +        notes_stop_ = key(110, 234, kLiveT, [](lv_event_t*) { Application::GetInstance().StopNotes(); });
 +        notes_square_ = Box(notes_stop_, 22, 22, 5, kLive);
 +        lv_obj_center(notes_square_);
-+        lv_obj_t* legend = Words(notes_, &font_noto_sans_basic_14_1, kInk3, "Top: Pause  \xC2\xB7  Bottom: Stop");
++        lv_obj_t* legend = Words(notes_, &font_noto_sans_basic_16_4, kInk3, "Top: Pause  \xC2\xB7  Bottom: Stop");
 +        lv_obj_align(legend, LV_ALIGN_TOP_MID, 0, 398);
 +        notes_tick_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->NotesTick(); }, 80, this);
 +        lv_timer_pause(notes_tick_);
@@ -1651,7 +1676,7 @@ index 88b2d83..0f07301 100644
 +        lv_obj_align(Words(end_writing_, &font_noto_sans_basic_20_4, kInk, "Writing notes..."), LV_ALIGN_TOP_MID, 0, 296);
 +        end_len_ = Words(end_writing_, &font_noto_sans_basic_16_4, kInk2, "");
 +        lv_obj_align(end_len_, LV_ALIGN_TOP_MID, 0, 336);
-+        lv_obj_align(Words(end_writing_, &font_noto_sans_basic_14_1, kInk3, "Safe to set down"), LV_ALIGN_TOP_MID, 0, 396);
++        lv_obj_align(Words(end_writing_, &font_noto_sans_basic_16_4, kInk3, "Safe to set down"), LV_ALIGN_TOP_MID, 0, 396);
 +        end_result_ = Box(end_, LV_HOR_RES, LV_VER_RES, 0, 0x000000);
 +        lv_obj_set_style_bg_opa(end_result_, LV_OPA_TRANSP, 0);
 +        end_card_ = Box(end_result_, 320, 208, 24, 0x121318);
@@ -1714,9 +1739,11 @@ index 88b2d83..0f07301 100644
 +                                     : empty ? "No one spoke, so no note was saved." : "I couldn't write it up. Try again in a moment.");
 +        const void* face = Face(saved ? "happy" : empty ? "neutral" : "sad");
 +        if (face != nullptr) lv_image_set_src(end_me_, face);
++        lv_obj_align(end_me_, LV_ALIGN_TOP_MID, 0, 248);   // again, now it has this face's size
 +    }
 +
 +    lv_obj_t* card_ = nullptr;
++    lv_obj_t* card_done_ = nullptr;
 +    lv_obj_t* card_tag_ = nullptr;
 +    lv_obj_t* card_text_ = nullptr;
 +    lv_timer_t* card_timer_ = nullptr;
@@ -1729,30 +1756,38 @@ index 88b2d83..0f07301 100644
 +    void SetupApproveCard() {
 +        approve_card_ = lv_obj_create(lv_layer_top());
 +        lv_obj_remove_style_all(approve_card_);
-+        lv_obj_set_size(approve_card_, LV_HOR_RES * 88 / 100, LV_SIZE_CONTENT);
-+        lv_obj_align(approve_card_, LV_ALIGN_BOTTOM_MID, 0, -106);
++        lv_obj_set_size(approve_card_, LV_HOR_RES * 87 / 100, LV_SIZE_CONTENT);
++        lv_obj_align(approve_card_, LV_ALIGN_BOTTOM_MID, 0, -110);
 +        lv_obj_set_flex_flow(approve_card_, LV_FLEX_FLOW_COLUMN);
-+        lv_obj_set_flex_align(approve_card_, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-+        lv_obj_set_style_pad_row(approve_card_, 6, 0);
++        lv_obj_set_flex_align(approve_card_, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
++        lv_obj_set_style_pad_row(approve_card_, 8, 0);
++        lv_obj_set_style_pad_all(approve_card_, 18, 0);   // framed in purple: it waits on you
++        lv_obj_set_style_radius(approve_card_, 24, 0);
++        lv_obj_set_style_bg_color(approve_card_, lv_color_hex(0x121318), 0);
++        lv_obj_set_style_bg_opa(approve_card_, LV_OPA_COVER, 0);
++        Edge(approve_card_, 0xA78BFA, LV_OPA_50, 2);
 +        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_CLICKABLE);
 +        lv_obj_remove_flag(approve_card_, LV_OBJ_FLAG_SCROLLABLE);
 +        lv_obj_set_style_text_font(approve_card_, &font_noto_sans_basic_20_4, 0);
 +        approve_tag_ = lv_label_create(approve_card_);
 +        lv_obj_set_style_radius(approve_tag_, LV_RADIUS_CIRCLE, 0);
 +        lv_obj_set_style_bg_opa(approve_tag_, LV_OPA_COVER, 0);
-+        lv_obj_set_style_pad_hor(approve_tag_, 14, 0);
-+        lv_obj_set_style_pad_ver(approve_tag_, 3, 0);
++        lv_obj_set_style_pad_hor(approve_tag_, 12, 0);
++        lv_obj_set_style_pad_ver(approve_tag_, 4, 0);
++        lv_obj_set_style_text_font(approve_tag_, &font_noto_sans_basic_16_4, 0);
 +        auto line = [&](uint32_t color, int lines) {
 +            lv_obj_t* l = lv_label_create(approve_card_);
 +            lv_obj_set_width(l, lv_pct(100));
-+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_LEFT, 0);
 +            lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-+            lv_obj_set_height(l, lines * lv_font_get_line_height(&font_noto_sans_basic_20_4));
++            lv_obj_set_style_max_height(l, lines * lv_font_get_line_height(&font_noto_sans_basic_20_4), 0);
++            lv_obj_set_height(l, LV_SIZE_CONTENT);
 +            lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
 +            return l;
 +        };
 +        approve_what_ = line(muse::kText, 2);
-+        approve_why_ = line(muse::kDim, 1);
++        approve_why_ = line(0x9CA3B2, 2);
++        lv_obj_set_style_text_font(approve_why_, &font_noto_sans_basic_16_4, 0);
 +        lv_obj_add_flag(approve_card_, LV_OBJ_FLAG_HIDDEN);
 +    }
 +
@@ -1766,14 +1801,13 @@ index 88b2d83..0f07301 100644
 +            if (end == std::string::npos) { n++; break; }
 +            at = end + 1;
 +        }
-+        bool tagged = parts[0] == "Cannot be undone" || parts[0] == "Can be undone";
++        bool unknown = parts[0] == "Not known to eve";
++        bool tagged = unknown || parts[0] == "Cannot be undone" || parts[0] == "Can be undone";
 +        bool undoable = parts[0] == "Can be undone";
-+        lv_obj_set_flag(approve_tag_, LV_OBJ_FLAG_HIDDEN, !tagged);
-+        if (tagged) {
-+            lv_label_set_text(approve_tag_, parts[0].c_str());
-+            lv_obj_set_style_text_color(approve_tag_, lv_color_hex(undoable ? 0x6FF0BF : 0xFFB547), 0);
-+            lv_obj_set_style_bg_color(approve_tag_, lv_color_hex(undoable ? 0x12301F : 0x3A2610), 0);
-+        }
++        // Always a chip: what the hub says of it (undoable green, not undoable amber, new to eve purple), or that it waits on you.
++        lv_label_set_text(approve_tag_, !tagged ? "APPROVE?" : unknown ? "NEW TO EVE" : undoable ? "CAN BE UNDONE" : "CANNOT BE UNDONE");
++        lv_obj_set_style_text_color(approve_tag_, lv_color_hex(!tagged || unknown ? 0xA78BFA : undoable ? 0x34D399 : 0xFFB020), 0);
++        lv_obj_set_style_bg_color(approve_tag_, lv_color_hex(!tagged || unknown ? 0x221B38 : undoable ? 0x0E2921 : 0x2B200E), 0);
 +        const std::string& what = tagged ? parts[1] : parts[0];
 +        const std::string& why = tagged ? parts[2] : parts[1];
 +        lv_label_set_text(approve_what_, what.c_str());
@@ -2341,7 +2375,7 @@ index 88b2d83..0f07301 100644
      }
  };
  
-@@ -147,6 +1895,46 @@ protected:
+@@ -147,6 +1929,46 @@ protected:
      }
  };
  
@@ -2388,7 +2422,7 @@ index 88b2d83..0f07301 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1944,94 @@ private:
+@@ -156,58 +1978,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2519,7 +2553,7 @@ index 88b2d83..0f07301 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2078,7 @@ private:
+@@ -254,6 +2112,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2527,7 +2561,7 @@ index 88b2d83..0f07301 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2183,33 @@ private:
+@@ -358,11 +2217,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2562,7 +2596,7 @@ index 88b2d83..0f07301 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2233,11 @@ public:
+@@ -386,6 +2267,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2574,7 +2608,7 @@ index 88b2d83..0f07301 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2256,55 @@ public:
+@@ -404,16 +2290,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -2637,10 +2671,10 @@ index 88b2d83..0f07301 100644
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..c4b237c
+index 0000000..a071d3c
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,179 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -2660,14 +2694,16 @@ index 0000000..c4b237c
 +
 +namespace muse {
 +
-+constexpr uint32_t kTile = 0x1E1E28, kPressed = 0x34344A;
++constexpr uint32_t kTile = 0x121318, kEdge = 0x262934, kPressed = 0x262934;
 +
 +// A rounded button with an icon and a name; `cb` runs on a tap, not a swipe.
 +inline lv_obj_t* Button(lv_obj_t* p, const char* icon, const char* name, int w, int h, lv_event_cb_t cb, void* data) {
 +    lv_obj_t* b = lv_obj_create(p);
 +    lv_obj_remove_style_all(b);
 +    lv_obj_set_size(b, w, h);
-+    lv_obj_set_style_radius(b, h / 4 < 32 ? h / 4 : 32, 0);
++    lv_obj_set_style_radius(b, h >= 100 ? 22 : h / 2, 0);   // keys fully round, tiles softly
++    lv_obj_set_style_border_width(b, 1, 0);
++    lv_obj_set_style_border_color(b, lv_color_hex(kEdge), 0);
 +    lv_obj_set_style_bg_color(b, lv_color_hex(kTile), 0);
 +    lv_obj_set_style_bg_color(b, lv_color_hex(kPressed), LV_STATE_PRESSED);
 +    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
@@ -3671,10 +3707,10 @@ index 0000000..5314efd
 +}  // namespace muse_setup
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..ac99131
+index 0000000..5b65435
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,150 @@
+@@ -0,0 +1,149 @@
 +#pragma once
 +
 +#include <lvgl.h>
@@ -3683,7 +3719,6 @@ index 0000000..ac99131
 +LV_FONT_DECLARE(font_noto_sans_basic_20_4);
 +LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 +LV_FONT_DECLARE(font_noto_sans_basic_16_4);   // Notes' lines
-+LV_FONT_DECLARE(font_noto_sans_basic_14_1);
 +LV_FONT_DECLARE(font_material_symbols_20_4);   // and its button legend
 +LV_FONT_DECLARE(font_material_symbols_30_4);
 +
