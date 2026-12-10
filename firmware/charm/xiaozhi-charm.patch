@@ -532,7 +532,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..5d47ffc 100644
+index 88b2d83..0f07301 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -648,7 +648,7 @@ index 88b2d83..5d47ffc 100644
      }
  };
  
-@@ -123,8 +187,1630 @@ public:
+@@ -123,8 +187,1692 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -2224,7 +2224,69 @@ index 88b2d83..5d47ffc 100644
 +        blink_end_ = 0;
 +        Flatten();
 +        if (act_ != Act::Stand) Walk(this, x_);   // mid-walk: the step, not the face
++        if (own) React(emotion);
 +        return shown;
++    }
++
++    // A small reward on the face: hearts (thanked) or stars (something went well) float up from the character
++    // as it hops, inside a ring that widens and fades; overwhelmed shakes it. At most once in 20 s, never over
++    // Notes, its result or an approval: a delight, not a nag.
++    int64_t burst_at_ = 0;
++    static void Gone(lv_anim_t* a) { lv_obj_delete((lv_obj_t*)a->var); }
++    static void Play(void* var, int32_t from, int32_t to, uint32_t ms, uint32_t delay, lv_anim_exec_xcb_t cb, lv_anim_completed_cb_t done = nullptr, uint32_t back = 0) {
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, var);
++        lv_anim_set_values(&a, from, to);
++        lv_anim_set_duration(&a, ms);
++        lv_anim_set_delay(&a, delay);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++        if (back > 0) lv_anim_set_reverse_duration(&a, back);
++        lv_anim_set_exec_cb(&a, cb);
++        if (done != nullptr) lv_anim_set_completed_cb(&a, done);
++        lv_anim_start(&a);
++    }
++    void React(const char* emotion) {
++        bool love = strcmp(emotion, "loving") == 0, star = strcmp(emotion, "sparkle") == 0;
++        bool much = strcmp(emotion, "overwhelmed") == 0;
++        bool covered = approving_ || (notes_ != nullptr && !lv_obj_has_flag(notes_, LV_OBJ_FLAG_HIDDEN)) ||
++                       (end_ != nullptr && !lv_obj_has_flag(end_, LV_OBJ_FLAG_HIDDEN));
++        int64_t now = esp_timer_get_time();
++        if (!(love || star || much) || emoji_image_ == nullptr || covered || (burst_at_ != 0 && now - burst_at_ < 20000000)) return;
++        burst_at_ = now;
++        auto x = [](void* o, int32_t v) { lv_obj_set_style_translate_x((lv_obj_t*)o, v, 0); };
++        auto y = [](void* o, int32_t v) { lv_obj_set_style_translate_y((lv_obj_t*)o, v, 0); };
++        if (much) {   // three quick shakes
++            Play(emoji_image_, -5, 5, 60, 0, x, [](lv_anim_t* a) { lv_obj_set_style_translate_x((lv_obj_t*)a->var, 0, 0); }, 60);
++            lv_anim_t* shake = lv_anim_get(emoji_image_, x);
++            if (shake != nullptr) lv_anim_set_repeat_count(shake, 3);
++            return;
++        }
++        Play(emoji_image_, 0, -14, 160, 0, y, [](lv_anim_t* a) { lv_obj_set_style_translate_y((lv_obj_t*)a->var, 0, 0); }, 220);
++        lv_obj_update_layout(emoji_image_);   // where the character stands now, not where it was built
++        lv_area_t at;
++        lv_obj_get_coords(emoji_image_, &at);
++        int cx = (at.x1 + at.x2) / 2, cy = (at.y1 + at.y2) / 2;
++        if (cx <= 0 || cy <= 0) cx = LV_HOR_RES / 2, cy = LV_VER_RES / 2, at.y1 = cy - 80;
++        uint32_t color = love ? 0xFF4D7D : 0xFFD166;
++        lv_obj_t* ring = Box(lv_layer_top(), 160, 160, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
++        Edge(ring, color, LV_OPA_COVER, 3);
++        lv_obj_align(ring, LV_ALIGN_CENTER, cx - LV_HOR_RES / 2, cy - LV_VER_RES / 2);   // centred: it grows in place
++        Play(ring, 160, 230, 650, 0, [](void* o, int32_t v) {
++            auto* r = (lv_obj_t*)o;
++            lv_obj_set_size(r, v, v);
++            lv_obj_set_style_opa(r, (230 - v) * 255 / 70, 0);
++        }, Gone);
++        static const int dx[] = {-62, 40, -24, 70}, big[] = {1, 1, 0, 1};
++        for (int i = 0; i < 4; i++) {
++            lv_obj_t* p = Words(lv_layer_top(), big[i] ? &font_material_symbols_30_4 : &font_material_symbols_20_4, color,
++                                love ? MATERIAL_SYMBOLS_FAVORITE : MATERIAL_SYMBOLS_STAR);
++            lv_obj_set_pos(p, cx + dx[i] - 12, at.y1 + 30);
++            lv_obj_set_style_opa(p, 0, 0);
++            Play(p, 0, -64, 1100, i * 120, y);
++            Play(p, 255, 0, 1100, i * 120, [](void* o, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)o, v, 0); }, Gone);
++        }
 +    }
 +
 +    virtual void SetTheme(Theme* theme) override {
@@ -2279,7 +2341,7 @@ index 88b2d83..5d47ffc 100644
      }
  };
  
-@@ -147,6 +1833,46 @@ protected:
+@@ -147,6 +1895,46 @@ protected:
      }
  };
  
@@ -2326,7 +2388,7 @@ index 88b2d83..5d47ffc 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1882,94 @@ private:
+@@ -156,58 +1944,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2457,7 +2519,7 @@ index 88b2d83..5d47ffc 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2016,7 @@ private:
+@@ -254,6 +2078,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2465,7 +2527,7 @@ index 88b2d83..5d47ffc 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2121,33 @@ private:
+@@ -358,11 +2183,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2500,7 +2562,7 @@ index 88b2d83..5d47ffc 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2171,11 @@ public:
+@@ -386,6 +2233,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2512,7 +2574,7 @@ index 88b2d83..5d47ffc 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2194,55 @@ public:
+@@ -404,16 +2256,55 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3609,10 +3671,10 @@ index 0000000..5314efd
 +}  // namespace muse_setup
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..3d9a79b
+index 0000000..ac99131
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,150 @@
 +#pragma once
 +
 +#include <lvgl.h>
@@ -3621,7 +3683,8 @@ index 0000000..3d9a79b
 +LV_FONT_DECLARE(font_noto_sans_basic_20_4);
 +LV_FONT_DECLARE(font_noto_sans_basic_30_4);
 +LV_FONT_DECLARE(font_noto_sans_basic_16_4);   // Notes' lines
-+LV_FONT_DECLARE(font_noto_sans_basic_14_1);   // and its button legend
++LV_FONT_DECLARE(font_noto_sans_basic_14_1);
++LV_FONT_DECLARE(font_material_symbols_20_4);   // and its button legend
 +LV_FONT_DECLARE(font_material_symbols_30_4);
 +
 +// Full-screen sheets over the face, as Muse's chat history and shortcuts:
