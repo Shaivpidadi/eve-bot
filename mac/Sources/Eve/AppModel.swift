@@ -40,10 +40,22 @@ final class AppModel: ObservableObject {
         charms = []
     }
 
-    func showing(_ charms: [HubCharm]) -> AppModel { preview = true; self.charms = charms; return self }
+    func showing(_ charms: [HubCharm], hub: HubClient? = nil) -> AppModel { preview = true; self.charms = charms; self.hub = hub; return self }
 
     func refresh() async {
         guard let hub else { return }
         do { charms = try await hub.charms(); problem = nil } catch { problem = "\(error)" }
+    }
+
+    func rename(_ charm: HubCharm, to name: String) async -> String? {
+        guard let hub else { return "Not connected to a hub." }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "Give the charm a name." }
+        do { try await hub.rename(charm.id, to: clean); await refresh(); return nil } catch { return "\(error)" }
+    }
+
+    func forget(_ charm: HubCharm) async {
+        guard let hub else { return }
+        do { try await hub.forget(charm.id); await refresh() } catch { problem = "\(error)" }
     }
 }

@@ -21,4 +21,49 @@ final class HubTests: XCTestCase {
         XCTAssertEqual(HubLink.pickLAN([("bridge100", "10.0.0.2")]), "10.0.0.2")
         XCTAssertNil(HubLink.pickLAN([("utun4", "100.101.5.6")]))
     }
+
+    func testConsoleURLPointsToSettingsTabs() {
+        let link = HubLink(url: URL(string: "https://eve.example.app/old?x=1")!, clientId: "c")
+        XCTAssertEqual(link.consoleURL(area: "Devices").absoluteString, "https://eve.example.app/bot#settings/Devices")
+        XCTAssertEqual(link.consoleURL(area: "Voice").absoluteString, "https://eve.example.app/bot#settings/Voice")
+    }
+
+    func testRenamesAndForgetsACharm() async throws {
+        var seen: [(method: String, path: String, auth: String?, body: String?)] = []
+        StubHTTP.handle = { req in
+            let body = req.httpBodyStream.map { s in
+                s.open(); defer { s.close() }
+                var data = Data(), buf = [UInt8](repeating: 0, count: 1024)
+                while s.hasBytesAvailable { let n = s.read(&buf, maxLength: buf.count); if n > 0 { data.append(buf, count: n) } else { break } }
+                return String(data: data, encoding: .utf8) ?? ""
+            } ?? req.httpBody.flatMap { String(data: $0, encoding: .utf8) }
+            seen.append((req.httpMethod ?? "", req.url?.path ?? "", req.value(forHTTPHeaderField: "authorization"), body))
+            if req.url?.path == "/bot/v1/auth/token" { return (200, #"{"access_token":"tok"}"#) }
+            if req.httpMethod == "DELETE", req.url?.path == "/bot/v1/charm/devices/gone" { return (404, #"{"error":"No such device."}"#) }
+            return (200, #"{"device":{"id":"dev_1","name":"Studio"}}"#)
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubHTTP.self]
+        let hub = HubClient(link: HubLink(url: URL(string: "http://hub.test")!, clientId: "c"), secret: "s", http: URLSession(configuration: config))
+        try await hub.rename("dev_1", to: "Studio")
+        try await hub.forget("dev_1")
+        do { try await hub.forget("gone"); XCTFail("expected refusal") } catch SetupError.refused(let why) { XCTAssertEqual(why, "No such device.") }
+        let calls = seen.filter { $0.path != "/bot/v1/auth/token" }
+        XCTAssertEqual(calls.map { "\($0.method) \($0.path)" }, ["PATCH /bot/v1/charm/devices/dev_1", "DELETE /bot/v1/charm/devices/dev_1", "DELETE /bot/v1/charm/devices/gone"])
+        XCTAssertEqual(calls[0].auth, "Bearer tok")
+        XCTAssertEqual(calls[0].body, #"{"name":"Studio"}"#)
+    }
+}
+
+private final class StubHTTP: URLProtocol {
+    static var handle: ((URLRequest) -> (Int, String))?
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let (status, body) = Self.handle?(request) ?? (500, "{}")
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["content-type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

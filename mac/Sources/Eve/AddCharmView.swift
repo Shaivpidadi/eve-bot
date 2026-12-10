@@ -100,8 +100,10 @@ struct AddCharmView: View {
     var finding: some View {
         VStack(spacing: 14) {
             Header(title: "Looking for your charm", detail: "Bring it close, with “Set up with eve” on its screen.")
-            if let notice = flow.notice {
-                Label(notice, systemImage: "clock").font(.callout).foregroundStyle(Theme.warn).frame(maxWidth: .infinity, alignment: .leading).card(padding: 12)
+            if flow.retryAt != nil && !snapshotting {
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in noticeCard(flow.waitNotice(at: ctx.date)) }
+            } else {
+                noticeCard(flow.waitNotice())
             }
             ForEach(flow.nearby) { charm in
                 Button { flow.choose(charm) } label: {
@@ -125,6 +127,12 @@ struct AddCharmView: View {
                     .font(.callout).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             }
             .font(.callout).tint(Theme.accent)
+        }
+    }
+
+    @ViewBuilder private func noticeCard(_ text: String?) -> some View {
+        if let text {
+            Label(text, systemImage: "clock").font(.callout.monospacedDigit()).foregroundStyle(Theme.warn).frame(maxWidth: .infinity, alignment: .leading).card(padding: 12)
         }
     }
 

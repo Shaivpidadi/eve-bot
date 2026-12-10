@@ -18,6 +18,8 @@ enum Snapshots {
             ("home", AnyView(HomeView().environmentObject(AppModel().showing(charms)).frame(width: 560, height: 620))),
             ("home-empty", AnyView(HomeView().environmentObject(AppModel().showing([])).frame(width: 560, height: 620))),
             ("add-find", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby)) {})),
+            ("add-find-wait", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .finding, nearby: nearby).waiting(27)) {})),
+            ("charm-menu", AnyView(CharmMenu(charm: charms[0], close: {}, onForget: {}).environmentObject(AppModel().showing(charms, hub: hub)).background(Theme.card))),
             ("add-code", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .code).typed("4030")) {})),
             ("add-wifi", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi, networks: networks)) {})),
             ("add-wifi-none", AnyView(AddCharmView(flow: AddCharmFlow(hub: hub, showing: .wifi)) {})),

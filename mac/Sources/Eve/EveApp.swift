@@ -175,9 +175,21 @@ extension HubCharm {
 
 /// A charm as a card: its name and whether it is awake; its board ID on hover, for support.
 struct CharmRow: View {
+    @EnvironmentObject var model: AppModel
     let charm: HubCharm
+    @State private var open = false
+    @State private var confirming = false
 
     var body: some View {
+        Button { open = true } label: { card }.buttonStyle(.plain)
+            .popover(isPresented: $open, arrowEdge: .bottom) { CharmMenu(charm: charm, close: { open = false }, onForget: { confirming = true }) }
+            .alert("Forget \(charm.name)?", isPresented: $confirming) {
+                Button("Forget", role: .destructive) { Task { await model.forget(charm) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("It will stop talking to your hub and need setting up again.") }
+    }
+
+    private var card: some View {
         HStack(spacing: 14) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10, style: .continuous).fill(charm.online ? Theme.accentSoft : Theme.edge.opacity(0.05)).frame(width: 40, height: 40)
@@ -197,7 +209,7 @@ struct CharmRow: View {
                     .help(charm.charging ? "Charging, as it last said" : "Battery, as it last said")
             }
         }
-        .card(padding: 14)
+        .card(padding: 14).contentShape(Rectangle())
         .help("Board \(charm.deviceId)")
     }
 
@@ -205,5 +217,54 @@ struct CharmRow: View {
         if charm.online { return "Awake" }
         guard let seen = charm.connectedAt else { return "Hasn't checked in yet" }
         return "Last seen " + RelativeDateTimeFormatter().localizedString(for: seen, relativeTo: Date())
+    }
+}
+
+/// Actions for one charm: rename it, jump to Voice or Devices in the console, or forget it.
+struct CharmMenu: View {
+    @EnvironmentObject var model: AppModel
+    @Environment(\.openURL) private var openURL
+    let charm: HubCharm
+    let close: () -> Void
+    let onForget: () -> Void
+    @State private var name: String
+    @State private var busy = false
+    @State private var problem: String?
+
+    init(charm: HubCharm, close: @escaping () -> Void, onForget: @escaping () -> Void) {
+        self.charm = charm; self.close = close; self.onForget = onForget; _name = State(initialValue: charm.name)
+    }
+
+    var changed: Bool { let c = name.trimmingCharacters(in: .whitespacesAndNewlines); return !c.isEmpty && c != charm.name }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Name").font(.caption.weight(.semibold)).foregroundStyle(Theme.dim)
+            HStack(spacing: 8) {
+                TextField("Charm", text: $name).textFieldStyle(.plain).padding(9)
+                    .background(Theme.canvas, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.edge.opacity(0.08), lineWidth: 1))
+                    .onSubmit(save)
+                Button("Save", action: save).buttonStyle(PillButtonStyle(prominent: false)).disabled(!changed || busy)
+            }
+            if let problem { Text(problem).font(.caption).foregroundStyle(Theme.problem) }
+            Divider()
+            if let hub = model.hub {
+                row("Voice", "waveform") { close(); openURL(hub.link.consoleURL(area: "Voice")) }
+                row("Open in console", "arrow.up.right.square") { close(); openURL(hub.link.consoleURL(area: "Devices")) }
+            }
+            row("Forget charm", "trash", Theme.problem) { close(); onForget() }
+        }
+        .padding(14).frame(width: 280, alignment: .leading)
+    }
+
+    private func row(_ title: String, _ icon: String, _ tint: Color = .primary, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).foregroundStyle(tint).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 3).contentShape(Rectangle()) }.buttonStyle(.plain)
+    }
+
+    private func save() {
+        guard changed, !busy else { return }
+        busy = true; problem = nil
+        Task { problem = await model.rename(charm, to: name); busy = false; if problem == nil { close() } }
     }
 }

@@ -29,6 +29,13 @@ public struct HubLink: Codable, Equatable, Sendable {
         return parts.string!
     }
 
+    /// The console in the browser, optionally open to one Settings tab ("Devices", "Voice").
+    public func consoleURL(area: String? = nil) -> URL {
+        var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+        parts.path = "/bot"; parts.query = nil; parts.fragment = area.map { "settings/\($0)" }
+        return parts.url!
+    }
+
     /// This Mac's IPv4 address on its home network, where a charm on the same Wi-Fi reaches it: a private
     /// address on Wi-Fi or Ethernet (en*), not a VPN's (utun, 100.64/10) or a link-local one.
     public static func lanAddress() -> String? {
@@ -121,6 +128,18 @@ public final class HubClient: @unchecked Sendable {
         }
     }
 
+    /// Renames a paired charm on the hub.
+    public func rename(_ id: String, to name: String) async throws {
+        let answer = try await post("/bot/v1/charm/devices/\(id)", ["name": name], method: "PATCH", token: try await token())
+        guard answer.status == 200 else { throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)") }
+    }
+
+    /// Removes a paired charm from the hub; it will need setting up again.
+    public func forget(_ id: String) async throws {
+        let answer = try await post("/bot/v1/charm/devices/\(id)", nil, method: "DELETE", token: try await token())
+        guard answer.status == 200 else { throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)") }
+    }
+
     /// Asks until the charm has reached the hub and is paired, or the wait runs out.
     public func pairWhenReady(_ charm: CharmIdentity, name: String, wait: Duration = .seconds(90)) async throws -> PairResult {
         let clock = ContinuousClock(), deadline = clock.now + wait
@@ -137,12 +156,14 @@ public final class HubClient: @unchecked Sendable {
         }
     }
 
-    private func post(_ path: String, _ body: [String: Any], token: String?) async throws -> (status: Int, json: [String: Any]) {
+    private func post(_ path: String, _ body: [String: Any]?, method: String = "POST", token: String?) async throws -> (status: Int, json: [String: Any]) {
         var request = URLRequest(url: link.url.appending(path: path))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpMethod = method
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await http.data(for: request)
         return ((response as? HTTPURLResponse)?.statusCode ?? 0, (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
     }

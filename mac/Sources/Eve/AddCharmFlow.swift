@@ -24,6 +24,7 @@ final class AddCharmFlow: ObservableObject {
     @Published var wifiProblem: String?
     @Published var busy = false
     @Published var notice: String?
+    @Published var retryAt: Date?            // set after three wrong codes: counts down 30 s until a new code
     @Published var shakes = 0                // bumped on a wrong code: the boxes shake
 
     let hub: HubClient
@@ -44,8 +45,15 @@ final class AddCharmFlow: ObservableObject {
         ssid = networks.first?.ssid ?? ""
     }
 
-    /// For the snapshots: digits already typed.
+    /// For the snapshots: digits already typed, or waiting on a new code.
     func typed(_ digits: String) -> Self { code = digits; return self }
+    func waiting(_ seconds: TimeInterval) -> Self { retryAt = Date().addingTimeInterval(seconds); return self }
+
+    func waitNotice(at now: Date = Date()) -> String? {
+        guard let retryAt else { return notice }
+        let left = max(0, Int(ceil(retryAt.timeIntervalSince(now))))
+        return left > 0 ? "Three wrong codes. A new code in \(left) s." : "A new code should be on the charm now. Choose it when it appears."
+    }
 
     /// "PROV_eve_AABC" as the owner reads it: the last bytes of its address tell two charms apart.
     static func title(_ charm: NearbyCharm) -> String { "Charm " + charm.name.replacingOccurrences(of: "PROV_eve_", with: "") }
@@ -89,6 +97,7 @@ final class AddCharmFlow: ObservableObject {
         codeProblem = nil
         wifiProblem = nil
         notice = nil
+        retryAt = nil
         wrongCodes = 0
         step = .finding
         Task { await find() }
@@ -97,6 +106,7 @@ final class AddCharmFlow: ObservableObject {
     func choose(_ charm: NearbyCharm) {
         radio.stopScan()
         notice = nil
+        retryAt = nil
         chosen = charm
         wrongCodes = 0
         name = Self.title(charm)
@@ -146,7 +156,8 @@ final class AddCharmFlow: ObservableObject {
             session = nil
             nearby = []
             step = .finding
-            notice = "Three wrong codes: the charm shows a new one in 30 s. Choose it again then."
+            notice = nil
+            retryAt = Date().addingTimeInterval(30)
             await find()
         } catch {
             // After a third wrong code the charm drops the link and shows a new code in 30 s, advertising again.
@@ -210,6 +221,7 @@ final class AddCharmFlow: ObservableObject {
 
     func cancel() {
         work?.cancel()
+        retryAt = nil
         radio.stopScan()
         radio.disconnect()
     }
