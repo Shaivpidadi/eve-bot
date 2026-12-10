@@ -2809,10 +2809,10 @@ index 88b2d83..b392c6a 100644
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..a071d3c
+index 0000000..ea9a040
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,210 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -2945,22 +2945,53 @@ index 0000000..a071d3c
 +// Wi-Fi: the network it is on, and joining another through its own hotspot.
 +inline void WifiPage(lv_obj_t* p) {
 +    auto& wifi = WifiManager::GetInstance();
-+    std::string now = "Not connected";
-+    if (wifi.IsConnected()) {
-+        int rssi = wifi.GetRssi();
-+        now = wifi.GetSsid() + "\n" + (rssi >= -65 ? "Strong" : rssi >= -75 ? "Fair" : "Weak") + " signal, " + wifi.GetIpAddress();
-+    }
-+    lv_obj_t* icon = lv_label_create(p);
-+    lv_label_set_text(icon, wifi.IsConnected() ? MATERIAL_SYMBOLS_WIFI : MATERIAL_SYMBOLS_WIFI_OFF);
++    // A card: green when on a network (its name and signal), red when not.
++    bool on = wifi.IsConnected();
++    lv_obj_t* card = lv_obj_create(p);
++    lv_obj_remove_style_all(card);
++    lv_obj_set_size(card, LV_HOR_RES * 87 / 100, 104);
++    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 76);
++    lv_obj_set_style_radius(card, 24, 0);
++    lv_obj_set_style_bg_color(card, lv_color_hex(kTile), 0);
++    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
++    lv_obj_set_style_border_width(card, 1, 0);
++    lv_obj_set_style_border_color(card, lv_color_hex(kEdge), 0);
++    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_t* dot = lv_obj_create(card);
++    lv_obj_remove_style_all(dot);
++    lv_obj_set_size(dot, 52, 52);
++    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
++    lv_obj_set_style_bg_color(dot, lv_color_hex(on ? 0x0E2921 : 0x2E1216), 0);
++    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
++    lv_obj_align(dot, LV_ALIGN_LEFT_MID, 18, 0);
++    lv_obj_t* icon = lv_label_create(dot);
++    lv_label_set_text(icon, on ? MATERIAL_SYMBOLS_WIFI : MATERIAL_SYMBOLS_WIFI_OFF);
 +    lv_obj_set_style_text_font(icon, &font_material_symbols_30_4, 0);
-+    lv_obj_set_style_text_color(icon, lv_color_hex(kAccent), 0);
-+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 80);
-+    Text(p, now.c_str(), 124);
-+    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_LINK, "Join a network", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++    lv_obj_set_style_text_color(icon, lv_color_hex(on ? 0x34D399 : 0xFF5A5F), 0);
++    lv_obj_center(icon);
++    lv_obj_t* state = lv_label_create(card);
++    lv_label_set_text(state, on ? "CONNECTED" : "NOT CONNECTED");
++    lv_obj_set_style_text_font(state, &font_noto_sans_basic_16_4, 0);
++    lv_obj_set_style_text_color(state, lv_color_hex(on ? 0x34D399 : 0xFF5A5F), 0);
++    lv_obj_align(state, LV_ALIGN_TOP_LEFT, 86, 14);
++    lv_obj_t* name = lv_label_create(card);
++    lv_label_set_long_mode(name, LV_LABEL_LONG_DOT);
++    lv_obj_set_width(name, LV_HOR_RES * 87 / 100 - 104);
++    lv_label_set_text(name, on ? wifi.GetSsid().c_str() : "Join one below");
++    lv_obj_align(name, LV_ALIGN_TOP_LEFT, 86, 36);
++    if (on) {
++        int rssi = wifi.GetRssi();
++        lv_obj_t* sig = lv_label_create(card);
++        lv_label_set_text(sig, rssi >= -65 ? "Strong signal" : rssi >= -75 ? "Fair signal" : "Weak signal");
++        lv_obj_set_style_text_font(sig, &font_noto_sans_basic_16_4, 0);
++        lv_obj_set_style_text_color(sig, lv_color_hex(kDim), 0);
++        lv_obj_align(sig, LV_ALIGN_TOP_LEFT, 86, 66);
++    }
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_LINK, on ? "Change network" : "Join a network", LV_HOR_RES * 87 / 100, 64, [](lv_event_t*) {
 +        Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
 +    }, nullptr);
-+    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 220);
-+    Text(p, "It opens a hotspot: join it from your phone, and pick a network there.", 300, kDim);
++    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 200);
++    Text(p, "Shows a code to scan: join from your phone, and pick a network there.", 290, kDim);
 +}
 +
 +// One line of About: a name on the left, its value on the right.
@@ -2994,10 +3025,10 @@ index 0000000..a071d3c
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
 new file mode 100644
-index 0000000..5a32f5f
+index 0000000..89271d3
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_chat.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,116 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -3022,7 +3053,7 @@ index 0000000..5a32f5f
 +            history_.back().text += " ";
 +            history_.back().text += content;
 +            uint32_t n = list_ != nullptr ? lv_obj_get_child_count(list_) : 0;
-+            if (n > 0) lv_label_set_text(lv_obj_get_child(list_, n - 1), history_.back().text.c_str());
++            if (n > 0) lv_label_set_text(Words(lv_obj_get_child(list_, n - 1)), history_.back().text.c_str());
 +        } else if (history_.empty() || history_.back().user != user || history_.back().text != content) {
 +            history_.push_back({user, content});
 +            while (history_.size() > 20) history_.pop_front();
@@ -3076,14 +3107,41 @@ index 0000000..5a32f5f
 +    lv_obj_t* list_ = nullptr;   // the open sheet's list, filled as it talks
 +    bool turn_ = true;
 +
++    // A line as a bubble: yours on the right in purple, eve's on the left in grey; a centred note bare.
 +    static void Line(lv_obj_t* list, const char* text, uint32_t color, lv_text_align_t align) {
-+        lv_obj_t* l = lv_label_create(list);
-+        lv_obj_set_width(l, LV_PCT(100));
++        lv_obj_t* row = lv_obj_create(list);
++        lv_obj_remove_style_all(row);
++        lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
++        lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(row, align == LV_TEXT_ALIGN_RIGHT ? LV_FLEX_ALIGN_END : align == LV_TEXT_ALIGN_CENTER ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
++        lv_obj_t* b = lv_obj_create(row);
++        lv_obj_remove_style_all(b);
++        lv_obj_set_size(b, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
++        lv_obj_set_style_max_width(b, LV_PCT(84), 0);
++        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
++        if (align != LV_TEXT_ALIGN_CENTER) {
++            bool mine = align == LV_TEXT_ALIGN_RIGHT;
++            lv_obj_set_style_pad_hor(b, 14, 0);
++            lv_obj_set_style_pad_ver(b, 9, 0);
++            lv_obj_set_style_radius(b, 18, 0);
++            lv_obj_set_style_bg_color(b, lv_color_hex(mine ? 0x221B38 : 0x121318), 0);
++            lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
++            lv_obj_set_style_border_width(b, 1, 0);
++            lv_obj_set_style_border_color(b, lv_color_hex(mine ? 0x3B2F66 : 0x262934), 0);
++            color = 0xF4F5F8;
++        }
++        lv_obj_t* l = lv_label_create(b);
++        lv_obj_set_width(l, LV_SIZE_CONTENT);
++        lv_obj_set_style_max_width(l, LV_HOR_RES * 84 / 100 * 84 / 100 - 28, 0);
 +        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
 +        lv_label_set_text(l, text);
++        lv_obj_set_style_text_font(l, &font_noto_sans_basic_16_4, 0);
 +        lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
-+        lv_obj_set_style_text_align(l, align, 0);
 +    }
++    static lv_obj_t* Words(lv_obj_t* row) { return lv_obj_get_child(lv_obj_get_child(row, 0), 0); }
 +};
 +
 +}  // namespace muse
@@ -3179,10 +3237,10 @@ index 0000000..584f107
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..00f0b62
+index 0000000..72e280c
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,204 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -3330,18 +3388,25 @@ index 0000000..00f0b62
 +        lv_obj_t* p = Sheet(lv_layer_top(), "Apps");
 +        lv_obj_t* grid = lv_obj_create(p);
 +        lv_obj_remove_style_all(grid);
-+        lv_obj_set_size(grid, 2 * 128 + 20, 3 * 100 + 2 * 12);
-+        lv_obj_align(grid, LV_ALIGN_CENTER, 0, 24);
-+        lv_obj_set_flex_flow(grid, LV_FLEX_FLOW_ROW_WRAP);
-+        lv_obj_set_style_pad_row(grid, 12, 0);
-+        lv_obj_set_style_pad_column(grid, 20, 0);
++        lv_obj_set_size(grid, 320, 322);
++        lv_obj_align(grid, LV_ALIGN_TOP_MID, 0, 72);
 +        lv_obj_remove_flag(grid, LV_OBJ_FLAG_CLICKABLE);
 +        lv_obj_remove_flag(grid, LV_OBJ_FLAG_SCROLLABLE);
-+        Button(grid, MATERIAL_SYMBOLS_CHAT_BUBBLE, "Chat", 128, 100, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_SETTINGS, "Settings", 128, 100, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_WIFI, "Wi-Fi", 128, 100, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_INFO, "About", 128, 100, OnApp, this);
-+        Button(grid, MATERIAL_SYMBOLS_MIC, "Notes", 128, 100, OnApp, this);
++        // Meeting notes leads, as a wide red card; the four apps under it. Made in this order (a tile's index is its app).
++        static const int x[] = {0, 167, 0, 167}, y[] = {106, 106, 218, 218};
++        const char* icons[] = {MATERIAL_SYMBOLS_CHAT_BUBBLE, MATERIAL_SYMBOLS_SETTINGS, MATERIAL_SYMBOLS_WIFI, MATERIAL_SYMBOLS_INFO};
++        const char* names[] = {"Chat", "Settings", "Wi-Fi", "About"};
++        for (int i = 0; i < 4; i++) lv_obj_set_pos(Button(grid, icons[i], names[i], 153, 104, OnApp, this), x[i], y[i]);
++        lv_obj_t* notes = Button(grid, MATERIAL_SYMBOLS_MIC, "Meeting notes", 320, 92, OnApp, this);
++        lv_obj_set_style_bg_color(notes, lv_color_hex(0x1A1214), 0);
++        lv_obj_set_style_border_color(notes, lv_color_hex(0x7A2A28), 0);
++        lv_obj_set_style_text_color(lv_obj_get_child(notes, 0), lv_color_hex(0xFF3B30), 0);
++        lv_obj_align(lv_obj_get_child(notes, 1), LV_ALIGN_LEFT_MID, 64, -11);
++        lv_obj_t* hint = lv_label_create(notes);
++        lv_label_set_text(hint, "Tap to start recording");
++        lv_obj_set_style_text_font(hint, &font_noto_sans_basic_16_4, 0);
++        lv_obj_set_style_text_color(hint, lv_color_hex(kDim), 0);
++        lv_obj_align(hint, LV_ALIGN_LEFT_MID, 64, 14);
 +        return p;
 +    }
 +
@@ -3845,7 +3910,7 @@ index 0000000..5314efd
 +}  // namespace muse_setup
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 new file mode 100644
-index 0000000..5b65435
+index 0000000..6a49dbd
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_sheet.h
 @@ -0,0 +1,149 @@
@@ -3876,7 +3941,7 @@ index 0000000..5b65435
 +    ~Quiet() { lv_display_enable_invalidation(d, true); }
 +};
 +
-+constexpr uint32_t kSheet = 0x0B0B10, kAccent = 0xB79CFF, kDim = 0x8C8A99, kText = 0xEDEBF5, kReply = 0xD8D2FF;
++constexpr uint32_t kSheet = 0x000000, kAccent = 0xB79CFF, kDim = 0x8C8A99, kText = 0xEDEBF5, kReply = 0xD8D2FF;
 +
 +// Sheets wipe in from an edge: what is on them stays put, and each frame
 +// draws only the strip the edge passed over. A sliding sheet redraws the
