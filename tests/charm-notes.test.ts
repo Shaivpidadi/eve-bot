@@ -1,8 +1,12 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
-import { notesMessage, NotesRecorder } from "../agent/lib/charm/notes";
+import { notesMessage, NotesRecorder, speechDetector } from "../agent/lib/charm/notes";
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
 import type { CharmTimers } from "../agent/lib/charm/types";
+import type { Meter } from "../agent/lib/charm/vad";
 
 const fakeTimers = (): CharmTimers => ({
   now: () => 1_000,
@@ -112,6 +116,47 @@ describe("NotesRecorder", () => {
     expect(recorder.seconds).toBe(0);
     expect(await recorder.finish()).toBe("c1");
     expect(calls).toBe(1);
+  });
+
+  it("skips silent chunks without transcribing them, while still counting them toward seconds", async () => {
+    const seen: number[] = [];
+    const recorder = new NotesRecorder({
+      timers: fakeTimers(),
+      chunkPackets: 10,
+      speech: (packets) => packets.some((p) => p[1]! >= 10),
+      transcribe: async (ogg) => (seen.push(packetsFromOgg(ogg).packets[0]![1]!), "spoke"),
+    });
+    for (let i = 0; i < 20; i += 1) recorder.push(pkt(i));
+    expect(recorder.seconds).toBe(1);   // 20 × 60 ms = 1.2 s, both chunks counted
+    expect(await recorder.finish()).toBe("spoke");
+    expect(seen).toEqual([10]);
+  });
+});
+
+describe("speechDetector", () => {
+  it("uses SILK voice flags first, even before a meter loads", () => {
+    const silk = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    const detect = speechDetector(() => null);
+    expect(detect(silk.slice(0, 20))).toBe(false);
+    expect(detect(silk.slice(25, 45))).toBe(true);
+  });
+
+  it("falls back to speech while meter is null, then gates non-SILK chunks at floor + 6 dB with >= 2 packets", () => {
+    let meter: Meter | null = null;
+    const detect = speechDetector(() => meter);
+    const celt = (n: number) => Array.from({ length: n }, (_, i) => new Uint8Array([0xbb, i & 0xff, 2]));
+    expect(detect(celt(5))).toBe(true);   // meter not loaded yet: send it
+
+    const levels = (arr: number[]): Meter => {
+      let at = 0;
+      return () => arr[at++] ?? -56;
+    };
+    meter = levels([-56, -56, -56, -56, -56]);
+    expect(detect(celt(5))).toBe(false);  // steady quiet room sets floor = -56
+    meter = levels([-56, -30, -56, -56, -56]);
+    expect(detect(celt(5))).toBe(false);  // single click (< 2 packets) is dropped
+    meter = levels([-56, -49, -49, -56, -56]);
+    expect(detect(celt(5))).toBe(true);   // +7 dB above -56 floor (>= 6 dB) for 2 packets
   });
 });
 

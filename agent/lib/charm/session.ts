@@ -2,7 +2,7 @@ import { captionFor, darkTheme, emotion, encodeServerMessage, parseDeviceMessage
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
-import { NotesRecorder, notesMessage } from "./notes";
+import { NotesRecorder, notesMessage, speechDetector } from "./notes";
 import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
@@ -379,7 +379,12 @@ export class CharmSession {
     this.endpointer = null;
     this.packets = [];
     this.disarm();   // a meeting takes as long as it takes
-    this.notes = new NotesRecorder({ transcribe: (ogg, signal) => this.voice.transcribe(ogg, signal), timers: this.timers, report: (error) => this.report(error) });
+    this.notes = new NotesRecorder({
+      transcribe: (ogg, signal) => this.voice.transcribe(ogg, signal),
+      timers: this.timers,
+      speech: speechDetector(() => this.meter?.level ?? null),
+      report: (error) => this.report(error),
+    });
     this.trace("notes started");
     const beat = () => {
       this.notesAlive = this.timers.setTimeout(() => {

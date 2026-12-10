@@ -62,7 +62,9 @@ describe("CharmSession", () => {
     r.session.onText('{"type":"listen","state":"start","mode":"manual"}');
     r.session.onText('{"type":"notes","state":"start"}');
     expect(r.session.state).toBe("notes");
-    for (let i = 0; i < 600; i += 1) r.session.onBinary(new Uint8Array([0xf8, i & 0xff]));
+    // Real speech, round and round: a chunk with no voice in it is skipped, whenever the meter loads.
+    const speech = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
+    for (let i = 0; i < 600; i += 1) r.session.onBinary(speech[i % speech.length]!);
     r.session.onText('{"type":"listen","state":"start","mode":"manual"}');   // ignored: still the meeting
     await vi.advanceTimersByTimeAsync(65_000);
     expect(r.closed).toEqual([]);   // no idle close mid-meeting

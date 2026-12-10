@@ -1,5 +1,6 @@
 import { oggFromPackets } from "./ogg";
 import type { CharmTimers, CharmVoice } from "./types";
+import { voiceFlags, type Meter } from "./vad";
 
 /** 60 ms mono Opus packets at 16 kHz, 30 s per chunk, capped at 60 minutes. */
 const PACKET_MS = 60;
@@ -7,6 +8,10 @@ const DEFAULT_CHUNK_PACKETS = 500;
 const DEFAULT_MAX_PACKETS = 60_000;
 /** Chunks the speech model doubts were speech are dropped as meeting silence. */
 const NO_SPEECH_CUTOFF = 0.6;
+/** Gentler than Endpointer's 12 dB: a dropped chunk loses speech, an extra STT call is cheap. */
+const NOTES_SPEECH_DB = 6;
+const ROOM_DB = -45;
+const MIN_VOICED_PACKETS = 2;
 const DEFAULT_MAX_CHARS = 18_000;
 const MIDDLE_CUT = " […] ";
 
@@ -15,7 +20,39 @@ export interface NotesRecorderOptions {
   readonly timers: CharmTimers;
   readonly chunkPackets?: number;
   readonly maxPackets?: number;
+  /** Whether a flushed chunk holds speech; silent chunks skip transcription. */
+  readonly speech?: (packets: readonly Uint8Array[]) => boolean;
   readonly report?: (error: unknown) => void;
+}
+
+/**
+ * Tells whether a Notes chunk holds speech: SILK voice flags first, else loudness (dBFS)
+ * above a tracked room floor (+6 dB). Assumes speech until a meter is loaded (or if decode fails).
+ */
+export function speechDetector(getMeter: () => Meter | null): (packets: readonly Uint8Array[]) => boolean {
+  let floor: number | null = null;
+  return (packets) => {
+    if (packets.length === 0) return false;
+    const meter = getMeter();
+    let voiced = 0;
+    let measured = 0;
+    for (const packet of packets) {
+      const flags = voiceFlags(packet);
+      if (flags !== null) {
+        measured += 1;
+        if (flags.some((flag) => flag === 1)) voiced += 1;
+        continue;
+      }
+      if (meter === null) return true;
+      const db = meter(packet);
+      if (!Number.isFinite(db)) continue;
+      measured += 1;
+      const base = floor ?? Math.min(db, ROOM_DB);
+      floor = db < base ? db : base + (db - base) * 0.01;
+      if (db >= base + NOTES_SPEECH_DB) voiced += 1;
+    }
+    return measured === 0 || voiced >= MIN_VOICED_PACKETS;
+  };
 }
 
 /**
@@ -28,6 +65,7 @@ export class NotesRecorder {
   private readonly timers: CharmTimers;
   private readonly chunkPackets: number;
   private readonly maxPackets: number;
+  private readonly speech?: (packets: readonly Uint8Array[]) => boolean;
   private readonly report: (error: unknown) => void;
 
   private pending: Uint8Array[] = [];
@@ -42,6 +80,7 @@ export class NotesRecorder {
     this.timers = options.timers;
     this.chunkPackets = Math.max(1, options.chunkPackets ?? DEFAULT_CHUNK_PACKETS);
     this.maxPackets = Math.max(0, options.maxPackets ?? DEFAULT_MAX_PACKETS);
+    this.speech = options.speech;
     this.report = options.report ?? (() => undefined);
   }
 
@@ -76,6 +115,7 @@ export class NotesRecorder {
     if (this.pending.length === 0) return;
     const packets = this.pending;
     this.pending = [];
+    if (this.speech !== undefined && !this.speech(packets)) return;
     const ogg = oggFromPackets(packets, { frameMs: PACKET_MS });
     this.chain = this.chain.then(async () => {
       const text = await this.transcribeChunk(ogg);
