@@ -108,8 +108,17 @@ export function captionFor(name: string): string | null {
   return captions[tool] ?? null;
 }
 
-/** The `llm` face for a mood: the emoji is what the firmware shows. */
-export const EMOTIONS = { neutral: "😶", happy: "🙂", thinking: "🤔", sad: "😔", surprised: "😲" } as const;
+/** The `llm` face for a mood: the firmware matches the name (`emotion`). */
+export const EMOTIONS = {
+  neutral: "😶",
+  happy: "🙂",
+  thinking: "🤔",
+  sad: "😔",
+  surprised: "😲",
+  loving: "😍",
+  sparkle: "✨",
+  overwhelmed: "😵‍💫",
+} as const;
 export type Emotion = keyof typeof EMOTIONS;
 
 export const serverHello = (): ServerMessage => ({ type: "hello", transport: "websocket", audio_params: SERVER_AUDIO });

@@ -46,6 +46,7 @@ describe("server messages", () => {
   it("build subtitles, faces and alerts the firmware shows", () => {
     expect(JSON.parse(encodeServerMessage({ type: "tts", state: "sentence_start", text: "Claude · Two meetings." }, "s"))).toMatchObject({ type: "tts", state: "sentence_start", text: "Claude · Two meetings." });
     expect(emotion("thinking")).toEqual({ type: "llm", emotion: "thinking", text: "🤔" });
+    expect([emotion("loving"), emotion("sparkle"), emotion("overwhelmed")]).toMatchObject([{ emotion: "loving" }, { emotion: "sparkle" }, { emotion: "overwhelmed" }]);
     expect(JSON.parse(encodeServerMessage({ type: "alert", status: "Job done", message: "Report ready", emotion: "happy" }, "s"))).toMatchObject({ type: "alert", status: "Job done" });
   });
 

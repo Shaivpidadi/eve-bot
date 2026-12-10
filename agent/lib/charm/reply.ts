@@ -13,6 +13,8 @@ export interface Reply {
   /** Whether the turn called any tool, and what it said: a reply that acted on nothing is checked (see CharmHub.followThrough). */
   readonly acted?: boolean;
   readonly said?: string;
+  /** What was said after the last tool call, when any text followed it (skips pre-tool preamble). */
+  readonly final?: string;
 }
 
 /** The engine as the screen shows it: "nemotron-3.5-super-vl:free" is "Nemotron", "Claude" stays. */
@@ -55,6 +57,7 @@ export async function followReply(input: {
   let ask: CharmAsk | null = null;
   let acted = false;
   let said = "";
+  let afterCalls = "";
   const follow = new AbortController();
   const stopFollowing = () => follow.abort();
   input.signal.addEventListener("abort", stopFollowing, { once: true });
@@ -76,10 +79,12 @@ export async function followReply(input: {
       else if (event.kind === "ask") ask = event.ask;
       else if (event.kind === "call") {
         acted = true;
+        afterCalls = "";
         if (event.name !== undefined && said === "") input.calling?.(event.name);
       }
       else if (event.kind === "text") {
         said += event.delta;
+        afterCalls += event.delta;
         await sayAll(stream.push(event.delta));
       }
       else break;
@@ -96,5 +101,6 @@ export async function followReply(input: {
     return { end: "handed-off", ask: null };
   }
   await sayAll(stream.flush());
-  return { end: "done", ask, acted: acted || ask !== null, said };
+  const final = afterCalls.trim();
+  return { end: "done", ask, acted: acted || ask !== null, said, ...(acted && final !== "" ? { final } : {}) };
 }

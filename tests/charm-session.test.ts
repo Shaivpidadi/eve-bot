@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
-import { APOLOGY, CharmSession, NOTES_START, noteSummary } from "../agent/lib/charm/session";
+import { APOLOGY, CharmSession, NOTES_START, moodForWords, noteSummary } from "../agent/lib/charm/session";
 import { LIMITS, realTimers, type CharmHub, type HubEvent } from "../agent/lib/charm/types";
 
 /** The charm session state machine (plan C1.4), on fake timers with a fake socket, voice and hub. */
@@ -81,12 +81,14 @@ describe("CharmSession", () => {
     expect(savedAt).toBeGreaterThan(-1);
     expect(savedAt).toBeLessThan(stopAt);
     expect(r.texts[savedAt]).toMatchObject({ type: "notes", state: "saved", seconds: 36, summary: "Saved." });
+    expect(r.texts[savedAt + 1]).toMatchObject({ type: "llm", emotion: "sparkle" });
   });
 
   it("sends notes saved/empty/failed outcomes, skips HQ on empty stop or close, and never sends failed on abort", async () => {
-    expect(noteSummary("Saved \u2014 Release 2.4 ships Friday. Second sentence.")).toBe("Release 2.4 ships Friday.");
+    expect(noteSummary("Saving your note now. Saved \u2014 the launch moves to Friday.")).toBe("The launch moves to Friday.");
+    expect(noteSummary("Saved - release 2.4 ships Friday.")).toBe("Release 2.4 ships Friday.");
     expect(noteSummary(`Saved: ${"word ".repeat(30)}end.`).length).toBeLessThanOrEqual(90);
-    expect(noteSummary(`Saved: ${"word ".repeat(30)}end.`)).toMatch(/\.\.\.$/);
+    expect(noteSummary(`Saved: ${"word ".repeat(30)}end.`)).toMatch(/^Word .*\.\.\.$/);
 
     const speech = packetsFromOgg(new Uint8Array(readFileSync(join(__dirname, "fixtures", "charm", "noise-speech-noise-16k-60ms.ogg")))).packets;
     const run = async (opts: { words?: string; hub?: CharmHub; packets?: Uint8Array[]; end: "stop" | "abort" | "close" }) => {
@@ -103,6 +105,16 @@ describe("CharmSession", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       return r;
     };
+
+    // Saved with pre-tool preamble: uses text after the last tool call, last sentence, capitalised.
+    const preambleHub = replying([
+      { kind: "text", delta: "Saving your note now - launch moving to Friday, Sam on the blog post" },
+      { kind: "call", name: "write_file" },
+      { kind: "text", delta: "Saved \u2014 the launch moves to Friday." },
+      { kind: "done" },
+    ]);
+    const saved = await run({ hub: preambleHub, words: "launch moves to friday", packets: speech, end: "stop" });
+    expect(saved.texts).toContainEqual(expect.objectContaining({ type: "notes", state: "saved", summary: "The launch moves to Friday." }));
 
     // Empty stop: sends state "empty", skips HQ and TTS completely.
     const askedEmpty: string[] = [];
@@ -155,12 +167,48 @@ describe("CharmSession", () => {
     };
     const r = rig({ hub: slow });
     await talk(r);
-    const thinking = () => r.texts.filter((t) => t.type === "llm" && t.emotion === "thinking").length;
-    const first = thinking();
+    const working = () => r.texts.filter((t) => t.type === "llm" && (t.emotion === "thinking" || t.emotion === "overwhelmed")).length;
+    const first = working();
     await vi.advanceTimersByTimeAsync(95_000);
-    expect(thinking() - first).toBe(3);   // at 30, 60 and 90 s
+    expect(working() - first).toBe(4);   // overwhelmed at 15 s, then nudges at 30, 60 and 90 s
+    expect(r.texts.filter((t) => t.type === "llm" && t.emotion === "overwhelmed")).toHaveLength(4);
     await vi.advanceTimersByTimeAsync(40_000);
-    expect(thinking() - first).toBe(3);   // none once it answered
+    expect(working() - first).toBe(4);   // none once it answered
+    expect(r.texts.at(-1)).toMatchObject({ type: "llm", emotion: "sparkle" });
+  });
+
+  it("sends loving on praise, overwhelmed on stress or 3+ tools, and sparkle after a hard turn", async () => {
+    expect(moodForWords("Thank you so much!")).toBe("loving");
+    expect(moodForWords("No thanks, I'm good.")).toBeNull();
+    expect(moodForWords("Thanks, but that's wrong.")).toBeNull();
+    expect(moodForWords("I'm so overwhelmed with too many meetings.")).toBe("overwhelmed");
+    expect(moodForWords("Not stressed at all.")).toBeNull();
+
+    const praised = rig({ words: "Thanks, you're awesome!" });
+    await talk(praised);
+    expect(praised.texts.slice(-2)).toMatchObject([{ type: "tts", state: "stop" }, { type: "llm", emotion: "loving" }]);
+
+    const brushedOff = rig({ words: "No thanks." });
+    await talk(brushedOff);
+    expect(brushedOff.texts.some((t) => t.type === "llm" && t.emotion === "loving")).toBe(false);
+
+    const stressed = rig({ words: "I'm so stressed out today." });
+    await talk(stressed);
+    expect(stressed.texts.slice(-2)).toMatchObject([{ type: "tts", state: "stop" }, { type: "llm", emotion: "overwhelmed" }]);
+
+    const busy = rig({
+      hub: replying([
+        { kind: "call", name: "web_search" },
+        { kind: "call", name: "read_file" },
+        { kind: "call", name: "write_file" },
+        { kind: "text", delta: "All done." },
+        { kind: "done" },
+      ]),
+    });
+    await talk(busy);
+    const faces = busy.texts.filter((t) => t.type === "llm").map((t) => t.emotion);
+    expect(faces).toEqual(["thinking", "overwhelmed", "sparkle"]);
+    expect(busy.texts.slice(-2)).toMatchObject([{ type: "tts", state: "stop" }, { type: "llm", emotion: "sparkle" }]);
   });
 
   it("answers hello with our audio, ignores everything before it, and closes a socket that never says hello", async () => {

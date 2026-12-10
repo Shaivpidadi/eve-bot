@@ -15,13 +15,32 @@ export const OKAY = "Okay.";
 /** "Take notes", "start taking meeting notes", "could you take some notes": the charm records the meeting instead. */
 export const NOTES_START = /^(?:(?:hey|ok|okay|can you|could you|please|now)[\s,]+)*(?:start|take|begin)\s+(?:taking\s+)?(?:the\s+|some\s+|meeting\s+|my\s+)*notes?\b/i;
 
-/** One short line for the charm's "Notes saved" card: first sentence, without a leading "Saved -", clipped at a word. */
+/** How long a turn may stay thinking before the face switches from thinking to overwhelmed (ms). */
+export const OVERWHELMED_MS = 15_000;
+const OVERWHELMED_CALLS = 3;
+
+const PRAISE = /\b(?:thanks?|thank you|thx|love you|love this|good job|great job|nice job|nice work|well done|awesome|amazing|you'?re the best|you rock|appreciate (?:it|you))\b/i;
+const NOT_PRAISE = /\bno,?\s+thanks?\b|\bno,?\s+thank you\b|\b(?:thanks?|thank you)[,.\s]+(?:but|however|though)\b|\b(?:not|don'?t|never)\s+(?:a\s+)?(?:love|good job|great job|awesome|amazing)\b/i;
+const STRESSED = /\b(?:overwhelmed|stressed(?:\s+out)?|drowning|so much to do|too many meetings|exhausted|burn(?:ed|t) out|crazy day|swamped|freaking out)\b/i;
+const NOT_STRESSED = /\b(?:not|never|no longer)\s+(?:feeling\s+)?(?:overwhelmed|stressed|exhausted|swamped|burn(?:ed|t) out)\b/i;
+
+/** Mood implied by what the person said ("loving" for thanks/praise, "overwhelmed" for stress), or null. */
+export function moodForWords(words: string): "loving" | "overwhelmed" | null {
+  if (PRAISE.test(words) && !NOT_PRAISE.test(words)) return "loving";
+  if (STRESSED.test(words) && !NOT_STRESSED.test(words)) return "overwhelmed";
+  return null;
+}
+
+/** One short line for the charm's "Notes saved" card: last sentence, without a leading "Saved -", capitalised, clipped at a word. */
 export function noteSummary(reply: string | null | undefined, max = 90): string {
-  const cleaned = (reply ?? "").trim().replace(/\s+/g, " ").replace(/^saved\s*(?:[\u2014\u2013:-]+\s*)/i, "");
-  if (cleaned === "") return "";
-  const first = cleaned.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? cleaned;
-  if (first.length <= max) return first;
-  const cut = first.slice(0, max - 3);
+  const text = (reply ?? "").trim().replace(/\s+/g, " ");
+  if (text === "") return "";
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const last = (sentences.at(-1) ?? text).replace(/^saved\s*(?:[\u2014\u2013:-]+\s*)/i, "").trim();
+  if (last === "") return "";
+  const titled = last[0]!.toUpperCase() + last.slice(1);
+  if (titled.length <= max) return titled;
+  const cut = titled.slice(0, max - 3);
   const space = cut.lastIndexOf(" ");
   return `${(space > 20 ? cut.slice(0, space) : cut).replace(/[,;:\s-]+$/, "")}...`;
 }
@@ -264,12 +283,21 @@ export class CharmSession {
       return this.speaker.say(sentence, turn.signal, subtitle);
     };
     // The board hangs up after 120 s with nothing from here (stock firmware): a long job, or a meeting's
-    // transcript still being made, keeps it with the thinking face again.
+    // transcript still being made, keeps it with the thinking (or overwhelmed) face.
     let alive: unknown = null;
+    let heavyTimer: unknown = null;
+    let heavy = false;
+    let calls = 0;
+    let endMood: "loving" | "sparkle" | "overwhelmed" | null = null;
+    const markHeavy = () => {
+      if (heavy || this.turn !== turn || turn.signal.aborted || this.state !== "thinking") return;
+      heavy = true;
+      this.send(emotion("overwhelmed"));
+    };
     const nudge = () => {
       alive = this.timers.setTimeout(() => {
         if (this.turn !== turn || turn.signal.aborted) return;
-        if (this.state === "thinking") this.send(emotion("thinking"));
+        if (this.state === "thinking") this.send(emotion(heavy ? "overwhelmed" : "thinking"));
         nudge();
       }, LIMITS.nudgeMs);
     };
@@ -311,6 +339,7 @@ export class CharmSession {
       }
       if (tap === undefined && note === undefined) this.send({ type: "stt", text: words });
       this.send(emotion("thinking"));
+      heavyTimer = this.timers.setTimeout(markHeavy, OVERWHELMED_MS);
       // An approval waiting in the room comes first: a new request would only queue behind it, the charm thinking for minutes.
       const asked = note !== undefined ? null : (this.pending ?? (await this.waiting().catch(() => [] as readonly CharmAsk[])).at(-1) ?? null);
       // A bare "yes, approved" with nothing waiting (it was settled, or the hub did not say in time) is never sent as a new message:
@@ -331,13 +360,20 @@ export class CharmSession {
       }
       // While it works, the charm shows what on: "Checking your Mac…" over the thinking dot.
       const calling = (tool: string) => {
+        calls += 1;
+        if (calls >= OVERWHELMED_CALLS) markHeavy();
         const text = captionFor(tool);
         if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
       };
       const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
       if (note !== undefined && !turn.signal.aborted && reply.end === "done") {
-        const summary = noteSummary(reply.said);
+        const summary = noteSummary(reply.final ?? reply.said);
         this.send({ type: "notes", state: "saved", seconds: note.seconds, ...(summary !== "" ? { summary } : {}) });
+        this.send(emotion("sparkle"));
+      } else if (note === undefined && tap === undefined && !turn.signal.aborted && reply.end === "done" && reply.ask === null) {
+        const heardMood = moodForWords(words);
+        const hard = heavy || calls >= OVERWHELMED_CALLS || this.timers.now() - (marks.heard ?? marks.start) >= OVERWHELMED_MS;
+        endMood = heardMood === "loving" ? "loving" : hard ? "sparkle" : heardMood;
       }
       // The voice failed: the face shows no conversation, so the answer goes up as an alert, or it would be missed.
       if (this.speaker.silent && !turn.signal.aborted && (reply.said ?? "").trim() !== "") {
@@ -366,6 +402,7 @@ export class CharmSession {
       }
     } finally {
       this.timers.clearTimeout(alive);
+      this.timers.clearTimeout(heavyTimer);
       // The last sentence plays out before the turn ends (a cut turn has already stopped it).
       if (this.turn === turn && !this.again && !turn.signal.aborted) await this.speaker.finish();
       this.timed(marks, tap !== undefined ? "a tap" : `${packets.length} packets`);
@@ -379,6 +416,7 @@ export class CharmSession {
         this.againUntil = null;
         this.wake = null;   // the next press may come without a wake word: an old one is not taken off its words
         this.speaker.stop();
+        if (endMood !== null && !turn.signal.aborted) this.send(emotion(endMood));
         this.replied = marks.sentence !== undefined;   // only after something said is the next listen a follow-up
         this.toIdle();
         this.afterTurn();
