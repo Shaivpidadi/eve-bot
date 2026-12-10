@@ -25,6 +25,94 @@ describe("NotesRecorder", () => {
     expect(await recorder.finish()).toBe("chunk-1 chunk-2");
     expect(sizes).toEqual([500, 12]);
   });
+
+  it("transcribes one chunk at a time and keeps spoken order even when earlier chunks are slower", async () => {
+    let active = 0;
+    let maxActive = 0;
+    const started: number[] = [];
+    const delays = [40, 5, 1];
+    const recorder = new NotesRecorder({
+      timers: fakeTimers(),
+      chunkPackets: 2,
+      transcribe: async (ogg) => {
+        const first = packetsFromOgg(ogg).packets[0]![1]!;
+        const index = started.length;
+        started.push(first);
+        maxActive = Math.max(maxActive, ++active);
+        await new Promise((resolve) => setTimeout(resolve, delays[index] ?? 0));
+        active -= 1;
+        return `part-${first}`;
+      },
+    });
+    for (let i = 0; i < 6; i += 1) recorder.push(pkt(i));
+    expect(await recorder.finish()).toBe("part-0 part-2 part-4");
+    expect(maxActive).toBe(1);
+    expect(started).toEqual([0, 2, 4]);
+  });
+
+  it("retries a failed chunk once before reporting it and keeping [inaudible]", async () => {
+    const reports: unknown[] = [];
+    const attempts = new Map<number, number>();
+    const recorder = new NotesRecorder({
+      timers: fakeTimers(),
+      chunkPackets: 2,
+      report: (error) => reports.push(error),
+      transcribe: async (ogg) => {
+        const tag = packetsFromOgg(ogg).packets[0]![1]!;
+        const count = (attempts.get(tag) ?? 0) + 1;
+        attempts.set(tag, count);
+        if (tag === 0 && count === 1) throw new Error("transient");
+        if (tag === 2) throw new Error("permanent");
+        return tag === 0 ? "recovered" : "after";
+      },
+    });
+    for (let i = 0; i < 6; i += 1) recorder.push(pkt(i));
+    expect(await recorder.finish()).toBe("recovered [inaudible] after");
+    expect(attempts.get(0)).toBe(2);
+    expect(attempts.get(2)).toBe(2);
+    expect(reports).toHaveLength(1);
+    expect((reports[0] as Error).message).toBe("permanent");
+  });
+
+  it("trims text, accepts string and object results, and drops empty or high noSpeech chunks", async () => {
+    const replies = ["  First point.  ", "   ", { text: "Background hum.", noSpeech: 0.6 }, { text: "  Second point. ", noSpeech: 0.59 }, { text: "   ", noSpeech: 0.1 }];
+    let index = 0;
+    const recorder = new NotesRecorder({ timers: fakeTimers(), chunkPackets: 1, transcribe: async () => replies[index++]! });
+    for (let i = 0; i < replies.length; i += 1) recorder.push(pkt(i));
+    expect(await recorder.finish()).toBe("First point. Second point.");
+  });
+
+  it("stops accepting packets at maxPackets and reports full and floored seconds", async () => {
+    const seen: number[] = [];
+    const recorder = new NotesRecorder({
+      timers: fakeTimers(),
+      chunkPackets: 20,
+      maxPackets: 17,
+      transcribe: async (ogg) => (seen.push(packetsFromOgg(ogg).packets.length), "capped"),
+    });
+    for (let i = 0; i < 16; i += 1) recorder.push(pkt(i));
+    expect(recorder.seconds).toBe(0);
+    expect(recorder.full).toBe(false);
+    recorder.push(pkt(16));
+    expect(recorder.seconds).toBe(1);
+    expect(recorder.full).toBe(true);
+    for (let i = 17; i < 40; i += 1) recorder.push(pkt(i));
+    expect(recorder.seconds).toBe(1);
+    expect(await recorder.finish()).toBe("capped");
+    expect(seen).toEqual([17]);
+  });
+
+  it("ignores push after finish", async () => {
+    let calls = 0;
+    const recorder = new NotesRecorder({ timers: fakeTimers(), chunkPackets: 2, transcribe: async () => `c${++calls}` });
+    recorder.push(pkt(0));
+    expect(await recorder.finish()).toBe("c1");
+    recorder.push(pkt(1));
+    recorder.push(pkt(2));
+    expect(recorder.seconds).toBe(0);
+    expect(await recorder.finish()).toBe("c1");
+    expect(calls).toBe(1);
+  });
 });
 
 describe("notesMessage", () => {
