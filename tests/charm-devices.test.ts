@@ -17,6 +17,12 @@ async function paired() {
 }
 
 describe("charm devices", () => {
+  it("keeps a new charm's place at 0 in an empty room, so its next session is not its first", async () => {
+    const { devices, added } = await paired();
+    expect(await devices.noteHeard("acme", added.id, 0)).toBe(0);
+    expect(await devices.noteHeard("acme", added.id, 0)).toBeNull();
+  });
+
   it("move the charm's place only forward in a room, and start it over when the room is started over", async () => {
     const { devices, added } = await paired();
     expect(await devices.noteHeard("acme", added.id, 7000)).toBe(7000);

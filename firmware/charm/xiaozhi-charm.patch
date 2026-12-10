@@ -245,7 +245,7 @@ index 735d527..66cebe9 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..82f0f16 100644
+index 88b2d83..97dbadd 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -254,7 +254,7 @@ index 88b2d83..82f0f16 100644
  #include "wifi_board.h"
  #include "display/lcd_display.h"
  #include "esp_lcd_co5300.h"
-@@ -17,14 +19,39 @@
+@@ -17,14 +19,41 @@
  #include <esp_ota_ops.h>
  #include <esp_partition.h>
  #include <esp_system.h>
@@ -282,6 +282,8 @@ index 88b2d83..82f0f16 100644
 +#include <mbedtls/base64.h>
 +#include <numeric>
 +#include <cmath>
++#include <mutex>
++#include <atomic>
 +#include <wifi_manager.h>
 +#include <ssid_manager.h>
 +
@@ -294,7 +296,7 @@ index 88b2d83..82f0f16 100644
  
  #define TAG "WaveshareEsp32s3TouchAMOLED1inch8"
  
-@@ -56,23 +83,46 @@ public:
+@@ -56,23 +85,46 @@ public:
          WriteReg(0x63, 0x01); // set Main battery term charge current to 25mA
      }
  
@@ -347,7 +349,7 @@ index 88b2d83..82f0f16 100644
      }
  };
  
-@@ -123,8 +173,1163 @@ public:
+@@ -123,8 +175,1183 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -412,6 +414,25 @@ index 88b2d83..82f0f16 100644
 +
 +    // The button below: out of Wi-Fi set-up first (it covers everything), then out of a sheet.
 +    bool Back() { return LeaveWifiSetup() || panels_.Back(); }
++
++    // A note at the top (a caption, "Charging") moves the thinking dot under it while it shows: neither covers the other.
++    using SpiLcdDisplay::ShowNotification;
++    void ShowNotification(const char* text, int duration_ms = 3000) override {
++        SpiLcdDisplay::ShowNotification(text, duration_ms);
++        DisplayLockGuard lock(this);
++        if (dot_ == nullptr) return;
++        lv_obj_align(dot_, LV_ALIGN_TOP_MID, 0, 62);
++        if (dot_back_ == nullptr) {
++            dot_back_ = lv_timer_create([](lv_timer_t* t) {
++                auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
++                lv_obj_align(self->dot_, LV_ALIGN_TOP_MID, 0, 30);
++                lv_timer_pause(t);
++            }, duration_ms, this);
++        }
++        lv_timer_set_period(dot_back_, duration_ms);
++        lv_timer_reset(dot_back_);
++        lv_timer_resume(dot_back_);
++    }
 +
 +    // The screen as the panel shows it, the top layer (sheets, the ring, the
 +    // dot) blended over the face: raw RGB565, rows top to bottom.
@@ -686,6 +707,7 @@ index 88b2d83..82f0f16 100644
 +    lv_obj_t* ring_ = nullptr;
 +    lv_obj_t* rings_[4] = {};
 +    lv_obj_t* dot_ = nullptr;
++    lv_timer_t* dot_back_ = nullptr;   // the dot back to its place when the note goes
 +    lv_obj_t* approve_bar_ = nullptr;
 +    bool approving_ = false;
 +
@@ -1511,7 +1533,7 @@ index 88b2d83..82f0f16 100644
      }
  };
  
-@@ -147,6 +1352,41 @@ protected:
+@@ -147,6 +1374,44 @@ protected:
      }
  };
  
@@ -1530,7 +1552,10 @@ index 88b2d83..82f0f16 100644
 +        if (i2c_master_bus_add_device(bus, &cfg, &dev) != ESP_OK) return false;
 +        uint8_t who = 0;
 +        if (!Read(0x00, &who, 1) || who != 0x05) { i2c_master_bus_rm_device(dev); dev = nullptr; return false; }   // WHO_AM_I
-+        return Write(0x02, 0x40) && Write(0x03, 0x06) && Write(0x08, 0x01);   // auto-increment; ±2 g; accelerometer on
++        if (Write(0x02, 0x40) && Write(0x03, 0x06) && Write(0x08, 0x01)) return true;   // auto-increment; ±2 g; accelerometer on
++        i2c_master_bus_rm_device(dev);   // half set up: let go, to be asked again
++        dev = nullptr;
++        return false;
 +    }
 +    bool Write(uint8_t reg, uint8_t v) { uint8_t b[2] = {reg, v}; return i2c_master_transmit(dev, b, 2, 50) == ESP_OK; }
 +    bool Read(uint8_t reg, uint8_t* out, size_t n) { return i2c_master_transmit_receive(dev, &reg, 1, out, n, 50) == ESP_OK; }
@@ -1553,11 +1578,12 @@ index 88b2d83..82f0f16 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +1396,67 @@ private:
+@@ -156,58 +1421,76 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
 +    esp_timer_handle_t dark_timer_ = nullptr;   // the screen goes dark a while after it dims
++    std::atomic<bool> asleep_{false};          // dimmed and not woken since
 +    esp_timer_handle_t calm_timer_ = nullptr;
 +    Imu imu_;
 +    int face_down_ = 0;   // reads in a row with the screen down
@@ -1573,6 +1599,7 @@ index 88b2d83..82f0f16 100644
              if (self->pmic_ != nullptr && self->pmic_->ConsumePowerButtonShortPressIrq()) {
 -                self->ReturnToBrookesia();
 -                break;
++                self->power_save_timer_->WakeUp();   // a dimmed or dark screen comes back, as on a touch
 +                bool back;
 +                {
 +                    DisplayLockGuard lock(self->display_);
@@ -1587,10 +1614,10 @@ index 88b2d83..82f0f16 100644
 +                float z = self->imu_.Z();
 +                self->face_down_ = z < -0.8f ? self->face_down_ + 1 : 0;
 +                auto state = Application::GetInstance().GetDeviceState();
-+                bool talking = state == kDeviceStateListening || state == kDeviceStateSpeaking;
++                bool talking = state == kDeviceStateConnecting || state == kDeviceStateListening || state == kDeviceStateSpeaking;
 +                // Only a turn over counts: a charm already lying face down when it started (or read wrongly) is never stopped by it.
 +                if (!talking) self->turnable_ = false;
-+                else if (!self->turnable_ && self->face_down_ == 0 && !std::isnan(z)) self->turnable_ = true;
++                else if (!self->turnable_ && z > -0.2f) self->turnable_ = true;   // clearly not face down (NAN is not), so a turn over can follow
 +                if (self->turnable_ && self->face_down_ == 2) {
 +                    self->turnable_ = false;
 +                    ESP_LOGI(TAG, "Face down: the conversation stops");
@@ -1641,22 +1668,29 @@ index 88b2d83..82f0f16 100644
 +        // black is off, so a dark screen is most of the battery a waiting charm saves. A touch or a button wakes it.
 +        power_save_timer_ = new PowerSaveTimer(-1, 60, -1);
 +        esp_timer_create_args_t dark = {
-+            .callback = [](void* arg) { static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg)->GetBacklight()->SetBrightness(0); },
++            .callback = [](void* arg) {
++                auto* self = static_cast<WaveshareEsp32s3TouchAMOLED1inch8*>(arg);
++                Application::GetInstance().Schedule([self]() { if (self->asleep_) self->GetBacklight()->SetBrightness(0); });   // not if a touch woke it meanwhile
++            },
 +            .arg = this, .dispatch_method = ESP_TIMER_TASK, .name = "screen_dark", .skip_unhandled_events = true,
 +        };
 +        ESP_ERROR_CHECK(esp_timer_create(&dark, &dark_timer_));
          power_save_timer_->OnEnterSleepMode([this]() {
              GetDisplay()->SetPowerSaveMode(true);
              GetBacklight()->SetBrightness(20);
-+            int minutes = Settings("display").GetInt("screen_off", 5);
-+            if (minutes > 0) esp_timer_start_once(dark_timer_, std::max(1, minutes * 60 - 60) * 1000000ULL);   // counted from idle, which dimmed at a minute
++            asleep_ = true;
++            Application::GetInstance().Schedule([this]() {   // settings are read on the app's task, not the timer's small stack
++                int minutes = Settings("display").GetInt("screen_off", 5);
++                if (minutes > 0 && asleep_) esp_timer_start_once(dark_timer_, std::max(1, minutes * 60 - 60) * 1000000ULL);   // counted from idle, which dimmed at a minute
++            });
          });
          power_save_timer_->OnExitSleepMode([this]() {
++            asleep_ = false;
 +            esp_timer_stop(dark_timer_);
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +1503,7 @@ private:
+@@ -254,6 +1537,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -1664,7 +1698,7 @@ index 88b2d83..82f0f16 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +1608,31 @@ private:
+@@ -358,11 +1642,31 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -1697,7 +1731,7 @@ index 88b2d83..82f0f16 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +1656,11 @@ public:
+@@ -386,6 +1690,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -1709,40 +1743,49 @@ index 88b2d83..82f0f16 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -405,15 +1680,50 @@ public:
+@@ -404,16 +1713,55 @@ public:
+     }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
++        // Read by the status bar each second (app task), by About (LVGL task) and by the hub's status call: one at a time.
++        static std::mutex one;
++        std::unique_lock<std::mutex> hold(one);
          static bool last_discharging = false;
 +        static int was_charging = -1;   // unknown until the first read: a charm started on the cable is not "just plugged in"
++        static int warned = 100;
          charging = pmic_->IsCharging();
          discharging = pmic_->IsDischarging();
-+        if (was_charging == 0 && charging) Application::GetInstance().Schedule([this]() { Plugged(); });
+-        if (discharging != last_discharging) {
+-            power_save_timer_->SetEnabled(discharging);
+-            last_discharging = discharging;
++        level = pmic_->GetBatteryLevel();
++        bool battery = pmic_->HasBattery();   // none: no battery icon, About says so, and nothing below is about one
++        if (battery && was_charging == 0 && charging) Application::GetInstance().Schedule([this, level]() { Plugged(level); });
 +        was_charging = charging;
-+        // Low: said once at 15% and again at 5%, so a flat charm never just looks dead.
-+        static int warned = 100;
-+        int level_now = pmic_->GetBatteryLevel();
-+        int mark = level_now <= 5 ? 5 : level_now <= 15 ? 15 : 100;
-+        if (charging || mark == 100) warned = 100;
-+        else if (discharging && mark < warned) {
-+            warned = mark;
-+            Application::GetInstance().Schedule([this, level_now]() { React("sad", "Battery low, " + std::to_string(level_now) + "%: plug it in", 6000); });
-+        }
-         if (discharging != last_discharging) {
-             power_save_timer_->SetEnabled(discharging);
-             last_discharging = discharging;
++        // Low: said once at 15% and again at 5%, so a flat charm never just looks dead; again only after charging or 20%.
++        int mark = level <= 5 ? 5 : level <= 15 ? 15 : 100;
++        if (charging || level >= 20) warned = 100;
++        else if (battery && discharging && mark < warned && Application::GetInstance().GetDeviceState() == kDeviceStateIdle) {
++            warned = mark;   // only once it can be shown: crossed mid-conversation, it is said when that ends
++            int now = level;
++            Application::GetInstance().Schedule([this, now]() { React("sad", "Battery low, " + std::to_string(now) + "%", 6000); });
          }
- 
-         level = pmic_->GetBatteryLevel();
--        return true;
-+        return pmic_->HasBattery();   // none: no battery icon, and About says so
++        bool changed = discharging != last_discharging;
++        last_discharging = discharging;
++        hold.unlock();   // the timer's wake reaches the display: never while holding this
++        if (changed) power_save_timer_->SetEnabled(discharging);
++        return battery;
 +    }
-+
+ 
+-        level = pmic_->GetBatteryLevel();
+-        return true;
 +    // Just plugged in, while it waits: the character smiles for three seconds and says it is charging.
-+    void Plugged() { React("happy", "Charging, " + std::to_string(pmic_->GetBatteryLevel()) + "%", 3000); }
++    void Plugged(int level) { React("happy", "Charging, " + std::to_string(level) + "%", 3000); }
 +
 +    // While it waits: a face and a line at the top for a few seconds, then the face as it was.
 +    void React(const char* emotion, const std::string& line, int ms) {
 +        if (Application::GetInstance().GetDeviceState() != kDeviceStateIdle) return;
++        power_save_timer_->WakeUp();   // shown on a lit screen, not a dark one
 +        display_->SetEmotion(emotion);
 +        display_->ShowNotification(line.c_str(), ms);
 +        if (calm_timer_ == nullptr) {

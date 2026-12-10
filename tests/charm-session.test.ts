@@ -219,7 +219,7 @@ describe("CharmSession", () => {
   });
 
   it("shows what HQ is doing while it works, by the tool it called, and nothing for a tool not worth a word", async () => {
-    const r = rig({ hub: replying([{ kind: "call", name: "notify" }, { kind: "call", name: "mac_run" }, { kind: "call" }, { kind: "text", delta: "Done." }, { kind: "call", name: "web_search" }, { kind: "done" }]) });
+    const r = rig({ hub: replying([{ kind: "call", name: "notify" }, { kind: "call", name: "mcp_local__mac_run" }, { kind: "call" }, { kind: "text", delta: "Done." }, { kind: "call", name: "web_search" }, { kind: "done" }]) });
     await talk(r);
     expect(r.texts.filter((t) => t.type === "caption")).toEqual([expect.objectContaining({ type: "caption", text: "Using your Mac..." })]);   // none once it is talking
   });

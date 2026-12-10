@@ -87,10 +87,11 @@ export type ServerMessage =
   | { readonly type: "caption"; readonly text: string };
 
 /** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
-export function captionFor(tool: string): string | null {
+export function captionFor(name: string): string | null {
+  const tool = name.split("__").pop() ?? name;   // a connector's tools come as "<connector>__<tool>"
   // Short: the charm's status bar fits about 16 characters between its icons.
   if (tool.startsWith("mac_")) return tool === "mac_look" ? "Looking at Mac..." : "Using your Mac...";
-  if (tool.startsWith("browser_") || tool.startsWith("page_")) return "Browsing...";
+  if (tool === "browse" || tool.startsWith("browser_") || tool.startsWith("page_")) return "Browsing...";
   const captions: Record<string, string> = {
     assign_job: "Starting a job...", run_job: "Starting a job...", hire_bot: "Hiring a bot...",
     list_jobs: "Checking jobs...", job_status: "Checking jobs...", cancel_job: "Stopping a job...",

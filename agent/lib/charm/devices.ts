@@ -128,7 +128,8 @@ export async function noteHeard(workspaceId: string, id: string, cursor: number,
     if (current === null || current.revoked) return null;
     // Only forward within one generation of the room; a room started over begins again from its start.
     const same = (current.heardGeneration ?? 0) === generation;
-    if (same && cursor <= (current.heard ?? 0)) return null;
+    // Never heard (a new charm) is written even at 0, an empty room: it is how a first session is told apart.
+    if (same && current.heard !== undefined && cursor <= current.heard) return null;
     return { ...current, heard: Math.floor(cursor), heardGeneration: generation };
   });
   return next?.heard ?? null;
