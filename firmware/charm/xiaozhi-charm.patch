@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..37ad523 100644
+index 300a36c..40ee15a 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -128,7 +128,7 @@ index 300a36c..37ad523 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,6 +764,7 @@ void Application::InitializeProtocol() {
+@@ -730,12 +764,17 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -136,7 +136,19 @@ index 300a36c..37ad523 100644
              auto status = cJSON_GetObjectItem(root, "status");
              auto message = cJSON_GetObjectItem(root, "message");
              auto emotion = cJSON_GetObjectItem(root, "emotion");
-@@ -791,10 +826,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+             if (cJSON_IsString(status) && cJSON_IsString(message) && cJSON_IsString(emotion)) {
+-                Alert(status->valuestring, message->valuestring, emotion->valuestring,
+-                      Lang::Sounds::OGG_VIBRATION);
++                // News that comes mid-conversation (asked to listen, a follow-up open) waits for the face: shown now,
++                // its chime goes into the microphone and the card has no face to sit on. An approval shows at once.
++                Schedule([this, s = std::string(status->valuestring), m = std::string(message->valuestring), e = std::string(emotion->valuestring)]() {
++                    if (GetDeviceState() == kDeviceStateIdle || s == "Approve?") Alert(s.c_str(), m.c_str(), e.c_str(), Lang::Sounds::OGG_VIBRATION);
++                    else pending_alert_ = {s, m, e};
++                });
+             } else {
+                 ESP_LOGW(TAG, "Alert command requires status, message and emotion");
+             }
+@@ -791,10 +830,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -154,7 +166,7 @@ index 300a36c..37ad523 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +842,7 @@ void Application::DismissAlert() {
+@@ -803,6 +846,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -162,7 +174,7 @@ index 300a36c..37ad523 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +851,105 @@ void Application::DismissAlert() {
+@@ -811,11 +855,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -268,7 +280,7 @@ index 300a36c..37ad523 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1071,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1075,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -276,7 +288,19 @@ index 300a36c..37ad523 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1183,6 +1318,7 @@ void Application::StartListeningAudio() {
+@@ -1054,6 +1193,11 @@ void Application::HandleStateChangedEvent() {
+                 display->SetEmotion(
+                     "neutral");  // Then set emotion (wechat mode checks child count)
+             }
++            if (!pending_alert_[0].empty()) {   // news that came mid-conversation: on the face now, the microphone off
++                auto held = pending_alert_;
++                pending_alert_ = {};
++                Alert(held[0].c_str(), held[1].c_str(), held[2].c_str(), Lang::Sounds::OGG_VIBRATION);
++            }
+             audio_service_.EnableVoiceProcessing(false);
+             audio_service_.EnableWakeWordDetection(true);
+             break;
+@@ -1183,6 +1327,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -285,18 +309,20 @@ index 300a36c..37ad523 100644
  
      ConfigureWakeWordForListening();
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..854fdc7 100644
+index 866c2a7..9d5f748 100644
 --- a/main/application.h
 +++ b/main/application.h
-@@ -8,6 +8,7 @@
+@@ -7,7 +7,9 @@
+ #include <esp_timer.h>
  
  #include <string>
++#include <array>
  #include <mutex>
 +#include <atomic>
  #include <deque>
  #include <memory>
  #include <functional>
-@@ -97,6 +98,16 @@ public:
+@@ -97,6 +99,16 @@ public:
       * Sends MAIN_EVENT_TOGGLE_CHAT to be handled in Run()
       */
      void ToggleChatState();
@@ -313,12 +339,13 @@ index 866c2a7..854fdc7 100644
  
      /**
       * Start listening (event-based, thread-safe)
-@@ -129,6 +140,13 @@ public:
+@@ -129,6 +141,14 @@ public:
      void ResetProtocol();
  
  private:
 +    bool notes_ = false;          // recording a meeting
 +    bool notes_paused_ = false;   // its microphone audio is dropped, not sent
++    std::array<std::string, 3> pending_alert_;   // news held for the idle face: status, message, emotion
 +    // The idle check-in: when the next is due (clock ticks), when the one under way opened, and whether it brought news.
 +    int checkin_at_ = 60;
 +    int checking_in_ = 0;
@@ -327,7 +354,7 @@ index 866c2a7..854fdc7 100644
      Application();
      ~Application();
  
-@@ -158,6 +176,9 @@ private:
+@@ -158,6 +178,9 @@ private:
      bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
