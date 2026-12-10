@@ -1,6 +1,7 @@
 import { oggFromPackets } from "./ogg";
 import type { CharmTimers, CharmVoice } from "./types";
 import { voiceFlags, type Meter } from "./vad";
+import { defaultTimezone } from "../schedule";
 
 /** 60 ms mono Opus packets at 16 kHz, 30 s per chunk, capped at 60 minutes. */
 const PACKET_MS = 60;
@@ -144,15 +145,20 @@ export class NotesRecorder {
 }
 
 /** Formats a finished recording as the message posted to HQ's room. */
-export function notesMessage(transcript: string, seconds: number, maxChars = DEFAULT_MAX_CHARS): string {
+/** When a meeting ended, as its note is named: "2026-12-10 1311", in the owner's timezone (HQ's sandbox runs on UTC). */
+export function meetingStamp(now = Date.now(), zone = defaultTimezone()): string {
+  const part = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, ...options }).format(now);
+  return `${part({ year: "numeric", month: "2-digit", day: "2-digit" })} ${part({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).replace(":", "")}`;
+}
+
+export function notesMessage(transcript: string, seconds: number, maxChars = DEFAULT_MAX_CHARS, when?: string): string {
   const minutes = Math.max(1, Math.ceil(seconds / 60));
   const clean = transcript.trim();
   if (clean === "") return `Meeting notes from the charm, ${minutes} min recorded, but nothing was heard. Say so in one short sentence.`;
-  // Leave the date for HQ to fill: HQ knows the time, and the hub must not guess a time zone.
   const prefix =
     `Meeting notes from the charm, ${minutes} min recorded. Write them up as a note: a two-line summary, then ` +
     `decisions, then action items with owners where named. Save it with write_file as ` +
-    `shared/notes/<date and time> meeting.md (the team's files), then say in one short spoken sentence that it is saved and the ` +
+    `shared/notes/${when ?? "<date and time>"} meeting.md (the team's files), then say in one short spoken sentence that it is saved and the ` +
     `single most important point.\n\nTranscript:\n`;
   if (prefix.length + clean.length <= maxChars) return prefix + clean;
   const room = maxChars - prefix.length;

@@ -2,7 +2,7 @@ import { captionFor, darkTheme, emotion, encodeServerMessage, parseDeviceMessage
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk } from "./asks";
 import { followReply } from "./reply";
-import { NotesRecorder, notesMessage, speechDetector } from "./notes";
+import { NotesRecorder, meetingStamp, notesMessage, speechDetector } from "./notes";
 import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
 import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
@@ -183,7 +183,7 @@ export class CharmSession {
       void notes
         .finish()
         .then(async (transcript) => {
-          for await (const _event of this.hub.turn(notesMessage(transcript, notes.seconds), new AbortController().signal));
+          for await (const _event of this.hub.turn(notesMessage(transcript, notes.seconds, undefined, meetingStamp()), new AbortController().signal));
         })
         .catch(this.report);
     }
@@ -404,7 +404,7 @@ export class CharmSession {
     this.timers.clearTimeout(this.notesAlive);
     this.trace(`notes stopped after ${notes.seconds} s`);
     this.send({ type: "caption", text: "Writing notes..." });
-    void this.answer([], undefined, notes.finish().then((transcript) => notesMessage(transcript, notes.seconds)));
+    void this.answer([], undefined, notes.finish().then((transcript) => notesMessage(transcript, notes.seconds, undefined, meetingStamp())));
   }
 
   private abort(why: string): void {

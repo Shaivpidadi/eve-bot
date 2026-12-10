@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { notesMessage, NotesRecorder, speechDetector } from "../agent/lib/charm/notes";
+import { meetingStamp, notesMessage, NotesRecorder, speechDetector } from "../agent/lib/charm/notes";
 import { packetsFromOgg } from "../agent/lib/charm/ogg";
 import type { CharmTimers } from "../agent/lib/charm/types";
 import type { Meter } from "../agent/lib/charm/vad";
@@ -182,5 +182,12 @@ describe("notesMessage", () => {
   it("returns the short nothing-heard message when the transcript is empty", () => {
     expect(notesMessage("", 0)).toBe("Meeting notes from the charm, 1 min recorded, but nothing was heard. Say so in one short sentence.");
     expect(notesMessage("   \n ", 125)).toBe("Meeting notes from the charm, 3 min recorded, but nothing was heard. Say so in one short sentence.");
+  });
+
+  it("names the note by the meeting's end in the owner's timezone, not the sandbox's UTC", () => {
+    const end = Date.parse("2026-12-10T18:11:00Z");
+    expect(meetingStamp(end, "America/New_York")).toBe("2026-12-10 1311");
+    expect(meetingStamp(end, "UTC")).toBe("2026-12-10 1811");
+    expect(notesMessage("Ship on Friday.", 60, undefined, "2026-12-10 1311")).toContain("shared/notes/2026-12-10 1311 meeting.md");
   });
 });
