@@ -1440,9 +1440,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (!gate.ok) return denied(gate);
       const clientId = gate.access.token?.clientId;
       if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
-      const { poll } = await import("../lib/mac/hands");
-      const calls = await poll(gate.access.workspaceId, clientId);
-      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })) });
+      const { pollWait } = await import("../lib/mac/hands");
+      // `?wait=15` holds the poll open until there is work (a newer companion asks; an older one gets an answer at once).
+      const wait = Number(new URL(request.url).searchParams.get("wait") ?? 0);
+      const calls = await pollWait(gate.access.workspaceId, clientId, Number.isFinite(wait) ? wait * 1000 : 0, request.signal);
+      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })), held: true });
     }),
 
     POST("/bot/v1/hands/mac/calls/:callId/result", async (request, { params }) => {

@@ -101,10 +101,13 @@ async function run(): Promise<void> {
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => ((stopping = true), log("stopping")));
   let idle = 0;
+  let held = false;
   while (!stopping) {
     try {
       await recheck();
-      const { calls } = (await hub("/bot/v1/hands/mac/poll")) as { calls: { id: string; tool: string; args: Record<string, unknown> }[] };
+      // Held open by the hub until there is work (up to 15 s), so a call starts within milliseconds of being made.
+      const { calls, held: holds } = (await hub("/bot/v1/hands/mac/poll?wait=15")) as { calls: { id: string; tool: string; args: Record<string, unknown> }[]; held?: boolean };
+      held = holds === true;
       for (const call of calls) {
         log(`${call.tool} ${JSON.stringify(call.args).slice(0, 160)}`);
         let body: { ok: boolean; result?: unknown; error?: string };
@@ -133,8 +136,9 @@ async function run(): Promise<void> {
       if (error instanceof Error && error.message.includes("revoked")) process.exit(0);
       idle = 10;
     }
-    // Quick while there is work, then every 2 to 5 s, with jitter so many Macs never poll in step.
-    const pause = idle === 0 ? 300 : Math.min(2_000 + idle * 200, 5_000);
+    // A held poll already waited: ask again at once. An older hub answers at once, so then: quick while there
+    // is work, then every 2 to 5 s, with jitter so many Macs never poll in step.
+    const pause = held && idle < 10 ? 50 : idle === 0 ? 300 : Math.min(2_000 + idle * 200, 5_000);
     await new Promise((resolve) => setTimeout(resolve, pause * (0.8 + Math.random() * 0.4)));
   }
 }
