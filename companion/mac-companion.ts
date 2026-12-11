@@ -39,6 +39,8 @@ interface Status {
   node: string;
   access?: CompanionAccess;
   problem: string | null;
+  /** What the hub says about running a Mac against it (a Vercel hub: not on Hobby). */
+  notice?: string;
   /** `bucket` is how the companion classified it: safe, confirm or destructive (agent/lib/mac/buckets). */
   recent: { at: string; tool: string; what: string; ok: boolean; bucket?: string; why?: string; error?: string }[];
 }
@@ -109,8 +111,9 @@ async function run(): Promise<void> {
   await refreshAccess();
   const mcpHost = createMcpHost(join(home, "mcp.json"), log);
   const machine = { ...realMachine, mcp: mcpHost };
-  await hello();
+  const greeting = await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
+  if (typeof greeting.notice === "string") (log(greeting.notice), (status.notice = greeting.notice));
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => ((stopping = true), log("stopping")));
   let idle = 0;

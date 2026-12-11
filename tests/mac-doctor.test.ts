@@ -75,6 +75,13 @@ describe("companion doctor", () => {
     expect(byName["screen recording"]?.detail).toContain(`System Settings > Privacy & Security > Screen Recording, add ${COMPANION_NODE}`);
   });
 
+  it("passes on what the hub said about running a Mac against it, as a note that fails nothing", async () => {
+    const fresh = JSON.stringify({ at: new Date(NOW - 10_000).toISOString(), connected: true, node: COMPANION_NODE, notice: "This hub runs on Vercel.", access: { accessibility: true, screenRecording: true } });
+    const checks = await checkDoctor(makeDeps({ readText: async (path) => (path.endsWith("status.json") ? fresh : path.endsWith("companion.json") ? JSON.stringify({ hub: "http://127.0.0.1:3000" }) : null) }));
+    expect(checks.every((c) => c.ok)).toBe(true);
+    expect(formatDoctor(checks)).toContain("[note] hub: This hub runs on Vercel.");
+  });
+
   it("reports 'companion not running' when status.json is older than 2 minutes or missing", async () => {
     const stale = await checkDoctor(
       makeDeps({

@@ -6,6 +6,12 @@ file. Reading, opening and changes that can be undone run at once; only what
 cannot be undone waits for you (a tap on Approve, or saying approve), and the card says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
+**Run it with a local hub, or on Vercel Pro.** The companion asks its hub every
+few seconds for work. On Vercel's Hobby plan that uses up the month's Blob and
+function allowance within hours, and Vercel then pauses the whole deployment.
+A hub on Vercel says so in Settings → API clients and in the companion's log
+and `doctor`; Vercel does not tell a deployment which plan it is on.
+
 | What a Bot can do on the Mac | Tool | Bucket |
 |---|---|---|
 | Run a command listed under `reads` (`git status`, `ls`) | `mac_run` | Safe |

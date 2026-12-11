@@ -1438,9 +1438,9 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (!gate.ok) return denied(gate);
       const clientId = gate.access.token?.clientId;
       if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
-      const { hello } = await import("../lib/mac/hands");
+      const { hello, macNotice } = await import("../lib/mac/hands");
       const mac = await hello(gate.access.workspaceId, clientId, (await readJson(request)) ?? {});
-      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac });
+      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac, notice: macNotice() });
     }),
 
     GET("/bot/v1/hands/mac/poll", async (request) => {
@@ -1469,8 +1469,8 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     GET("/bot/v1/hands/macs", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
-      const { isOnline, pairedMacs } = await import("../lib/mac/hands");
-      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })) });
+      const { isOnline, macNotice, pairedMacs } = await import("../lib/mac/hands");
+      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })), notice: macNotice() });
     }),
 
     /** A new signing key; tokens signed with the old one keep working until they expire. */

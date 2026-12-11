@@ -6,7 +6,7 @@ import { join } from "node:path";
 /** Read-only health check (`npm run companion doctor`) and in-process TCC probes for the Mac companion. */
 export interface ExecOut { readonly code: number; readonly stdout: string; readonly stderr: string }
 export interface CompanionAccess { readonly accessibility: boolean; readonly screenRecording: boolean; readonly checkedAt: string }
-export interface DoctorCheck { readonly name: string; readonly ok: boolean; readonly detail: string }
+export interface DoctorCheck { readonly name: string; readonly ok: boolean; readonly detail: string; readonly note?: boolean }
 
 export interface ProbeDeps {
   readonly now: () => number;
@@ -121,7 +121,7 @@ const accessLine = (name: string, label: string, flag: unknown, node: string): D
       ? { name, ok: true, detail: "granted" }
       : { name, ok: false, detail: `off — System Settings > Privacy & Security > ${label}, add ${node}` };
 
-async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, DoctorCheck, DoctorCheck]> {
+async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, DoctorCheck, DoctorCheck, ...DoctorCheck[]]> {
   const raw = await deps.readText(join(deps.home, "status.json"));
   const down = (): [DoctorCheck, DoctorCheck, DoctorCheck] => [
     { name: "node", ok: false, detail: "companion not running" },
@@ -129,7 +129,7 @@ async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, Doc
     { name: "screen recording", ok: false, detail: "companion not running" },
   ];
   if (raw === null) return down();
-  let status: { at?: unknown; node?: unknown; access?: { accessibility?: unknown; screenRecording?: unknown } };
+  let status: { at?: unknown; node?: unknown; notice?: unknown; access?: { accessibility?: unknown; screenRecording?: unknown } };
   try { status = JSON.parse(raw) as typeof status; } catch { return down(); }
   const atMs = typeof status.at === "string" ? Date.parse(status.at) : NaN;
   if (!Number.isFinite(atMs) || deps.now() - atMs > STATUS_MAX_AGE_MS) return down();
@@ -140,7 +140,7 @@ async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, Doc
   const access = typeof status.access === "object" && status.access !== null ? status.access : null;
   const axCheck = accessLine("accessibility", "Accessibility", access?.accessibility, targetNode);
   const srCheck = accessLine("screen recording", "Screen Recording", access?.screenRecording, targetNode);
-  return [nodeCheck, axCheck, srCheck];
+  return [nodeCheck, axCheck, srCheck, ...(typeof status.notice === "string" ? [{ name: "hub", ok: true, note: true, detail: status.notice }] : [])];
 }
 
 async function checkHub(deps: DoctorDeps): Promise<DoctorCheck> {
@@ -160,18 +160,18 @@ async function checkHub(deps: DoctorDeps): Promise<DoctorCheck> {
 }
 
 export async function checkDoctor(deps: DoctorDeps): Promise<DoctorCheck[]> {
-  const [[node, accessibility, screenRecording], desktop, browser, launchAgent, hub] = await Promise.all([
+  const [[node, accessibility, screenRecording, ...notes], desktop, browser, launchAgent, hub] = await Promise.all([
     checkCompanionStatus(deps),
     checkBinary(deps, "agent-desktop"),
     checkBinary(deps, "agent-browser"),
     checkLaunchAgent(deps),
     checkHub(deps),
   ]);
-  return [node, desktop, browser, accessibility, screenRecording, launchAgent, hub];
+  return [node, desktop, browser, accessibility, screenRecording, launchAgent, hub, ...notes];
 }
 
 export const formatDoctor = (checks: readonly DoctorCheck[]): string =>
-  checks.map((c) => `${c.ok ? "[ok]  " : "[FAIL]"} ${c.name}: ${c.detail}`).join("\n");
+  checks.map((c) => `${c.note === true ? "[note]" : c.ok ? "[ok]  " : "[FAIL]"} ${c.name}: ${c.detail}`).join("\n");
 
 export async function runDoctor(options: { readonly home: string; readonly label: string }): Promise<boolean> {
   const checks = await checkDoctor(defaultDoctorDeps(options));
