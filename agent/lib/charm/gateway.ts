@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { batteryOf, deviceStatus, encodeServerMessage, parseDeviceMessage } from "./frames";
 import { httpHub } from "./hub-client";
 import { CharmSession } from "./session";
-import { realTimers } from "./types";
+import { realTimers, type CharmMeetings } from "./types";
 import { httpVoice } from "./voice-client";
 
 /**
@@ -64,8 +64,14 @@ export async function prepareCharm(input: {
   return { hubBase, room: first.room, token, headers, deviceToken: input.deviceToken, heard: typeof first.heard === "number" ? first.heard : null, first: first.first === true, language: typeof first.language === "string" ? first.language : null };
 }
 
+/** Where the home ends sockets (Vercel: `maxDuration`), and how it keeps work alive after one closes (`waitUntil`). */
+export interface AttachOptions {
+  readonly socketMs?: number;
+  readonly keep?: (work: Promise<unknown>) => void;
+}
+
 /** Runs one charm conversation on an upgraded socket. */
-export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetch = fetch): CharmSession {
+export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetch = fetch, options: AttachOptions = {}): CharmSession {
   const withHeaders = ((url: string, init: RequestInit = {}) => fetcher(url, { ...init, headers: { ...prepared.headers, ...Object.fromEntries(new Headers(init.headers)) } })) as typeof fetch;
   const voice = httpVoice({ baseUrl: prepared.hubBase, token: prepared.token, language: prepared.language, fetcher: withHeaders });
   const hub = httpHub({ baseUrl: prepared.hubBase, token: prepared.token, room: prepared.room, fetcher: withHeaders });
@@ -88,10 +94,25 @@ export function attachCharm(ws: WsLike, prepared: Prepared, fetcher: typeof fetc
       headers: { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" },
       body: JSON.stringify({ level, charging }),
     }).catch(report);
+  // A meeting's parts, one per socket, kept on the hub with the board's own token.
+  const notesUrl = `${prepared.hubBase}/bot/v1/charm/notes`;
+  const asBoard = { authorization: `Bearer ${prepared.deviceToken}`, "content-type": "application/json" };
+  const meetings: CharmMeetings = {
+    async save(meeting, part) {
+      const response = await withHeaders(notesUrl, { method: "POST", headers: asBoard, body: JSON.stringify({ meeting, ...part }) });
+      if (!response.ok) throw new Error(`The hub answered ${response.status} to saving a meeting part.`);
+    },
+    async parts(meeting) {
+      const response = await withHeaders(`${notesUrl}?meeting=${encodeURIComponent(meeting)}`, { headers: asBoard });
+      if (!response.ok) throw new Error(`The hub answered ${response.status} to a meeting's parts.`);
+      return ((await response.json()) as { parts: { n: number; seconds: number; transcript: string }[] }).parts;
+    },
+  };
   // Approvals still open in the room, as the hub records them, read again before each new request.
   const waiting = async () => (await hub.waiting?.(AbortSignal.timeout(6_000))) ?? [];
   const session = new CharmSession(socket, voice, hub, realTimers, sessionId, report, () => heard(Math.min(hub.position(), session.openAskCursor() ?? Number.MAX_SAFE_INTEGER)), waiting, (line) =>
     console.log(`[charm] ${sessionId}: ${line}`),
+    { meetings, ...(options.socketMs !== undefined ? { socketMs: options.socketMs } : {}), ...(options.keep !== undefined ? { keep: options.keep } : {}) },
   );
   // What HQ said in the charm's room while it was away (a long job's result) arrives as one alert.
   const news = async () => {
