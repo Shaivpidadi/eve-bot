@@ -48,7 +48,8 @@ charm's socket server on :4275; the charm needs to reach both.
   Funnel for the Mac in Tailscale's admin console, then run `npm run funnel`.
   It makes public only the charm's boot check and its socket (the console
   and everything else stay on this Mac), checks both through the public
-  name, and prints the hub address to give the charm. The Mac has to stay
+  name, and prints the hub address to give the charm. While it is on, the
+  Mac app gives a charm it sets up that address by itself. The Mac has to stay
   awake. `npm run funnel -- off` closes them. Never forward ports to the
   internet.
 - macOS may ask whether Node can accept connections; say yes.

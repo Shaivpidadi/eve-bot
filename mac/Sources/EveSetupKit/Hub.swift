@@ -140,6 +140,19 @@ public final class HubClient: @unchecked Sendable {
         guard answer.status == 200 else { throw SetupError.refused(answer.json["error"] as? String ?? "the hub answered \(answer.status)") }
     }
 
+    /// Where the charm asks the hub at boot: the hub's address from anywhere when it has one (a Mac's
+    /// Tailscale Funnel), else `link.otaURL()` (the deployment's own address, or this Mac's on the home
+    /// network). A hub without the answer, or one that cannot be asked, gets the latter.
+    public func charmOTA() async -> String {
+        guard let token = try? await token() else { return link.otaURL() }
+        var request = URLRequest(url: link.url.appending(path: "/bot/v1/charm/address"))
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "authorization")
+        guard let (data, response) = try? await http.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200,
+              let ota = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["ota"] as? String,
+              let url = URL(string: ota), url.scheme == "https", url.host != nil else { return link.otaURL() }
+        return ota
+    }
+
     /// Asks until the charm has reached the hub and is paired, or the wait runs out.
     public func pairWhenReady(_ charm: CharmIdentity, name: String, wait: Duration = .seconds(90)) async throws -> PairResult {
         let clock = ContinuousClock(), deadline = clock.now + wait
