@@ -9,6 +9,14 @@ beforeEach(() => {
 const load = () => import("../agent/lib/mac/hands");
 const allowlist = { commands: [["git", "commit"]], reads: [["git", "status"]], writeFolders: ["/Users/me/Code"] };
 
+describe("a Mac paired with a hub on Vercel", () => {
+  it("is told the companion is not for a Hobby plan; a hub elsewhere says nothing", async () => {
+    const { macNotice } = await load();
+    expect(macNotice({ VERCEL: "1" })).toMatch(/Hobby plan .* local hub, or on Vercel Pro/);
+    expect(macNotice({})).toBeNull();
+  });
+});
+
 describe("a paired Mac", () => {
   it("says hello with its allowlist, and is online while it polls", async () => {
     const hands = await load();

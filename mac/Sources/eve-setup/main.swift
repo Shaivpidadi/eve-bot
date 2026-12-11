@@ -28,7 +28,9 @@ do {
         return HubClient(link: link, secret: secret)
     }
     var identity: CharmIdentity?
-    if let ota = value("hub") ?? hub?.link.otaURL() {
+    var fromHub: String?
+    if value("hub") == nil, let hub { fromHub = await hub.charmOTA() }
+    if let ota = value("hub") ?? fromHub {
         identity = try await charm.setHub(ota: ota)
         print("hub stored (\(ota)); charm", identity!)
     }

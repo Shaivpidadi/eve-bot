@@ -1,6 +1,11 @@
 # eve for Mac
 
-The Mac app sets charms up over Bluetooth and pairs them with your hub
+eve for Mac lives in the menu bar, with no Dock icon: your hub and its
+charms, **Add a charm…**, **Open the console**, and, when the companion runs
+on this Mac ([docs/mac.md](../docs/mac.md)), what eve does here, with Pause.
+The console in the browser is the one full UI; this is the quiet helper.
+
+It sets charms up over Bluetooth and pairs them with your hub
 ([decision 0006](../docs/decisions/0006-charm-setup-app.md)), so nobody joins
 a charm's Wi-Fi. It needs a charm running eve's build
 ([firmware/charm](../firmware/charm/README.md)); stock xiaozhi firmware keeps

@@ -30,6 +30,10 @@ function devOrigins(): string[] {
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: devOrigins(),
+  // The charm's socket (src/app/charm/v1/ws) decodes Opus with opusscript, which reads its WASM from beside its own
+  // module: bundled, that path is gone on Vercel. Kept as a package, and shipped whole with the route.
+  serverExternalPackages: ["opusscript"],
+  outputFileTracingIncludes: { "/charm/v1/ws": ["./node_modules/opusscript/**/*"] },
   async headers() {
     return [
       {

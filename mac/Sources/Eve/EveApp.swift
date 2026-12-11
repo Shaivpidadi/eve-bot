@@ -2,6 +2,10 @@ import AppKit
 import EveSetupKit
 import SwiftUI
 
+enum EveWindow {
+    static let home = "home"
+}
+
 @main
 struct EveApp: App {
     @StateObject private var model = AppModel()
@@ -15,13 +19,73 @@ struct EveApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("eve") {
+        MenuBarExtra {
+            MenuPanelView()
+                .environmentObject(model)
+        } label: {
+            MenuBarIconView(model: model)
+        }
+        .menuBarExtraStyle(.window)
+
+        WindowGroup("eve", id: EveWindow.home) {
             ContentView()
                 .environmentObject(model)
                 .frame(minWidth: 520, idealWidth: 560, minHeight: AddCharmView.size.height, idealHeight: AddCharmView.size.height + 40)   // tall enough to hold the set-up sheet
-                .onAppear { NSApplication.shared.activate(ignoringOtherApps: true) }
+                .background(InitialWindowGate(model: model))
+                .preferredColorScheme(.dark)
         }
         .windowResizability(.contentSize)
+    }
+}
+
+/// Template status-bar icon reflecting hub & companion health; starts background refresh and
+/// opens the link window on first launch when no hub is linked yet.
+private struct MenuBarIconView: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Image(systemName: model.menuBarSymbol)
+            .symbolRenderingMode(.monochrome)
+            .accessibilityLabel(model.menuBarAccessibilityLabel)
+            .onAppear {
+                model.startBackgroundRefresh()
+                if model.hub == nil && !model.preview && !model.didCheckInitialWindow {
+                    model.didCheckInitialWindow = true
+                    openWindow(id: EveWindow.home)
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
+            }
+    }
+}
+
+/// Keeps normal launches quiet in the menu bar when a hub is already linked (on macOS 13,
+/// WindowGroup auto-opens on launch), while bringing the window forward once when unlinked or requested.
+private struct InitialWindowGate: NSViewRepresentable {
+    let model: AppModel
+
+    final class Coordinator {
+        var handled = false
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard !context.coordinator.handled else { return }
+        DispatchQueue.main.async {
+            guard !context.coordinator.handled, let window = view.window else { return }
+            context.coordinator.handled = true
+            model.startBackgroundRefresh()
+            if !model.preview && !model.didCheckInitialWindow {
+                model.didCheckInitialWindow = true
+                if model.hub != nil && !model.windowRequested {
+                    window.close()
+                    return
+                }
+            }
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
     }
 }
 
@@ -136,6 +200,18 @@ struct HomeView: View {
         .background(Theme.canvas)
         .sheet(isPresented: $adding) {
             if let hub = model.hub { AddCharmView(flow: AddCharmFlow(hub: hub)) { adding = false; Task { await model.refresh() } } }
+        }
+        .onAppear {
+            if model.wantAddCharm {
+                model.wantAddCharm = false
+                adding = true
+            }
+        }
+        .onChange(of: model.wantAddCharm) { want in
+            if want {
+                model.wantAddCharm = false
+                adding = true
+            }
         }
         .task {
             while !Task.isCancelled && !snapshotting {

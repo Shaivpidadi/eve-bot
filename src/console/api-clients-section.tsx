@@ -47,6 +47,7 @@ interface Client {
 export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
   const [clients, setClients] = useState<readonly Client[] | null>(null);
   const [macs, setMacs] = useState<readonly Mac[]>([]);
+  const [macNotice, setMacNotice] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly string[]>(["rooms:read", "rooms:write"]);
   const [secret, setSecret] = useState<{ readonly id: string; readonly secret: string; readonly code?: string } | null>(null);
@@ -78,6 +79,7 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
     if (isRecord(answer) && Array.isArray(answer.clients)) setClients(answer.clients as Client[]);
     const paired = await call("/bot/v1/hands/macs", "GET", undefined, "Could not load the paired Macs.");
     if (isRecord(paired) && Array.isArray(paired.macs)) setMacs(paired.macs as Mac[]);
+    if (isRecord(paired)) setMacNotice(typeof paired.notice === "string" ? paired.notice : null);
   }, [call]);
 
   useEffect(() => {
@@ -158,6 +160,7 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
             </label>
           ))}
         </div>
+        {macNotice !== null && (scopes.includes("hands:mac") || macs.length > 0) ? <p className="m-0 text-xs text-destructive">{macNotice}</p> : null}
         <Button type="submit" size="sm" className="self-start" disabled={busy || name.trim() === "" || scopes.length === 0}>
           <PlusIcon /> Make a client
         </Button>

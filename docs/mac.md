@@ -6,6 +6,12 @@ file. Reading, opening and changes that can be undone run at once; only what
 cannot be undone waits for you (a tap on Approve, or saying approve), and the card says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
 
+**Run it with a local hub, or on Vercel Pro.** The companion asks its hub every
+few seconds for work. On Vercel's Hobby plan that uses up the month's Blob and
+function allowance within hours, and Vercel then pauses the whole deployment.
+A hub on Vercel says so in Settings → API clients and in the companion's log
+and `doctor`; Vercel does not tell a deployment which plan it is on.
+
 | What a Bot can do on the Mac | Tool | Bucket |
 |---|---|---|
 | Run a command listed under `reads` (`git status`, `ls`) | `mac_run` | Safe |
@@ -157,7 +163,7 @@ destructive unless it only makes a branch (`-b`), a plain `git push` is
 destructive unless you place it in confirm, `rm` is destructive, and `mv`
 or `cp` are unless they cannot overwrite (`-n`).
 
-**The menu bar and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
+**eve.app's menu and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
 
 ## What it would do, checked first
 
@@ -225,11 +231,11 @@ restarts if it crashes, and logs to `~/Library/Logs/eve-bot-companion.log`.
 npm run companion -- install     # npm run companion -- uninstall removes it
 ```
 
-It also puts eve in the menu bar (a laptop icon, built with the Command Line
-Tools' `swiftc`): whether eve can work on this Mac, is paused, or refuses
-everything and why; the last things it did; Pause and Resume; the allowlist
-(or the command that installs one); and the log. Approvals are not there:
-they stay on the charm. Quitting the menu leaves the companion running.
+eve.app (mac/README.md) shows it in the menu bar, under **This Mac**: whether
+eve can work on this Mac, is paused, or refuses everything and why; the last
+things it did; Pause and Resume; the allowlist (or the command that installs
+one); and the log. Approvals are not there: they stay on the charm. Quitting
+eve.app leaves the companion running.
 
 It runs from a copy bundled into `~/Library/Application Support/eve-bot/`,
 because macOS keeps background jobs out of `~/Desktop`, `~/Documents` and

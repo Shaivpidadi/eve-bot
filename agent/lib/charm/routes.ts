@@ -5,6 +5,7 @@ import { callerAddress, rateLimiter } from "../rate-limit";
 import { readClient } from "../service-auth";
 import { mintToken } from "../service-tokens";
 import { heardIn, listDevices, noteBattery, noteConnected, noteHeard, noteLanguage, renameDevice, revokeDevice, verifyDeviceToken, type DeviceRecord } from "./devices";
+import { MEETING_ID, meetingParts, saveMeetingPart } from "./meeting";
 import { boardHeaders, boardIds, otaAnswer, socketUrl, type BoardHeaders } from "./ota";
 import { activationState, claimCode, pairBoard } from "./pairing";
 
@@ -84,6 +85,27 @@ export async function charmBattery(request: Request): Promise<Response> {
   if (typeof body?.level !== "number" || !Number.isFinite(body.level)) return json({ error: "level is required" }, 400);
   await noteBattery(device, body.level, body.charging === true);
   return json({ ok: true });
+}
+
+/**
+ * /bot/v1/charm/notes: a meeting's parts, one per connection (a Vercel socket lasts 300 s).
+ * POST keeps the part a connection recorded; GET ?meeting= gives back those kept so far.
+ */
+export async function charmNotes(request: Request): Promise<Response> {
+  if (!byGateway(callerAddress(request))) return json({ error: "Too many requests." }, 429);
+  const device = await deviceOf(request);
+  if (device === null) return json({ error: "unauthorized" }, 401);
+  if (!byDevice(device.id)) return json({ error: "Too many requests." }, 429);
+  if (request.method === "GET") {
+    const meeting = new URL(request.url).searchParams.get("meeting") ?? "";
+    if (!MEETING_ID.test(meeting)) return json({ error: "meeting is required" }, 400);
+    return json({ parts: await meetingParts(device.workspaceId, device.id, meeting) });
+  }
+  const body = (await request.json().catch(() => null)) as { meeting?: unknown; n?: unknown; seconds?: unknown; transcript?: unknown } | null;
+  const meeting = typeof body?.meeting === "string" ? body.meeting : "";
+  if (typeof body?.n !== "number" || typeof body.seconds !== "number" || typeof body.transcript !== "string") return json({ error: "meeting, n, seconds and transcript are required" }, 400);
+  const saved = await saveMeetingPart(device.workspaceId, device.id, meeting, { n: body.n, seconds: body.seconds, transcript: body.transcript });
+  return saved ? json({ ok: true }) : json({ error: "Not a meeting part." }, 400);
 }
 
 export async function charmSession(request: Request): Promise<Response> {

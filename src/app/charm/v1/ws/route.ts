@@ -1,4 +1,4 @@
-import { upgradeWebSocket } from "@vercel/functions";
+import { upgradeWebSocket, waitUntil } from "@vercel/functions";
 
 import { attachCharm, prepareCharm } from "../../../../../agent/lib/charm/gateway";
 
@@ -33,6 +33,7 @@ export async function GET(request: Request): Promise<Response> {
   });
   if (prepared === null) return new Response(null, { status: 401 });
   return upgradeWebSocket((ws) => {
-    attachCharm(ws, prepared);
+    // The socket ends with the Function: a meeting is saved and carried on before then, and its write-up outlives the socket.
+    attachCharm(ws, prepared, fetch, { socketMs: maxDuration * 1000, keep: waitUntil });
   });
 }

@@ -55,6 +55,23 @@ final class HubTests: XCTestCase {
     }
 }
 
+extension HubTests {
+    func testGivesTheCharmTheHubsAddressFromAnywhereWhenItHasOne() async throws {
+        var answer: (Int, String) = (200, #"{"ota":"https://studio.tail1234.ts.net/bot/v1/charm/ota"}"#)
+        StubHTTP.handle = { req in req.url?.path == "/bot/v1/auth/token" ? (200, #"{"access_token":"tok"}"#) : answer }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubHTTP.self]
+        let hub = HubClient(link: HubLink(url: URL(string: "https://eve.example.app")!, clientId: "c"), secret: "s", http: URLSession(configuration: config))
+        let ota = await hub.charmOTA()
+        XCTAssertEqual(ota, "https://studio.tail1234.ts.net/bot/v1/charm/ota")
+        for other in [(200, #"{"ota":null}"#), (404, "{}"), (200, #"{"ota":"http://plain.example/bot/v1/charm/ota"}"#)] {
+            answer = other
+            let fallback = await hub.charmOTA()
+            XCTAssertEqual(fallback, "https://eve.example.app/bot/v1/charm/ota")
+        }
+    }
+}
+
 private final class StubHTTP: URLProtocol {
     static var handle: ((URLRequest) -> (Int, String))?
     override class func canInit(with request: URLRequest) -> Bool { true }

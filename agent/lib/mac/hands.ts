@@ -101,6 +101,15 @@ export async function pairedMacs(workspaceId: string): Promise<MacComputer[]> {
   return (await listDocs<MacComputer>(`mac/computers/${workspaceId}/`)).sort((a, b) => b.seenAt.localeCompare(a.seenAt));
 }
 
+/**
+ * What a hub on Vercel tells a Mac as it pairs (docs/mac.md): an always-on companion asks the hub every
+ * few seconds, which a Hobby plan cannot carry. Vercel does not say which plan a deployment is on.
+ */
+export const macNotice = (env: Readonly<Record<string, string | undefined>> = process.env): string | null =>
+  env.VERCEL === "1"
+    ? "This hub runs on Vercel. On the Hobby plan an always-on Mac uses up the month's Blob and function allowance within hours, and Vercel then pauses the deployment. Use the Mac companion with a local hub, or on Vercel Pro."
+    : null;
+
 /** The Mac a Bot uses: the most recently seen one that is online. */
 export async function onlineMac(workspaceId: string, now = Date.now()): Promise<MacComputer | null> {
   return (await pairedMacs(workspaceId)).find((mac) => isOnline(mac, now)) ?? null;

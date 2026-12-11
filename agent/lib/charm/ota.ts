@@ -30,7 +30,10 @@ export function boardIds(device: unknown, client: unknown): BoardHeaders | null 
   return { deviceId, clientId };
 }
 
-/** Where the board opens its socket: this host on Vercel, the local socket server's port otherwise. */
+/**
+ * Where the board opens its socket: this host on Vercel and behind HTTPS (Tailscale Funnel, which opens only
+ * 443, 8443 and 10000, carries it on its own path), the local socket server's port on the home network.
+ */
 export function socketUrl(request: Request, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const url = new URL(request.url);
   const host = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() || request.headers.get("host") || url.host;
@@ -38,6 +41,9 @@ export function socketUrl(request: Request, env: Readonly<Record<string, string 
   if (env.VERCEL === "1") return `wss://${host}${CHARM_PATH}`;
   // A malformed Host header is the request's own host, not a 500 the board cannot read.
   const hostname = URL.canParse(`http://${host}`) ? new URL(`http://${host}`).hostname : url.hostname;
+  // Funnel's public name has no port (443); on the tailnet itself the hub is reached with its port, over plain HTTP.
+  const funnel = hostname.endsWith(".ts.net") && URL.canParse(`http://${host}`) && new URL(`http://${host}`).port === "";
+  if (secure || funnel) return `wss://${URL.canParse(`http://${host}`) ? host : hostname}${CHARM_PATH}`;
   const bracketed = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
   return `${secure ? "wss" : "ws"}://${bracketed}:${CHARM_LOCAL_PORT}${CHARM_PATH}`;
 }

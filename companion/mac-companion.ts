@@ -13,15 +13,13 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
 import { MAC_REFUSED } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
-import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
 import { ACCESS_PROBE_MS, probePermissions, runDoctor, type CompanionAccess } from "./doctor";
 import { realMachine, Refused, runCall } from "./executors";
 import { buildCompanion } from "./bundle";
@@ -31,31 +29,18 @@ const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
-const chromeTokenPath = join(home, "chrome-token");
-
-function loadOrCreateChromeToken(): string {
-  if (existsSync(chromeTokenPath)) {
-    const existing = readFileSync(chromeTokenPath, "utf8").trim();
-    if (existing.length > 0) return existing;
-  }
-  mkdirSync(home, { recursive: true });
-  const created = randomBytes(32).toString("hex");
-  writeFileSync(chromeTokenPath, `${created}\n`, { mode: 0o600 });
-  chmodSync(chromeTokenPath, 0o600);
-  return created;
-}
-
-/** What the menu bar shows (companion/menubar): written after every poll, so a stale file means the companion is not running. */
+/** What eve.app's menu shows (mac/Sources/Eve/MenuPanelView+ThisMac.swift): written after every poll, so a stale file means the companion is not running. */
 const statusPath = join(home, "status.json");
 interface Status {
   hub: string;
   name: string;
   at: string;
   connected: boolean;
-  chrome: boolean;
   node: string;
   access?: CompanionAccess;
   problem: string | null;
+  /** What the hub says about running a Mac against it (a Vercel hub: not on Hobby). */
+  notice?: string;
   /** `bucket` is how the companion classified it: safe, confirm or destructive (agent/lib/mac/buckets). */
   recent: { at: string; tool: string; what: string; ok: boolean; bucket?: string; why?: string; error?: string }[];
 }
@@ -114,8 +99,7 @@ async function run(): Promise<void> {
     return fresh;
   };
 
-  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, chrome: false, node: process.execPath, problem: null, recent: [] };
-  let chromeBridge: ChromeBridge | null = null;
+  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, node: process.execPath, problem: null, recent: [] };
   let accessAt = 0;
   const refreshAccess = async () => {
     if (Date.now() - accessAt < ACCESS_PROBE_MS) return;
@@ -123,18 +107,13 @@ async function run(): Promise<void> {
     status.access = await probePermissions().catch(() => status.access);
   };
   const mark = (connected: boolean, problem: string | null) =>
-    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, chrome: chromeBridge?.connected() ?? false, node: process.execPath, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
+    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, node: process.execPath, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
   await refreshAccess();
-  try {
-    chromeBridge = await startChromeBridge({ token: loadOrCreateChromeToken(), log });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    log(code === "EADDRINUSE" ? "chrome bridge port is busy; carrying on without Chrome" : `chrome bridge unavailable (${error instanceof Error ? error.message : String(error)}); carrying on without Chrome`);
-  }
   const mcpHost = createMcpHost(join(home, "mcp.json"), log);
-  const machine = { ...realMachine, ...(chromeBridge ? { chrome: chromeBridge } : {}), mcp: mcpHost };
-  await hello();
+  const machine = { ...realMachine, mcp: mcpHost };
+  const greeting = await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
+  if (typeof greeting.notice === "string") (log(greeting.notice), (status.notice = greeting.notice));
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => ((stopping = true), log("stopping")));
   let idle = 0;
@@ -179,7 +158,6 @@ async function run(): Promise<void> {
     const pause = held && idle < 10 ? 50 : idle === 0 ? 300 : Math.min(2_000 + idle * 200, 5_000);
     await new Promise((resolve) => setTimeout(resolve, pause * (0.8 + Math.random() * 0.4)));
   }
-  await chromeBridge?.close();
   await mcpHost.close();
 }
 
@@ -223,29 +201,12 @@ function unload(label: string): void {
   }
 }
 
-/** The menu bar item (companion/menubar): an app bundle of one Swift file, so it needs only the Command Line Tools' swiftc. */
+/** The menu bar item an earlier install built (companion/menubar): eve.app shows the companion now, so it goes. */
 const MENU_LABEL = "com.eve-bot.menubar";
-function installMenu(logFile: string): void {
-  const app = join(home, "eve Menu.app", "Contents");
-  mkdirSync(join(app, "MacOS"), { recursive: true });
-  writeFileSync(join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>${MENU_LABEL}</string>
-  <key>CFBundleName</key><string>eve</string>
-  <key>CFBundleExecutable</key><string>eve-menubar</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSUIElement</key><true/>
-</dict></plist>
-`);
-  try {
-    execFileSync("/usr/bin/swiftc", ["-swift-version", "5", "-O", join(process.cwd(), "companion", "menubar", "EveMenuBar.swift"), "-o", join(app, "MacOS", "eve-menubar")], { stdio: "inherit" });
-  } catch {
-    log("no menu bar item: building it needs the Command Line Tools (xcode-select --install). The companion runs without it.");
-    return;
-  }
-  launchAgent(MENU_LABEL, [join(app, "MacOS", "eve-menubar"), process.cwd()], false, logFile);
-  log("the menu bar item shows what eve does on this Mac, and pauses it.");
+function removeOldMenu(): void {
+  unload(MENU_LABEL);
+  rmSync(plistOf(MENU_LABEL), { force: true });
+  rmSync(join(home, "eve Menu.app"), { recursive: true, force: true });
 }
 
 async function install(): Promise<void> {
@@ -256,20 +217,21 @@ async function install(): Promise<void> {
   const logFile = join(homedir(), "Library", "Logs", "eve-bot-companion.log");
   launchAgent(LABEL, [process.execPath, bundle, "run"], true, logFile);
   log(`installed: it starts at login and restarts if it stops; log in ${logFile}`);
-  installMenu(logFile);
+  removeOldMenu();
+  log("eve.app, in the menu bar, shows what eve does on this Mac and pauses it (mac/README.md).");
 }
 
 function uninstall(): void {
-  for (const label of [LABEL, MENU_LABEL]) (unload(label), rmSync(plistOf(label), { force: true }));
-  rmSync(join(home, "eve Menu.app"), { recursive: true, force: true });
-  log("uninstalled: it no longer starts at login, nor does its menu bar item.");
+  unload(LABEL);
+  rmSync(plistOf(LABEL), { force: true });
+  removeOldMenu();
+  log("uninstalled: it no longer starts at login.");
 }
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "pair") pair(rest[0] ?? "", rest[1] ?? "");
 else if (command === "install") install().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
 else if (command === "uninstall") uninstall();
-else if (command === "chrome-token") process.stdout.write(`${loadOrCreateChromeToken()}\n`);
 else if (command === "doctor") runDoctor({ home, label: LABEL }).then((ok) => process.exit(ok ? 0 : 1));
 else if (command === undefined || command === "run") run().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
-else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | chrome-token | doctor"), process.exit(64));
+else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | doctor"), process.exit(64));

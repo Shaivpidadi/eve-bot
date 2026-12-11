@@ -7,7 +7,6 @@ import { allowed, guardOwnFiles, within, type Allowlist } from "../agent/lib/mac
 import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buckets";
 import { rankFolders } from "../agent/lib/mac/sounds";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
-import { browseInChrome, type ChromeClient } from "./chrome-browse";
 import type { McpHost } from "./mcp-host";
 import { realSenses, runSense, SenseRefused, type Senses } from "./senses";
 
@@ -31,8 +30,6 @@ export interface Machine {
   readonly folders?: (path: string) => Promise<string[]>;
   /** Files, folders and scratch space for seeing (companion/senses); the real ones by default. */
   readonly senses?: Partial<Omit<Senses, "exec">>;
-  /** Connected Chrome extension bridge; when active, `browse` runs in the owner's shared tabs. */
-  readonly chrome?: ChromeClient;
   /** Local stdio MCP host (companion/mcp-host), configured by `mcp.json`. */
   readonly mcp?: McpHost;
 }
@@ -272,9 +269,6 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       return { done: action, detail: cap(out.stdout, 4_000) };
     }
     case "browse": {
-      if (machine.chrome?.connected()) {
-        return browseInChrome(machine.chrome, args, (url) => check(list, { kind: "url", url }), (reason) => { throw new Refused(reason); });
-      }
       const action = text("action");
       if (action === "open") check(list, { kind: "url", url: text("url") });
       const step: Record<string, string[]> = {

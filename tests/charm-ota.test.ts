@@ -18,11 +18,13 @@ describe("charm check-version", () => {
     expect(boardHeaders(new Headers({ "Device-Id": BOARD.deviceId }))).toBeNull();
   });
 
-  it("points the board at this host on Vercel, and at the local socket server otherwise", async () => {
+  it("points the board at this host on Vercel and behind HTTPS, and at the local socket server on the home network", async () => {
     const { socketUrl } = await import("../agent/lib/charm/ota");
     const behindProxy = new Request("http://127.0.0.1:4274/bot/v1/charm/ota", { headers: { "x-forwarded-host": "bot.example.com", "x-forwarded-proto": "https" } });
     expect(socketUrl(behindProxy, { VERCEL: "1" })).toBe("wss://bot.example.com/charm/v1/ws");
-    expect(socketUrl(behindProxy, {})).toBe("wss://bot.example.com:4275/charm/v1/ws");
+    // Behind HTTPS (Tailscale Funnel, a tunnel) the socket is on the same address, on its own path: Funnel opens only 443, 8443 and 10000.
+    expect(socketUrl(behindProxy, {})).toBe("wss://bot.example.com/charm/v1/ws");
+    expect(socketUrl(new Request("http://127.0.0.1:3000/bot/v1/charm/ota", { headers: { host: "studio.tail1234.ts.net" } }), {})).toBe("wss://studio.tail1234.ts.net/charm/v1/ws");
     expect(socketUrl(new Request("http://mac.tailnet.ts.net:3000/bot/v1/charm/ota"), {})).toBe("ws://mac.tailnet.ts.net:4275/charm/v1/ws");
     // A malformed Host header falls back to the request's own host, never a 500.
     expect(socketUrl(new Request("http://192.168.1.5:3000/bot/v1/charm/ota", { headers: { "x-forwarded-host": "bad host/[" } }), {})).toBe("ws://192.168.1.5:4275/charm/v1/ws");

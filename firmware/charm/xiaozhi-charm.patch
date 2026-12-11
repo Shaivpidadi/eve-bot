@@ -25,7 +25,7 @@ index 80161a1..1f6bad9 100644
          To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
  
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..31c34df 100644
+index 300a36c..8785505 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -52,12 +52,14 @@ index 300a36c..31c34df 100644
      callbacks.on_playback_drained = [this]() {
          xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
      };
-@@ -211,8 +214,14 @@ void Application::Run() {
+@@ -211,8 +214,16 @@ void Application::Run() {
              if (GetDeviceState() == kDeviceStateNotifying) {
                  StopNotification();
              }
 +            if (notes_) {   // a meeting on a line that failed (the hub restarted, say): not "LIVE" with nothing recorded
-+                notes_ = notes_paused_ = false;
++                notes_ = notes_paused_ = notes_carry_on_ = false;
++                notes_meeting_.clear();
++                notes_part_ = 0;
 +                Board::GetInstance().GetDisplay()->ShowNotes(false);
 +            }
              SetDeviceState(kDeviceStateIdle);
@@ -68,7 +70,7 @@ index 300a36c..31c34df 100644
                    Lang::Sounds::OGG_EXCLAMATION);
          }
  
-@@ -233,6 +242,12 @@ void Application::Run() {
+@@ -233,6 +244,12 @@ void Application::Run() {
          }
  
          if (bits & MAIN_EVENT_PLAYBACK_DRAINED) {
@@ -81,7 +83,7 @@ index 300a36c..31c34df 100644
              if (audio_service_.IsPlaybackIdle()) {
                  notify_player_.OnPlaybackDrained();
              }
-@@ -263,6 +278,7 @@ void Application::Run() {
+@@ -263,6 +280,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
              while (auto packet = audio_service_.PopPacketFromSendQueue()) {
@@ -89,7 +91,7 @@ index 300a36c..31c34df 100644
                  if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                      // Drop the remaining packets. Leaving them in the queue would
                      // stall the Opus codec task (it waits for queue space), which in
-@@ -297,8 +313,17 @@ void Application::Run() {
+@@ -297,8 +315,17 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -107,7 +109,7 @@ index 300a36c..31c34df 100644
  
              // Print debug info every 10 seconds
              if (clock_ticks_ % 10 == 0) {
-@@ -339,6 +364,7 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -339,6 +366,7 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -115,7 +117,7 @@ index 300a36c..31c34df 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -356,6 +382,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +384,7 @@ void Application::HandleNetworkDisconnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -123,7 +125,50 @@ index 300a36c..31c34df 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -591,13 +618,19 @@ void Application::InitializeProtocol() {
+@@ -479,7 +508,8 @@ void Application::CheckAssetsVersion() {
+ }
+ 
+ void Application::CheckNewVersion() {
+-    const int MAX_RETRY = 10;
++    // eve: never give up on the hub (a charm away from its Mac, a hub briefly down): retry every minute at most.
++    const int MAX_DELAY_S = 60;
+     int retry_count = 0;
+     int retry_delay = 10;  // Initial retry delay in seconds
+ 
+@@ -491,10 +521,6 @@ void Application::CheckNewVersion() {
+         auto check = ota_->CheckVersion();
+         if (!check) {
+             retry_count++;
+-            if (retry_count >= MAX_RETRY) {
+-                ESP_LOGE(TAG, "Too many retries, exit version check");
+-                return;
+-            }
+ 
+             const auto& err = check.error();
+             char error_message[160];
+@@ -513,17 +539,17 @@ void Application::CheckNewVersion() {
+                 alert_message_length >= static_cast<int>(sizeof(buffer))) {
+                 snprintf(buffer, sizeof(buffer), "%s", err.Message());
+             }
+-            Alert(Lang::Strings::ERROR, buffer, "cloud_off", Lang::Sounds::OGG_EXCLAMATION);
++            // The sound once: a charm left without its hub does not chime every minute.
++            Alert(Lang::Strings::ERROR, buffer, "cloud_off", retry_count == 1 ? Lang::Sounds::OGG_EXCLAMATION : std::string_view());
+ 
+-            ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (%d/%d)", retry_delay,
+-                     retry_count, MAX_RETRY);
++            ESP_LOGW(TAG, "Check new version failed, retry in %d seconds (try %d)", retry_delay, retry_count);
+             for (int i = 0; i < retry_delay; i++) {
+                 vTaskDelay(pdMS_TO_TICKS(1000));
+                 if (GetDeviceState() == kDeviceStateIdle) {
+                     break;
+                 }
+             }
+-            retry_delay *= 2;  // Double the retry delay
++            retry_delay = std::min(retry_delay * 2, MAX_DELAY_S);
+             continue;
+         }
+         retry_count = 0;
+@@ -591,13 +617,19 @@ void Application::InitializeProtocol() {
      });
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
@@ -145,18 +190,38 @@ index 300a36c..31c34df 100644
          if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
              ESP_LOGW(TAG,
                       "Server sample rate %d does not match device output sample rate %d, "
-@@ -611,6 +644,10 @@ void Application::InitializeProtocol() {
+@@ -611,6 +643,30 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
++            if (notes_ && notes_carry_on_) {   // the hub ended this socket mid-meeting, its part saved: straight back for the next
++                notes_carry_on_ = false;
++                // Idle and connecting come back to back, so idle's own handler never runs: stop the microphone here,
++                // or listening finds it running, skips StartListeningAudio, and the hub never hears this part start.
++                audio_service_.EnableVoiceProcessing(false);
++                SetDeviceState(kDeviceStateIdle);
++                SetDeviceState(kDeviceStateConnecting);
++                Schedule([this]() {
++                    ContinueOpenAudioChannel(kListeningModeManualStop);
++                    if (GetDeviceState() == kDeviceStateIdle && notes_) {   // no way back: the meeting ends here
++                        notes_ = notes_paused_ = false;
++                        notes_meeting_.clear();
++                        notes_part_ = 0;
++                        Board::GetInstance().GetDisplay()->ShowNotes(false);
++                    }
++                });
++                return;
++            }
 +            if (notes_) {   // the line went (Wi-Fi): the hub still writes up what it had
-+                notes_ = notes_paused_ = false;
++                notes_ = notes_paused_ = notes_carry_on_ = false;
++                notes_meeting_.clear();
++                notes_part_ = 0;
 +                display->ShowNotes(false);
 +            }
              SetDeviceState(kDeviceStateIdle);
          });
      });
-@@ -661,8 +698,12 @@ void Application::InitializeProtocol() {
+@@ -661,8 +714,12 @@ void Application::InitializeProtocol() {
                  return;
              }
              if (strcmp(state->valuestring, "start") == 0) {
@@ -169,7 +234,7 @@ index 300a36c..31c34df 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +754,23 @@ void Application::InitializeProtocol() {
+@@ -713,6 +770,34 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -177,7 +242,18 @@ index 300a36c..31c34df 100644
 +            auto state = cJSON_GetObjectItem(root, "state");
 +            if (cJSON_IsString(state) && strcmp(state->valuestring, "start") == 0) StartNotes();
 +            else if (cJSON_IsString(state) && strcmp(state->valuestring, "stop") == 0) StopNotes();
-+            else if (cJSON_IsString(state)) {   // how it ended: saved, empty or failed
++            else if (cJSON_IsString(state) && strcmp(state->valuestring, "continue") == 0) {   // its socket ends next (Vercel): carry on over a new one
++                auto meeting = cJSON_GetObjectItem(root, "meeting");
++                auto part = cJSON_GetObjectItem(root, "part");
++                if (cJSON_IsString(meeting) && cJSON_IsNumber(part)) {
++                    Schedule([this, id = std::string(meeting->valuestring), n = part->valueint]() {
++                        if (!notes_) return;
++                        notes_meeting_ = id;
++                        notes_part_ = n;
++                        notes_carry_on_ = true;
++                    });
++                }
++            } else if (cJSON_IsString(state)) {   // how it ended: saved, empty or failed
 +                auto seconds = cJSON_GetObjectItem(root, "seconds");
 +                auto summary = cJSON_GetObjectItem(root, "summary");
 +                Schedule([display, how = std::string(state->valuestring), secs = cJSON_IsNumber(seconds) ? seconds->valueint : 0,
@@ -193,7 +269,7 @@ index 300a36c..31c34df 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,12 +788,17 @@ void Application::InitializeProtocol() {
+@@ -730,12 +815,17 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -213,7 +289,7 @@ index 300a36c..31c34df 100644
              } else {
                  ESP_LOGW(TAG, "Alert command requires status, message and emotion");
              }
-@@ -791,10 +854,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +881,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -231,7 +307,7 @@ index 300a36c..31c34df 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +870,7 @@ void Application::DismissAlert() {
+@@ -803,6 +897,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -239,7 +315,7 @@ index 300a36c..31c34df 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +879,105 @@ void Application::DismissAlert() {
+@@ -811,11 +906,109 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -304,7 +380,9 @@ index 300a36c..31c34df 100644
 +        auto state = GetDeviceState();
 +        if (notes_ || !protocol_ || (state != kDeviceStateIdle && state != kDeviceStateListening)) return;
 +        notes_ = true;
-+        notes_paused_ = false;
++        notes_paused_ = notes_carry_on_ = false;
++        notes_meeting_.clear();   // a new meeting: the hub names it if it spans sockets
++        notes_part_ = 0;
 +        Board::GetInstance().GetDisplay()->ShowNotes(true);
 +        if (state == kDeviceStateListening) {   // asked by voice: the listen under way goes on, as the meeting
 +            protocol_->SendNotes("start");
@@ -320,7 +398,9 @@ index 300a36c..31c34df 100644
 +void Application::StopNotes() {
 +    Schedule([this]() {
 +        if (!notes_) return;
-+        notes_ = notes_paused_ = false;
++        notes_ = notes_paused_ = notes_carry_on_ = false;
++        notes_meeting_.clear();
++        notes_part_ = 0;
 +        Board::GetInstance().GetDisplay()->NotesWriting();
 +        if (protocol_ && protocol_->IsAudioChannelOpened()) protocol_->SendNotes("stop");
 +        HandleStopListeningEvent();   // the listen ends; the hub writes it up and says so
@@ -345,7 +425,7 @@ index 300a36c..31c34df 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1099,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1130,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -353,7 +433,7 @@ index 300a36c..31c34df 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1036,12 +1199,23 @@ void Application::HandleStateChangedEvent() {
+@@ -1036,12 +1230,23 @@ void Application::HandleStateChangedEvent() {
      // Any state change invalidates a pending deferred listening start;
      // the Listening case below re-arms it when needed.
      pending_listening_start_ = false;
@@ -377,7 +457,7 @@ index 300a36c..31c34df 100644
      switch (new_state) {
          case kDeviceStateUnknown:
          case kDeviceStateIdle:
-@@ -1054,6 +1228,11 @@ void Application::HandleStateChangedEvent() {
+@@ -1054,6 +1259,11 @@ void Application::HandleStateChangedEvent() {
                  display->SetEmotion(
                      "neutral");  // Then set emotion (wechat mode checks child count)
              }
@@ -389,7 +469,7 @@ index 300a36c..31c34df 100644
              audio_service_.EnableVoiceProcessing(false);
              audio_service_.EnableWakeWordDetection(true);
              break;
-@@ -1089,7 +1268,6 @@ void Application::HandleStateChangedEvent() {
+@@ -1089,7 +1299,6 @@ void Application::HandleStateChangedEvent() {
                  // Only AFE wake word can be detected in speaking mode
                  audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
              }
@@ -397,15 +477,15 @@ index 300a36c..31c34df 100644
              break;
          case kDeviceStateNotifying:
              display->SetStatus(Lang::Strings::SPEAKING);
-@@ -1183,6 +1361,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1392,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
-+    if (notes_) protocol_->SendNotes("start");   // this listen is a meeting
++    if (notes_) protocol_->SendNotes("start", notes_meeting_, notes_part_);   // this listen is a meeting, or its next part
      audio_service_.EnableVoiceProcessing(true);
  
      ConfigureWakeWordForListening();
-@@ -1278,6 +1457,17 @@ void Application::Schedule(std::function<void()>&& callback) {
+@@ -1278,6 +1488,17 @@ void Application::Schedule(std::function<void()>&& callback) {
      xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
  }
  
@@ -424,7 +504,7 @@ index 300a36c..31c34df 100644
      ESP_LOGI(TAG, "Abort speaking");
      aborted_ = true;
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..84922b5 100644
+index 866c2a7..cdb9762 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -7,7 +7,9 @@
@@ -454,12 +534,15 @@ index 866c2a7..84922b5 100644
  
      /**
       * Start listening (event-based, thread-safe)
-@@ -129,6 +141,14 @@ public:
+@@ -129,6 +141,17 @@ public:
      void ResetProtocol();
  
  private:
 +    bool notes_ = false;          // recording a meeting
 +    bool notes_paused_ = false;   // its microphone audio is dropped, not sent
++    std::string notes_meeting_;   // a meeting carried over sockets (Vercel's end at 300 s): its id, from the hub
++    int notes_part_ = 0;          // the part this socket records; 0 for a meeting on one socket
++    bool notes_carry_on_ = false; // the hub said "continue": the socket it closes reopens at once for the next part
 +    std::array<std::string, 3> pending_alert_;   // news held for the idle face: status, message, emotion
 +    // The idle check-in: when the next is due (clock ticks), when the one under way opened, and whether it brought news.
 +    int checkin_at_ = 60;
@@ -469,7 +552,7 @@ index 866c2a7..84922b5 100644
      Application();
      ~Application();
  
-@@ -158,6 +178,9 @@ private:
+@@ -158,6 +181,9 @@ private:
      bool play_popup_on_listening_ = false;  // Flag to play popup sound after state changes to listening
      bool pending_listening_start_ = false;  // Waiting for playback to drain before starting listening (auto mode)
      int clock_ticks_ = 0;
@@ -479,7 +562,7 @@ index 866c2a7..84922b5 100644
      TaskHandle_t activation_task_handle_ = nullptr;
  
  
-@@ -170,6 +193,15 @@ private:
+@@ -170,6 +196,15 @@ private:
      void HandleNetworkDisconnectedEvent();
      void HandleActivationDoneEvent();
      void HandleWakeWordDetectedEvent();
@@ -4926,30 +5009,36 @@ index 7be9bad..ebccb6f 100644
          .hres = static_cast<uint32_t>(width_),
          .vres = static_cast<uint32_t>(height_),
 diff --git a/main/protocols/protocol.cc b/main/protocols/protocol.cc
-index 7383081..ed415b9 100644
+index 7383081..6ba445e 100644
 --- a/main/protocols/protocol.cc
 +++ b/main/protocols/protocol.cc
-@@ -110,6 +110,10 @@ void Protocol::SendStopListening() {
+@@ -110,6 +110,15 @@ void Protocol::SendStopListening() {
      SendText(message);
  }
  
-+void Protocol::SendNotes(const char* state) {
-+    SendText("{\"session_id\":\"" + session_id_ + "\",\"type\":\"notes\",\"state\":\"" + state + "\"}");
++void Protocol::SendNotes(const char* state, const std::string& meeting, int part) {
++    std::string resume;
++    // The hub's ids are lowercase letters, digits and dashes; anything else is not sent, and the hub starts a new meeting.
++    bool plain = !meeting.empty() && meeting.size() <= 64 &&
++                 meeting.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos;
++    if (part >= 2 && plain) resume = ",\"meeting\":\"" + meeting + "\",\"part\":" + std::to_string(part);
++    SendText("{\"session_id\":\"" + session_id_ + "\",\"type\":\"notes\",\"state\":\"" + state + "\"" + resume + "}");
 +}
 +
  void Protocol::SendMcpMessage(const std::string& payload) {
      std::string message =
          "{\"session_id\":\"" + session_id_ + "\",\"type\":\"mcp\",\"payload\":" + payload + "}";
 diff --git a/main/protocols/protocol.h b/main/protocols/protocol.h
-index b14dbde..ecded82 100644
+index b14dbde..a5dfa2d 100644
 --- a/main/protocols/protocol.h
 +++ b/main/protocols/protocol.h
-@@ -71,6 +71,8 @@ public:
+@@ -71,6 +71,9 @@ public:
      virtual void SendStopListening();
      virtual void SendAbortSpeaking(AbortReason reason);
      virtual void SendMcpMessage(const std::string& message);
 +    // Notes mode (eve's hub): "start" (this listen is a meeting, until "stop") or "stop".
-+    virtual void SendNotes(const char* state);
++    // A meeting's later part (its socket replaced one the hub ended) names the meeting and the part.
++    virtual void SendNotes(const char* state, const std::string& meeting = "", int part = 0);
  
  protected:
      std::function<void(const cJSON* root)> on_incoming_json_;

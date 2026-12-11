@@ -139,7 +139,7 @@ final class AddCharmFlow: ObservableObject {
             if session == nil { session = SetupSession(transport: try await radio.connect(chosen)) }
             try await session!.open(code: code)
             let charm = Charm(session: session!)
-            identity = try await charm.setHub(ota: hub.link.otaURL())
+            identity = try await charm.setHub(ota: await hub.charmOTA())
             networks = try await charm.networks()
             ssid = networks.first(where: \.known)?.ssid ?? networks.first?.ssid ?? ""
             step = .wifi
