@@ -561,7 +561,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..6645800 100644
+index 88b2d83..e80b70c 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -677,7 +677,7 @@ index 88b2d83..6645800 100644
      }
  };
  
-@@ -123,8 +187,2205 @@ public:
+@@ -123,8 +187,2133 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -764,25 +764,6 @@ index 88b2d83..6645800 100644
 +            return true;
 +        }
 +        return LeaveWifiSetup() || panels_.Back();
-+    }
-+
-+    // A note at the top (a caption, "Charging") moves the thinking dot under it while it shows: neither covers the other.
-+    using SpiLcdDisplay::ShowNotification;
-+    void ShowNotification(const char* text, int duration_ms = 3000) override {
-+        SpiLcdDisplay::ShowNotification(text, duration_ms);
-+        DisplayLockGuard lock(this);
-+        if (dot_ == nullptr) return;
-+        lv_obj_align(dot_, LV_ALIGN_TOP_MID, 0, 62);
-+        if (dot_back_ == nullptr) {
-+            dot_back_ = lv_timer_create([](lv_timer_t* t) {
-+                auto* self = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
-+                lv_obj_align(self->dot_, LV_ALIGN_TOP_MID, 0, 30);
-+                lv_timer_pause(t);
-+            }, duration_ms, this);
-+        }
-+        lv_timer_set_period(dot_back_, duration_ms);
-+        lv_timer_reset(dot_back_);
-+        lv_timer_resume(dot_back_);
 +    }
 +
 +    // The screen as the panel shows it, the top layer (sheets, the ring, the
@@ -1279,9 +1260,6 @@ index 88b2d83..6645800 100644
 +
 +private:
 +    lv_obj_t* ring_ = nullptr;
-+    lv_obj_t* rings_[4] = {};
-+    lv_obj_t* dot_ = nullptr;
-+    lv_timer_t* dot_back_ = nullptr;   // the dot back to its place when the note goes
 +    lv_obj_t* approve_bar_ = nullptr;
 +    bool approving_ = false;
 +
@@ -2003,42 +1981,9 @@ index 88b2d83..6645800 100644
 +
 +    void SetupMuseFace() {
 +        DisplayLockGuard lock(this);
-+        int edge = LV_HOR_RES * 22 / 1000;   // 2.2% of the short side, as Muse's ring
-+        // Four windows along the edges onto one rounded border: shown or hidden, only they redraw
-+        // (about 50K pixels), not the whole screen under one border (165K, 26 ms: a dropped frame).
-+        int band = 48;   // the corner's radius (44), and a little
-+        const lv_area_t windows[4] = {{0, 0, LV_HOR_RES, band}, {0, LV_VER_RES - band, LV_HOR_RES, band},
-+                                      {0, band, edge, LV_VER_RES - 2 * band}, {LV_HOR_RES - edge, band, edge, LV_VER_RES - 2 * band}};   // x, y, w, h
-+        ring_ = lv_obj_create(lv_layer_top());   // holds nothing: never shown, only the first window's place in the layer
++        ring_ = lv_obj_create(lv_layer_top());   // holds nothing, never shown: its being here says the face is built
 +        lv_obj_remove_style_all(ring_);
 +        lv_obj_set_size(ring_, 0, 0);
-+        for (int i = 0; i < 4; i++) {
-+            lv_obj_t* w = lv_obj_create(lv_layer_top());
-+            lv_obj_remove_style_all(w);
-+            lv_obj_set_pos(w, windows[i].x1, windows[i].y1);
-+            lv_obj_set_size(w, windows[i].x2, windows[i].y2);
-+            lv_obj_remove_flag(w, LV_OBJ_FLAG_CLICKABLE);
-+            lv_obj_remove_flag(w, LV_OBJ_FLAG_SCROLLABLE);
-+            lv_obj_add_flag(w, LV_OBJ_FLAG_HIDDEN);
-+            lv_obj_t* border = lv_obj_create(w);   // the whole screen's border, clipped to the window
-+            lv_obj_remove_style_all(border);
-+            lv_obj_set_size(border, LV_HOR_RES, LV_VER_RES);
-+            lv_obj_set_pos(border, -windows[i].x1, -windows[i].y1);
-+            lv_obj_set_style_radius(border, 44, 0);   // the panel's rounded corners
-+            lv_obj_set_style_border_width(border, edge, 0);
-+            lv_obj_set_style_border_color(border, lv_color_hex(0xE53935), 0);
-+            lv_obj_set_style_border_opa(border, LV_OPA_COVER, 0);
-+            lv_obj_remove_flag(border, LV_OBJ_FLAG_CLICKABLE);
-+            rings_[i] = w;
-+        }
-+
-+        dot_ = lv_obj_create(lv_layer_top());
-+        lv_obj_remove_style_all(dot_);
-+        lv_obj_set_size(dot_, 14, 14);
-+        lv_obj_set_style_radius(dot_, LV_RADIUS_CIRCLE, 0);
-+        lv_obj_set_style_bg_opa(dot_, LV_OPA_COVER, 0);
-+        lv_obj_align(dot_, LV_ALIGN_TOP_MID, 0, 30);
-+        lv_obj_add_flag(dot_, LV_OBJ_FLAG_HIDDEN);
 +
 +        // The reply reads on black, in Muse's caption colour, clear of the corners.
 +        if (bottom_bar_ != nullptr) {
@@ -2088,7 +2033,6 @@ index 88b2d83..6645800 100644
 +        PrepareEmotions();
 +    }
 +
-+    static void Breathe(void* obj, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)obj, (lv_opa_t)v, 0); }
 +
 +    // The character's size: 256 is full; 160 while it answers. Scaling is
 +    // costly on this chip, so it runs only for the 300 ms move: at either
@@ -2590,7 +2534,8 @@ index 88b2d83..6645800 100644
 +        int level = qa_level.load() >= 0 ? qa_level.load() : mood_ == Mood::Speak ? audio.OutputLevel() : audio.InputLevel();
 +        for (int i = 4; i > 0; i--) meter_h_[i] = meter_h_[i - 1];
 +        meter_h_[0] = 6 + level * 34 / 100;
-+        for (int i = 0; i < 9; i++) lv_obj_set_height(meter_bars_[i], meter_h_[i < 4 ? 4 - i : i - 4]);
++        static const int arch[9] = {50, 65, 80, 92, 100, 92, 80, 65, 50};   // steady speech arches, not a flat fence
++        for (int i = 0; i < 9; i++) lv_obj_set_height(meter_bars_[i], 6 + (meter_h_[i < 4 ? 4 - i : i - 4] - 6) * arch[i] / 100);
 +    }
 +    void SetMood(Mood mood) {
 +        if (halo_ == nullptr) BuildMoods();
@@ -2849,23 +2794,6 @@ index 88b2d83..6645800 100644
 +    void Phase(bool ring, uint32_t dot, bool up) {
 +        if (approving_) up = true, ring = false, dot = 0;   // its card and keys stay clear: no ring or bars over them
 +        SetMood(ring ? Mood::Listen : up ? Mood::None : dot == 0xE07BFF ? Mood::Think : dot == 0x6FF0BF ? Mood::Speak : Mood::None);
-+        dot = 0;   // the dot at the top is gone: the ring and bars round the character say it
-+        ring = false;
-+        for (auto* w : rings_) lv_obj_set_flag(w, LV_OBJ_FLAG_HIDDEN, !ring);
-+        lv_anim_delete(dot_, Breathe);
-+        lv_obj_set_flag(dot_, LV_OBJ_FLAG_HIDDEN, dot == 0);
-+        if (dot != 0) {
-+            lv_obj_set_style_bg_color(dot_, lv_color_hex(dot), 0);
-+            lv_anim_t a;
-+            lv_anim_init(&a);
-+            lv_anim_set_var(&a, dot_);
-+            lv_anim_set_exec_cb(&a, Breathe);
-+            lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
-+            lv_anim_set_duration(&a, dot == 0xE07BFF ? 800 : 480);   // a breath every 1.6 s, or 0.96 s
-+            lv_anim_set_reverse_duration(&a, dot == 0xE07BFF ? 800 : 480);
-+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-+            lv_anim_start(&a);
-+        }
 +        if (up != up_ && emoji_box_ != nullptr) {
 +            up_ = up;
 +            ease_dy_ = -LV_VER_RES * 23 / 100;   // clear of a two-line question
@@ -2883,7 +2811,7 @@ index 88b2d83..6645800 100644
      }
  };
  
-@@ -147,6 +2408,46 @@ protected:
+@@ -147,6 +2336,46 @@ protected:
      }
  };
  
@@ -2930,7 +2858,7 @@ index 88b2d83..6645800 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2457,94 @@ private:
+@@ -156,58 +2385,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -3061,7 +2989,7 @@ index 88b2d83..6645800 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2591,7 @@ private:
+@@ -254,6 +2519,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -3069,7 +2997,7 @@ index 88b2d83..6645800 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2696,33 @@ private:
+@@ -358,11 +2624,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3104,7 +3032,7 @@ index 88b2d83..6645800 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2746,11 @@ public:
+@@ -386,6 +2674,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3116,7 +3044,7 @@ index 88b2d83..6645800 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2769,68 @@ public:
+@@ -404,16 +2697,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3686,10 +3614,10 @@ index 0000000..584f107
 +}  // namespace muse
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
 new file mode 100644
-index 0000000..72e280c
+index 0000000..aa7d67f
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_panels.h
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,205 @@
 +#pragma once
 +
 +#include "muse_apps.h"
@@ -3847,6 +3775,7 @@ index 0000000..72e280c
 +        const char* names[] = {"Chat", "Settings", "Wi-Fi", "About"};
 +        for (int i = 0; i < 4; i++) lv_obj_set_pos(Button(grid, icons[i], names[i], 153, 104, OnApp, this), x[i], y[i]);
 +        lv_obj_t* notes = Button(grid, MATERIAL_SYMBOLS_MIC, "Meeting notes", 320, 92, OnApp, this);
++        lv_obj_set_style_radius(notes, 24, 0);   // a card, as the tiles under it are, not a pill
 +        lv_obj_set_style_bg_color(notes, lv_color_hex(0x1A1214), 0);
 +        lv_obj_set_style_border_color(notes, lv_color_hex(0x7A2A28), 0);
 +        lv_obj_set_style_text_color(lv_obj_get_child(notes, 0), lv_color_hex(0xFF3B30), 0);
