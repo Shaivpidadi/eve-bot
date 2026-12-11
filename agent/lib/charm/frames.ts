@@ -21,7 +21,8 @@ export type DeviceMessage =
   | { readonly type: "abort"; readonly reason: string | null }
   | { readonly type: "mcp"; readonly payload: unknown }
   /** Notes mode on this repo's firmware: the listen that follows (or the one under way) is a meeting, until stop. */
-  | { readonly type: "notes"; readonly state: "start" | "stop" };
+  /** A meeting carried on over a new connection (Vercel's sockets end at 300 s) names itself and its part. */
+  | { readonly type: "notes"; readonly state: "start" | "stop"; readonly resume?: { readonly meeting: string; readonly part: number } };
 
 /** The audio the device records: 16 kHz mono, 60 ms Opus (it says so in `hello`). */
 export const DEVICE_AUDIO: AudioParams = { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 };
@@ -72,7 +73,12 @@ export function parseDeviceMessage(frame: string): DeviceMessage | null {
     case "mcp":
       return { type: "mcp", payload: raw.payload };
     case "notes":
-      return raw.state === "start" || raw.state === "stop" ? { type: "notes", state: raw.state } : null;
+      if (raw.state === "stop") return { type: "notes", state: "stop" };
+      if (raw.state !== "start") return null;
+      // A part number past 1 and a meeting id the hub gave out: anything else starts a new meeting.
+      return typeof raw.meeting === "string" && /^[a-z0-9-]{8,64}$/.test(raw.meeting) && Number.isInteger(raw.part) && (raw.part as number) >= 2 && (raw.part as number) <= 64
+        ? { type: "notes", state: "start", resume: { meeting: raw.meeting, part: raw.part as number } }
+        : { type: "notes", state: "start" };
     default:
       return null;
   }
@@ -91,7 +97,9 @@ export type ServerMessage =
   | { readonly type: "caption"; readonly text: string }
   /** Notes mode: start/stop, keep-alive tick, or the meeting's outcome (saved with a short summary, empty, or failed). */
   | { readonly type: "notes"; readonly state: "start" | "stop" | "live"; readonly seconds?: number }
-  | { readonly type: "notes"; readonly state: "saved" | "empty" | "failed"; readonly seconds: number; readonly summary?: string };
+  | { readonly type: "notes"; readonly state: "saved" | "empty" | "failed"; readonly seconds: number; readonly summary?: string }
+  /** The socket is about to end (Vercel's 300 s): the board reconnects at once and starts this meeting's next part. */
+  | { readonly type: "notes"; readonly state: "continue"; readonly meeting: string; readonly part: number };
 
 /** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
 export function captionFor(name: string): string | null {

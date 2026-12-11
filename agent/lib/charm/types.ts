@@ -57,6 +57,19 @@ export interface CharmHub {
   followThrough?(reply: string): Promise<void>;
 }
 
+/** A meeting's parts on the hub, kept by each connection that recorded one (`/bot/v1/charm/notes`). */
+export interface CharmMeetings {
+  save(meeting: string, part: { readonly n: number; readonly seconds: number; readonly transcript: string }): Promise<void>;
+  parts(meeting: string): Promise<readonly { readonly n: number; readonly seconds: number; readonly transcript: string }[]>;
+}
+
+/** What only some homes have: Vercel's socket ends at `socketMs`, and work after it is kept alive with `keep` (waitUntil). */
+export interface CharmSessionOptions {
+  readonly meetings?: CharmMeetings;
+  readonly socketMs?: number;
+  readonly keep?: (work: Promise<unknown>) => void;
+}
+
 export interface CharmTimers {
   now(): number;
   sleep(ms: number, signal?: AbortSignal): Promise<void>;
@@ -86,6 +99,10 @@ export const LIMITS = {
   idleMs: 45_000,
   /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
   handOffMs: 240_000,
+  /** A meeting's part is saved and the board told to carry on this long before its socket ends. */
+  rolloverBeforeMs: 60_000,
+  /** How long the part that ends a meeting waits for earlier parts still being saved. */
+  partsWaitMs: 45_000,
   /** How often a long turn tells the board it is still thinking: the stock firmware hangs up after 120 s of nothing. */
   nudgeMs: 30_000,
   /** The longest the words heard may take to come back: a stalled speech server ends the turn, not the charm. */
