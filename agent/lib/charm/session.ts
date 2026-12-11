@@ -80,6 +80,9 @@ export function withoutWake(words: string, wake: string | null): string {
 export const FOLLOW_UP_NO_SPEECH = 0.4;
 export const FOLLOW_UP_LOGPROB = -1.0;
 
+/** How much of what was heard while it spoke goes before a listen that talked over it: 1 s of 60 ms packets. */
+const BARGE_PACKETS = 16;
+
 /** How long past its wait a listen the server ends may run when the board sends no audio at all. */
 export const LISTEN_GRACE_MS = 10_000;
 
@@ -128,6 +131,11 @@ export class CharmSession {
   /** A meeting being recorded (Notes mode), and the timer that tells the board the line is still open. */
   private notes: NotesRecorder | null = null;
   private notesAlive: unknown = null;
+  /**
+   * Realtime mode (the board cancels its own echo): its mic stays open while it speaks. The last moments are kept,
+   * so a person who talks over the reply, and so starts a listen, is heard from their first word.
+   */
+  private recent: Uint8Array[] = [];
 
   constructor(
     private readonly socket: CharmSocket,
@@ -184,8 +192,11 @@ export class CharmSession {
       this.againUntil = null;   // a new press: its own window
       // After a reply the device listens for a follow-up, long enough to think of one: a conversation goes on without a press.
       this.followUp = this.replied;
+      // Talked over: what they said before the board knew is already here, not lost to the new listen.
+      const before = this.recent.splice(0);
       this.listen(message.mode, this.replied ? 10_000 : 8_000);
       this.replied = false;
+      for (const packet of before) this.onBinary(packet);
     } else if (message.type === "listen" && message.state === "stop" && this.state === "listening") {
       void this.answer(this.packets);
     }
@@ -200,7 +211,10 @@ export class CharmSession {
       }
       return;
     }
-    if (this.state !== "listening") return;
+    if (this.state !== "listening") {
+      if (this.mode === "realtime" && this.state === "speaking") this.recent = [...this.recent.slice(1 - BARGE_PACKETS), data];
+      return;
+    }
     if (this.packets.length < LIMITS.maxPackets) this.packets.push(data);
     const heard = this.endpointer?.push(data) ?? null;
     if (heard === "speech-ended") void this.answer(this.packets);
@@ -317,6 +331,7 @@ export class CharmSession {
         words = tap ?? (packets.length === 0 ? "" : withoutWake(await this.heard(packets, turn.signal), this.wake));
         marks.heard = this.timers.now();
         if (turn.signal.aborted) return;
+        if (tap === undefined && words !== "") this.trace(`heard "${words.slice(0, 60)}"${this.followUp ? " after a reply" : ""}`);
       }
       if (words === "") {
         // The board is still listening (its alert sound, a knock): listen on, rather than leave it unheard.
@@ -418,7 +433,13 @@ export class CharmSession {
         this.speaker.stop();
         if (endMood !== null && !turn.signal.aborted) this.send(emotion(endMood));
         this.replied = marks.sentence !== undefined;   // only after something said is the next listen a follow-up
-        this.toIdle();
+        this.recent = [];
+        if (this.mode === "realtime" && !turn.signal.aborted) {
+          // Realtime: the board listens on as its voice ends and says nothing of it, so the follow-up starts here.
+          this.followUp = this.replied;
+          this.listen(this.mode, 10_000);
+          this.replied = false;
+        } else this.toIdle();
         this.afterTurn();
       }
     }
