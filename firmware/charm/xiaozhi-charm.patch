@@ -10,6 +10,20 @@ index 45204d6..6348def 100644
                          fatfs
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
+diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
+index 80161a1..1f6bad9 100644
+--- a/main/Kconfig.projbuild
++++ b/main/Kconfig.projbuild
+@@ -1076,7 +1076,8 @@ config USE_DEVICE_AEC
+         || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_7 || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_8 || BOARD_TYPE_WAVESHARE_ESP32_P4_WIFI6_TOUCH_LCD_10_1 \
+         || BOARD_TYPE_ESP_VOCAT || BOARD_TYPE_CYBERAI_VOCAT_V2_0 || BOARD_TYPE_CYBERAI_VOCAT_V2_1 \
+         || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_3_49_V2 || BOARD_TYPE_WAVESHARE_ESP32_S3_RLCD_4_2 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_85B || BOARD_TYPE_ZHENGCHEN_CAM || BOARD_TYPE_ZHENGCHEN_CAM_ML307 \
+-        || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_4_3C || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54 || BOARD_TYPE_WAVESHARE_ESP32_S3_LCD_0_85 || BOARD_TYPE_AI_VOX3 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_43C || BOARD_TYPE_ATK_DNESP32S3_BOX3)
++        || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_4_3C || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_LCD_1_54 || BOARD_TYPE_WAVESHARE_ESP32_S3_LCD_0_85 || BOARD_TYPE_AI_VOX3 || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_43C || BOARD_TYPE_ATK_DNESP32S3_BOX3 \
++        || BOARD_TYPE_WAVESHARE_ESP32_S3_TOUCH_AMOLED_1_8_v2)
+     help
+         To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
+ 
 diff --git a/main/application.cc b/main/application.cc
 index 300a36c..96ee4c7 100644
 --- a/main/application.cc
@@ -375,7 +389,7 @@ index 866c2a7..9d5f748 100644
  
  
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 358a094..0e787b9 100644
+index 358a094..f9703c6 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
 @@ -1,4 +1,6 @@
@@ -393,7 +407,21 @@ index 358a094..0e787b9 100644
          PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
      });
      audio_engine_->OnVadStateChange([this](bool speaking) {
-@@ -348,6 +351,8 @@ void AudioService::AudioOutputTask() {
+@@ -311,6 +314,13 @@ void AudioService::AudioInputTask() {
+             int samples = 160;  // 10ms
+             std::vector<int16_t> data;
+             if (ReadAudioData(data, 16000, samples)) {
++                if (codec_->input_channels() == 2) {
++                    std::vector<int16_t> slot(data.size() / 2);
++                    for (int c = 0; c < 2; c++) {
++                        for (size_t i = 0; i < slot.size(); i++) slot[i] = data[2 * i + c];
++                        MeasureLevel(slot, slot_level_[c]);
++                    }
++                }
+                 audio_engine_->Feed(std::move(data));
+                 continue;
+             }
+@@ -348,6 +358,8 @@ void AudioService::AudioOutputTask() {
              callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
          }
  
@@ -402,7 +430,7 @@ index 358a094..0e787b9 100644
          codec_->OutputData(task.pcm);
  
          /* Update the last output time */
-@@ -566,6 +571,19 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+@@ -566,6 +578,19 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
      }
  }
  
@@ -423,21 +451,23 @@ index 358a094..0e787b9 100644
      AudioTask task;
      task.type = type;
 diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-index b79d033..78c15e6 100644
+index b79d033..33df150 100644
 --- a/main/audio/audio_service.h
 +++ b/main/audio/audio_service.h
-@@ -124,6 +124,10 @@ public:
+@@ -124,6 +124,12 @@ public:
      const std::string& GetLastWakeWord() const;
      std::vector<std::string> GetWakeWords() const;
      bool IsVoiceDetected() const { return voice_detected_; }
 +    // How loud the room is, 0..100, while the mic is being sent (Notes' bars).
 +    int InputLevel() const { return input_level_.load(); }
++    // The raw slots as recorded (left, right), loudness 0..100: which carries the microphone and which the speaker's copy.
++    std::atomic<int> slot_level_[2] = {};
 +    // The voice it plays, 0..100; 0 once nothing has played for 150 ms (between sentences).
 +    int OutputLevel() const { return esp_timer_get_time() - output_at_us_.load() > 150000 ? 0 : output_level_.load(); }
      bool IsIdle();
      bool IsPlaybackIdle();
      bool IsWakeWordRunning() const {
-@@ -200,6 +204,10 @@ private:
+@@ -200,6 +206,10 @@ private:
  
      bool audio_engine_initialized_ = false;
      bool voice_detected_ = false;
@@ -448,6 +478,96 @@ index b79d033..78c15e6 100644
  #if CONFIG_USE_DEVICE_AEC
      bool device_aec_enabled_ = true;
  #else
+diff --git a/main/audio/codecs/es8311_audio_codec.cc b/main/audio/codecs/es8311_audio_codec.cc
+index f09c983..665981e 100644
+--- a/main/audio/codecs/es8311_audio_codec.cc
++++ b/main/audio/codecs/es8311_audio_codec.cc
+@@ -8,10 +8,12 @@
+ 
+ Es8311AudioCodec::Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
+     gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
+-    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted) {
++    gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk, bool pa_inverted, bool reference) {
+     duplex_ = true; // 是否双工
+-    input_reference_ = false; // 是否使用参考输入，实现回声消除
+-    input_channels_ = 1; // 输入通道数
++    // With a reference, the ES8311 records two slots: the microphone (ADC, left) and what the DAC plays (right),
++    // which the AFE's echo canceller takes out of the microphone: it can hear a person over its own voice.
++    input_reference_ = reference;
++    input_channels_ = reference ? 2 : 1;
+     input_sample_rate_ = input_sample_rate;
+     output_sample_rate_ = output_sample_rate;
+     pa_pin_ = pa_pin;
+@@ -93,7 +95,7 @@ void Es8311AudioCodec::UpdateDeviceState() {
+ 
+         esp_codec_dev_sample_info_t fs = {
+             .bits_per_sample = 16,
+-            .channel = 1,
++            .channel = (uint8_t)(input_reference_ ? 2 : 1),
+             .channel_mask = 0,
+             .sample_rate = (uint32_t)input_sample_rate_,
+             .mclk_multiple = 0,
+@@ -178,6 +180,12 @@ void Es8311AudioCodec::SetOutputVolume(int volume) {
+     AudioCodec::SetOutputVolume(volume);
+ }
+ 
++void Es8311AudioCodec::SetInputGain(float gain) {
++    std::lock_guard<std::mutex> lock(data_if_mutex_);
++    if (dev_ != nullptr) ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_set_in_gain(dev_, gain));
++    AudioCodec::SetInputGain(gain);
++}
++
+ void Es8311AudioCodec::EnableInput(bool enable) {
+     std::lock_guard<std::mutex> lock(data_if_mutex_);
+     if (codec_if_ == nullptr) {
+@@ -210,7 +218,11 @@ int Es8311AudioCodec::Read(int16_t* dest, int samples) {
+ }
+ 
+ int Es8311AudioCodec::Write(const int16_t* data, int samples) {
+-    if (output_enabled_) {
++    if (output_enabled_ && input_reference_) {   // two slots open: the voice on both
++        stereo_.resize(samples * 2);
++        for (int i = 0; i < samples; i++) stereo_[2 * i] = stereo_[2 * i + 1] = data[i];
++        ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)stereo_.data(), samples * 2 * sizeof(int16_t)));
++    } else if (output_enabled_) {
+         ESP_ERROR_CHECK_WITHOUT_ABORT(esp_codec_dev_write(dev_, (void*)data, samples * sizeof(int16_t)));
+     }
+     return samples;
+diff --git a/main/audio/codecs/es8311_audio_codec.h b/main/audio/codecs/es8311_audio_codec.h
+index e9dd32d..10569ea 100644
+--- a/main/audio/codecs/es8311_audio_codec.h
++++ b/main/audio/codecs/es8311_audio_codec.h
+@@ -28,14 +28,16 @@ private:
+ 
+     virtual int Read(int16_t* dest, int samples) override;
+     virtual int Write(const int16_t* data, int samples) override;
++    std::vector<int16_t> stereo_;   // with a reference: the mono voice on both slots
+ 
+ public:
+     Es8311AudioCodec(void* i2c_master_handle, i2c_port_t i2c_port, int input_sample_rate, int output_sample_rate,
+         gpio_num_t mclk, gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout, gpio_num_t din,
+-        gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk = true, bool pa_inverted = false);
++        gpio_num_t pa_pin, uint8_t es8311_addr, bool use_mclk = true, bool pa_inverted = false, bool reference = false);
+     virtual ~Es8311AudioCodec();
+ 
+     virtual void SetOutputVolume(int volume) override;
++    virtual void SetInputGain(float gain) override;
+     virtual void EnableInput(bool enable) override;
+     virtual void EnableOutput(bool enable) override;
+ };
+diff --git a/main/audio/engines/afe_audio_engine.cc b/main/audio/engines/afe_audio_engine.cc
+index e245876..f3836c1 100644
+--- a/main/audio/engines/afe_audio_engine.cc
++++ b/main/audio/engines/afe_audio_engine.cc
+@@ -131,7 +131,7 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
+     }
+ 
+     afe_config->aec_init = codec_->input_reference();
+-    afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
++    afe_config->aec_mode = codec_->input_reference() ? AEC_MODE_FD_HIGH_PERF : AEC_MODE_FD_LOW_COST;   // a speaker an inch from the mic: the stronger canceller
+     afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
+     afe_config->ns_init = false;
+     afe_config->vad_init = kUseAfeForVoiceProcessing;
 diff --git a/main/boards/common/i2c_device.cc b/main/boards/common/i2c_device.cc
 index 9d1ff25..e58dfea 100644
 --- a/main/boards/common/i2c_device.cc
@@ -536,10 +656,10 @@ index 7ee973c..8de99db 100644
      /**
       * WiFi connection timeout callback
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-index 735d527..449af05 100644
+index 735d527..73016a4 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/config.json
-@@ -6,7 +6,19 @@
+@@ -6,7 +6,20 @@
          {
              "name": "esp32-s3-touch-amoled-1.8-v2",
              "sdkconfig_append": [
@@ -556,12 +676,13 @@ index 735d527..449af05 100644
 +                "CONFIG_BT_NIMBLE_ROLE_OBSERVER=n",
 +                "CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1",
 +                "CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2=y",
-+                "CONFIG_LV_FONT_MONTSERRAT_48=y"
++                "CONFIG_LV_FONT_MONTSERRAT_48=y",
++                "CONFIG_USE_DEVICE_AEC=y"
              ]
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..775933a 100644
+index 88b2d83..26edd59 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -677,7 +798,7 @@ index 88b2d83..775933a 100644
      }
  };
  
-@@ -123,8 +187,2148 @@ public:
+@@ -123,8 +187,2158 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -917,6 +1038,16 @@ index 88b2d83..775933a 100644
 +            const char* status = rest == "listening" ? Lang::Strings::LISTENING : rest == "speaking" ? Lang::Strings::SPEAKING : rest == "idle" ? Lang::Strings::STANDBY : rest.c_str();
 +            SetStatus(status);
 +            return "ok";
++        }
++        if (verb == "gain" && !rest.empty()) {   // the microphone's gain in dB, now: to find where its own voice no longer clips
++            Board::GetInstance().GetAudioCodec()->SetInputGain(atoi(rest.c_str()));
++            return "ok";
++        }
++        if (verb == "slots") {   // the two recorded slots and the voice's own level: is the echo reference where the AFE expects it
++            auto& audio = Application::GetInstance().GetAudioService();
++            char out[80];
++            snprintf(out, sizeof(out), "left %d right %d out %d in %d", audio.slot_level_[0].load(), audio.slot_level_[1].load(), audio.OutputLevel(), audio.InputLevel());
++            return out;
 +        }
 +        if (verb == "press") {   // "press pwr" (the button above, through its task), "press boot" (below, as its click does)
 +            if (rest == "pwr") qa_pwr = true;
@@ -2826,7 +2957,7 @@ index 88b2d83..775933a 100644
      }
  };
  
-@@ -147,6 +2351,46 @@ protected:
+@@ -147,6 +2361,46 @@ protected:
      }
  };
  
@@ -2873,7 +3004,7 @@ index 88b2d83..775933a 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2400,94 @@ private:
+@@ -156,58 +2410,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -3004,7 +3135,7 @@ index 88b2d83..775933a 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2534,7 @@ private:
+@@ -254,6 +2544,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -3012,7 +3143,7 @@ index 88b2d83..775933a 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2639,33 @@ private:
+@@ -358,11 +2649,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3047,7 +3178,7 @@ index 88b2d83..775933a 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2689,11 @@ public:
+@@ -386,12 +2699,17 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3059,7 +3190,14 @@ index 88b2d83..775933a 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2712,68 @@ public:
+         static Es8311AudioCodec audio_codec(codec_i2c_bus_, I2C_NUM_0, AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE,
+             AUDIO_I2S_GPIO_MCLK, AUDIO_I2S_GPIO_BCLK, AUDIO_I2S_GPIO_WS, AUDIO_I2S_GPIO_DOUT, AUDIO_I2S_GPIO_DIN,
+-            AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR);
++            AUDIO_CODEC_PA_PIN, AUDIO_CODEC_ES8311_ADDR, true, false, true);   // with the DAC as the echo reference
+         return &audio_codec;
+     }
+ 
+@@ -404,16 +2722,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
