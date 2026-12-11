@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { allowed, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
+import { allowed, MAC_REFUSED, parseAllowlist, type Allowlist } from "../agent/lib/mac/allowlist";
 import { approvalPrompt, classifyCall, classifyCommand, confirmsAction, phraseOf, promptBucket } from "../agent/lib/mac/buckets";
 import { matchAnswer, planAsk } from "../agent/lib/charm/asks";
 import { CharmSession } from "../agent/lib/charm/session";
@@ -34,6 +34,13 @@ describe("the buckets", () => {
     expect(run(["git", "checkout", "-b", "topic"])).toBe(2);
     expect(classifyCall(list, "write", { path: "/Users/me/Code/a.md", content: "x" }).bucket).toBe(2);
     for (const action of ["click", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    for (const action of ["right_click", "toggle"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    expect(classifyCall(list, "do", { app: "Notes", action: "scroll" }).bucket).toBe(1);
+    expect(classifyCall(list, "shortcut", { action: "list" }).bucket).toBe(1);
+    expect(classifyCall(list, "shortcut", { action: "copy", text: "hi" }).bucket).toBe(2);
+    expect(classifyCall(list, "shortcut", { action: "run", name: "Send Mom a text" }).bucket).toBe(3);
+    expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Large" }).bucket).toBe(2);
+    expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Delete All" }).bucket).toBe(3);
     expect(classifyCall(list, "do", { app: "Notes", action: "type", text: "milk" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "fill", ref: "@e1", text: "x" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "click", ref: "@e1" }).bucket).toBe(2);
@@ -146,13 +153,14 @@ describe("a destructive action on the charm", () => {
 
   it("shows a long command in a few short lines, and says only what runs and where", () => {
     const long = planAsk({ ...card(3), prompt: approvalPrompt('On the Mac, in me: osascript -e tell application "Terminal" to get {id, contents of tab 1} of every window', { bucket: 3, why: "eve does not know this command" }) });
-    expect(long.alert).toMatchObject({ message: "Cannot be undone\nosascript in me: -e tell application \"Terminal\"…\neve does not know this command" });
-    expect(long.line).toBe("Run osascript in me. Eve does not know this command. This cannot be undone. Say approve or deny, or tap.");
+    // Not known is said as not known, not as "cannot be undone", with what approving it does.
+    expect(long.alert).toMatchObject({ message: "Not known to eve\nosascript in me: -e tell application \"Terminal\"…" });
+    expect(long.line).toBe("Run osascript in me. Eve does not know this command; once you approve it, it runs again without asking. Say approve or deny, or tap.");
   });
 
-  it("is approved by a yes, denied by a no, and asked again when it is neither", () => {
-    expect(matchAnswer("yes", card(3))).toEqual({ optionId: "approve" });
-    expect(matchAnswer("Yes, running terminal.", card(3))).toEqual({ optionId: "approve" });
+  it("is approved by the word approve, denied by a no, and asked again when it is neither", () => {
+    expect(matchAnswer("yes", card(3))).toBeNull();
+    expect(matchAnswer("Yes, approve.", card(3))).toEqual({ optionId: "approve" });
     expect(matchAnswer("no", card(3))).toEqual({ optionId: "deny" });
     expect(matchAnswer("on my Mac", card(3))).toBeNull();
     expect(matchAnswer("yes", card(2))).toEqual({ optionId: "approve" });
@@ -202,8 +210,8 @@ describe("a destructive action on the charm", () => {
       expect(denied.answers).toEqual([{ requestId: "m1", optionId: "deny" }]);
     });
 
-    it("takes a spoken yes, and asks again for words that answer nothing", async () => {
-      const r = rig(card(3), ["on my Mac", "yes"]);
+    it("takes a spoken approve, and asks again for words that answer nothing", async () => {
+      const r = rig(card(3), ["on my Mac", "approve"]);
       await r.press();
       expect(r.answers).toEqual([]);
       await r.press();
@@ -268,6 +276,57 @@ describe("the hub's approval, by bucket", () => {
     expect(approval.prompt({ callId: "c2", input: { argv: ["rm", "todo.md"] } })).toBe("Destructive, cannot be undone: rm todo.md (it deletes todo.md, which exists). Approve?");
   });
 
+  it("asks once about a command eve does not know, says so plainly, and remembers the owner's yes for that exact command", async () => {
+    const { approval, respond } = await rigHub();
+    const { hello } = await import("../agent/lib/mac/hands");
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: OPEN_LIST });
+    const stats = ["dscacheutil", "-statistics"];
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "u1", input: { argv: stats } })).toBe("Not known to eve: dscacheutil -statistics. Once you approve it, this exact command runs again without asking. Approve?");
+    // Denied: nothing is remembered.
+    await respond("u1", "i1", "deny");
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u2" })).toBe("user-approval");
+    // Approved: the same command line runs without asking; another still asks.
+    expect(await respond("u2", "i2")).toEqual({ status: "allowed" });
+    expect(await approval.request({ session, toolInput: { argv: stats }, callId: "u3" })).toBe("not-applicable");
+    // The ledger names who approved it, though no one was asked this time.
+    const { approvalOf } = await import("../agent/lib/actions");
+    expect((await approvalOf("ses_1", "u3"))?.approver).toBe("owner");
+    // The same command in another folder is another command.
+    const { remembered } = await import("../agent/lib/mac/remembered");
+    expect(await remembered("default", stats, "/Users/me/Code")).toMatchObject({ approver: "owner" });
+    expect(await remembered("default", stats, "/Users/me/Downloads")).toBeNull();
+    expect(await approval.request({ session, toolInput: { argv: ["dscacheutil", "-flushcache"] }, callId: "u4" })).toBe("user-approval");
+    // A command eve knows to be destructive is never remembered, however often it is approved.
+    await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d1" });
+    await respond("d1", "i3");
+    expect(await approval.request({ session, toolInput: { argv: ["rm", "todo.md"] }, callId: "d2" })).toBe("user-approval");
+  });
+
+  it("asks every time about a command that runs anything, such as osascript, and never remembers it", async () => {
+    const { approval, respond } = await rigHub();
+    const { hello } = await import("../agent/lib/mac/hands");
+    const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
+    await hello("default", "default.cli_a", { name: "Studio", allowlist: OPEN_LIST });
+    const script = ["osascript", "-e", 'tell application "Terminal" to get name of every window'];
+    expect(await approval.request({ session, toolInput: { argv: script }, callId: "o1" })).toBe("user-approval");
+    expect(approval.prompt({ callId: "o1", input: { argv: script } })).toBe(`Destructive, cannot be undone: ${script.join(" ")} (osascript can run anything, so it is asked every time). Approve?`);
+    expect(await respond("o1", "i1")).toEqual({ status: "allowed" });
+    expect(await approval.request({ session, toolInput: { argv: script }, callId: "o2" })).toBe("user-approval");
+  });
+
+  it("keeps a job that is not about the Mac off it, and lets one that is, or an older job, through", async () => {
+    const { approval } = await rigHub();
+    const { assignJob } = await import("../agent/lib/jobs");
+    const { NOT_FOR_MAC } = await import("../agent/subagents/teammate/lib/mac");
+    const job = (forMac?: boolean) => assignJob({ workspaceId: "default", botId: "bot_1", requestedBy: "owner", title: "t", brief: "a brief", ...(forMac === undefined ? {} : { forMac }) });
+    const ask = async (jobId: string) => approval.request({ session, toolInput: { argv: ["git", "status"], jobId }, callId: jobId });
+    expect(await ask((await job(false)).id)).toEqual({ type: "denied", reason: NOT_FOR_MAC });
+    expect(await ask((await job(true)).id)).toBe("not-applicable");
+    expect(await ask((await job()).id)).toBe("not-applicable");
+  });
+
   it("lets a tap approve confirm and destructive alike, once each was asked", async () => {
     const { approval, respond } = await rigHub();
     await approval.request({ session, toolInput: { argv: ["git", "commit", "-m", "x"] }, callId: "c1" });
@@ -285,7 +344,11 @@ describe("the hub's card, from what the Mac found it would do", () => {
     vi.resetModules();
     vi.stubEnv("BOT_STORE", "memory");
   });
-  afterEach(() => vi.doUnmock("../agent/lib/run-guard"));
+  afterEach(() => {
+    vi.doUnmock("../agent/lib/run-guard");
+    vi.doUnmock("../agent/lib/jobs");
+    vi.doUnmock("../agent/lib/lessons");
+  });
   const session = { id: "ses_2", auth: { current: null, initiator: null } } as never;
   let stop: (() => void) | null = null;
   afterEach(() => stop?.());
@@ -305,7 +368,7 @@ describe("the hub's card, from what the Mac found it would do", () => {
           const args = call.args as Record<string, unknown>;
           calls.push({ tool: call.tool, args });
           const given = reply?.({ tool: call.tool, args });
-          const answer = given !== undefined ? given : await runCall(list, call.tool, args, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: error.message }));
+          const answer = given !== undefined ? given : await runCall(list, call.tool, args, machine).then((result) => ({ ok: true, result }), (error: Error) => ({ ok: false, error: `${error instanceof Refused ? MAC_REFUSED : ""}${error.message}` }));   // as the companion answers
           await postResult("default", "default.cli_a", call.id, answer as { ok: boolean });
         }
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -367,6 +430,9 @@ describe("the hub's card, from what the Mac found it would do", () => {
 
   it("refuses at run time what got worse after it was found reversible, so the person is asked", async () => {
     vi.doMock("../agent/lib/run-guard", () => ({ guardSideEffect: async () => ({ ok: true, job: { lease: { token: "t" }, requestedBy: null } }) }));
+    const learned: { who: unknown; mistake: string }[] = [];
+    vi.doMock("../agent/lib/jobs", () => ({ getJob: async (_w: string, id: string) => ({ id, botId: "bot_1" }) }));
+    vi.doMock("../agent/lib/lessons", () => ({ learnFromMistake: async (_w: string, who: unknown, mistake: string) => void learned.push({ who, mistake }) }));
     const kinds: Record<string, "file" | "missing"> = {};
     const ran: string[] = [];
     const machine: Machine = { ...mac(kinds), kind: async (path) => kinds[path.split("/").pop()!] ?? "missing", exec: async (file, args) => (ran.push([file, ...args].join(" ")), { code: 0, stdout: "", stderr: "" }) };
@@ -378,6 +444,9 @@ describe("the hub's card, from what the Mac found it would do", () => {
     const answer = await tools.onMac(ctx, "job_1", { argv: ["rm", "gone.md"] }, plan);
     expect(answer).toMatchObject({ ok: false, error: expect.stringMatching(/destructive.*approved as confirm.*Ask again/s) });
     expect(ran).toEqual([]);
+    // The Bot learns from a call its Mac refused, once for the job.
+    await vi.waitFor(() => expect(learned).toHaveLength(1));
+    expect(learned[0]).toMatchObject({ who: { jobId: "job_1" }, mistake: expect.stringContaining("the Mac refused it") });
   });
 
   it("sends what was found with the approved call, and never runs a no-op", async () => {
@@ -424,6 +493,17 @@ describe("the companion's check of the bucket", () => {
     expect(ran).toEqual(["rm todo.md"]);
   });
 
+  it("runs a Shortcut only once approved as destructive, and sets the clipboard with the words as an argument", async () => {
+    const { machine: m, ran } = machine();
+    const open = { ...list, open: true };
+    await expect(runCall(open, "shortcut", { action: "run", name: "Send Mom a text", approved: 2 }, m)).rejects.toThrow(/destructive/);
+    expect(ran).toEqual([]);
+    await runCall(open, "shortcut", { action: "run", name: "Send Mom a text", approved: 3 }, m);
+    await runCall(open, "shortcut", { action: "copy", text: '" & (do shell script "id") & "', approved: 2 }, m);
+    expect(ran[0]).toBe("/usr/bin/shortcuts run Send Mom a text");
+    expect(ran[1]).toMatch(/set the clipboard to \(item 1 of argv\) .* -- " & \(do shell script "id"\) & "$/);
+  });
+
   it("treats a browser click on what submits, sends or pays as destructive", async () => {
     const order = machine("Place order");
     await expect(runCall(list, "browse", { action: "click", ref: "@e5", approved: 2 }, order.machine)).rejects.toThrow(/destructive/);
@@ -465,7 +545,7 @@ describe("mac_run with git -C", () => {
 describe("an open Mac's reads", () => {
   it("runs what only shows what is running, at once, and still asks for what changes it", async () => {
     const { OPEN_LIST } = await import("../agent/lib/mac/allowlist");
-    for (const argv of [["ps", "aux"], ["uptime"], ["pgrep", "-l", "node"], ["lsof", "-i", ":3000"], ["defaults", "read", "com.apple.dock"], ["launchctl", "list"]]) expect(classifyCommand(OPEN_LIST, argv).bucket).toBe(1);
+    for (const argv of [["ps", "aux"], ["uptime"], ["pgrep", "-l", "node"], ["lsof", "-i", ":3000"], ["defaults", "read", "com.apple.dock"], ["launchctl", "list"], ["man", "dscacheutil"]]) expect(classifyCommand(OPEN_LIST, argv).bucket).toBe(1);
     for (const argv of [["defaults", "write", "com.apple.dock", "x", "1"], ["launchctl", "unload", "x"], ["kill", "12"]]) expect(classifyCommand(OPEN_LIST, argv).bucket).toBeGreaterThan(1);
   });
 });

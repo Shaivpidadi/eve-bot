@@ -15,7 +15,7 @@ import { createDoc, listDocs, readDoc, updateDoc } from "./store";
  */
 
 /** What a token may be used for; each console route names the one it needs. */
-export const SCOPES = ["rooms:read", "rooms:write", "jobs:write", "team:read", "team:write", "connectors:write", "hands:mac"] as const;
+export const SCOPES = ["rooms:read", "rooms:write", "jobs:write", "team:read", "team:write", "connectors:write", "hands:mac", "charms:write"] as const;
 export type Scope = (typeof SCOPES)[number];
 
 export interface ClientRecord {

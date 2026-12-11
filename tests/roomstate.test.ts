@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as rooms0 from "../agent/lib/roomstate";
-import { isWedged, WEDGED_AFTER_MS } from "../agent/lib/roomstate";
+import { isWedged, OPEN_TURN_STALL_MS, WEDGED_AFTER_MS } from "../agent/lib/roomstate";
 
 const t0 = Date.parse("2026-09-22T09:00:00.000Z");
 const at = (offsetMs: number) => new Date(t0 + offsetMs).toISOString();
@@ -36,6 +36,21 @@ describe("a thread's earlier sessions", () => {
     vi.stubEnv("BOT_STORE", "memory");
   });
 
+  it("calls an open turn wedged once a message sent into it never reached its stream", () => {
+    const later = t0 + OPEN_TURN_STALL_MS;
+    const open = { sentAt: at(0), turnAt: null, active: true, sentLine: 349 };
+    // The stream did not move: nothing took the message in (a paused turn whose run died).
+    expect(isWedged(open, later, WEDGED_AFTER_MS, 349)).toBe(true);
+    // The turn took it in: a job still working, never cut off.
+    expect(isWedged(open, later, WEDGED_AFTER_MS, 351)).toBe(false);
+    // Too soon (one long command keeps a working turn quiet for minutes), or nothing known: left alone.
+    expect(isWedged(open, t0 + WEDGED_AFTER_MS * 2, WEDGED_AFTER_MS, 349)).toBe(false);
+    expect(isWedged(open, later)).toBe(false);
+    expect(isWedged({ ...open, sentLine: null }, later, WEDGED_AFTER_MS, 349)).toBe(false);
+    // The runtime's notes keep arriving every minute: the stream's own time is what counts.
+    expect(isWedged({ ...open, sentAt: at(OPEN_TURN_STALL_MS - 1_000), sentLineAt: at(0) }, later, WEDGED_AFTER_MS, 349)).toBe(true);
+  });
+
   it("keeps the sessions a thread moved off, oldest first, and clears them when it starts over", async () => {
     const rooms = await import("../agent/lib/roomstate");
     await rooms.noteSession("ws", "desk", "s1");
@@ -48,6 +63,34 @@ describe("a thread's earlier sessions", () => {
     expect(await rooms.getRoomState("ws", "desk")).toMatchObject({ sessionId: "s3", sessions: ["s1", "s2"] });
     await rooms.resetRoom("ws", "desk");
     expect(await rooms.getRoomState("ws", "desk")).toMatchObject({ sessionId: null, sessions: [] });
+  });
+
+  it("restarts a room once when two senders find it wedged together", async () => {
+    const rooms = await import("../agent/lib/roomstate");
+    const from = (await rooms.getRoomState("ws", "twice"))?.generation ?? 0;
+    expect(await rooms.restartRoomFrom("ws", "twice", from)).toEqual({ generation: from + 1, restarted: true });
+    // The second saw the same stuck generation: it leaves the first one's restart alone.
+    expect(await rooms.restartRoomFrom("ws", "twice", from)).toEqual({ generation: from + 1, restarted: false });
+    expect(await rooms.getRoomState("ws", "twice")).toMatchObject({ generation: from + 1, restarts: 1 });
+  });
+
+  it("remembers when a stream stalled, through the runtime's notes and later sends into the same stall", async () => {
+    const rooms = await import("../agent/lib/roomstate");
+    await rooms.noteSent("ws", "stall", at(0), 349);
+    await rooms.noteSent("ws", "stall", at(60_000));
+    await rooms.noteSent("ws", "stall", at(90_000), 349);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentAt: at(90_000), sentLine: 349, sentLineAt: at(0) });
+    // The stream moved: the clock starts again; a restart clears it.
+    await rooms.noteSent("ws", "stall", at(120_000), 352);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentLine: 352, sentLineAt: at(120_000) });
+    await rooms.noteSent("ws", "stall", at(130_000), null);
+    expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentLine: null, sentLineAt: null });
+    // A fresh session (short stream) or a new turn never inherits the old stall.
+    for (const clear of [() => rooms.restartRoom("ws", "stall"), () => rooms.noteTurnStarted("ws", "stall")]) {
+      await rooms.noteSent("ws", "stall", at(140_000), 349);
+      await clear();
+      expect(await rooms.getRoomState("ws", "stall")).toMatchObject({ sentLine: null, sentLineAt: null });
+    }
   });
 });
 

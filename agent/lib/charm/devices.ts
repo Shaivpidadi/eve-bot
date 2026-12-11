@@ -31,6 +31,12 @@ export interface DeviceRecord {
   /** The language its firmware speaks, from its boot check ("en"): speech to text is told it, not left to guess. */
   readonly language?: string;
   readonly heard?: number;
+  /** The room's generation that place is in: a room started over is a new stream, read from its start. */
+  readonly heardGeneration?: number;
+  /** When its gateway last started a session for it: the charm's socket reached the hub (the Mac app's "ready"). */
+  readonly connectedAt?: string;
+  /** Its battery when it last said, as its firmware reports it (`self.get_device_status`); none without one. */
+  readonly battery?: { readonly level: number; readonly charging: boolean; readonly at: string };
 }
 
 export type PublicDevice = Omit<DeviceRecord, "sealedToken" | "clientId">;
@@ -65,8 +71,10 @@ export async function addDevice(input: { workspaceId: string; deviceId: string; 
     apiClientId: client.id,
   };
   await createDoc(recordKey(input.workspaceId, id), record);
-  // A board paired again moves to its newest record; the older one stops at its next check.
+  const older = (await readDoc<{ workspaceId: string; id: string }>(indexKey(input.deviceId)))?.value;
+  // A board paired again moves to its newest record, and the older is revoked: its token, wherever it went, stops.
   await writeDoc(indexKey(input.deviceId), { workspaceId: input.workspaceId, id });
+  if (older !== undefined && older.id !== id) await revokeDevice(older.workspaceId, older.id);
   return publicDevice(record);
 }
 
@@ -78,6 +86,12 @@ export async function deviceForBoard(deviceId: string, clientId: string): Promis
   if (record === undefined || record.revoked || !same(record.deviceId.toLowerCase(), deviceId.trim().toLowerCase()) || !same(record.clientId, clientId)) return null;
   const token = await unsealWith(LABEL, record.sealedToken);
   return token === null ? null : { record, token };
+}
+
+/** The board's device as Settings shows it, when it is paired with this Client-Id. */
+export async function pairedDevice(deviceId: string, clientId: string): Promise<PublicDevice | null> {
+  const found = await deviceForBoard(deviceId, clientId);
+  return found === null ? null : publicDevice(found.record);
 }
 
 /** The record a device token belongs to, if it is current: right token, not revoked. */
@@ -99,13 +113,30 @@ export async function renameDevice(workspaceId: string, id: string, name: string
   return next === null ? null : publicDevice(next);
 }
 
+/**
+ * The charm reached the hub: its gateway starting a session (at most once a minute), or its check at
+ * boot (every time: the Mac app waits for the one after set-up, and boots are few).
+ */
+export async function noteConnected(device: DeviceRecord, now = Date.now(), always = false): Promise<void> {
+  if (!always && device.connectedAt !== undefined && now - Date.parse(device.connectedAt) < 60_000) return;
+  await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, connectedAt: new Date(now).toISOString() }));
+}
+
 /** Moves the charm's place in its room forward (never back). */
-export async function noteHeard(workspaceId: string, id: string, cursor: number): Promise<number | null> {
-  const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) =>
-    current === null || current.revoked || cursor <= (current.heard ?? 0) ? null : { ...current, heard: Math.floor(cursor) },
-  );
+export async function noteHeard(workspaceId: string, id: string, cursor: number, generation = 0): Promise<number | null> {
+  const next = await updateDoc<DeviceRecord>(recordKey(workspaceId, id), (current) => {
+    if (current === null || current.revoked) return null;
+    // Only forward within one generation of the room; a room started over begins again from its start.
+    const same = (current.heardGeneration ?? 0) === generation;
+    // Never heard (a new charm) is written even at 0, an empty room: it is how a first session is told apart.
+    if (same && current.heard !== undefined && cursor <= current.heard) return null;
+    return { ...current, heard: Math.floor(cursor), heardGeneration: generation };
+  });
   return next?.heard ?? null;
 }
+
+/** Where the charm had heard its room to, if that was in the room as it now stands (not one since started over). */
+export const heardIn = (device: DeviceRecord, generation: number): number | null => ((device.heardGeneration ?? 0) === generation ? (device.heard ?? null) : null);
 
 /** Whether any workspace has a charm paired and not revoked: `npm start` runs the charm's socket server only then. */
 export async function anyCharmPaired(): Promise<boolean> {
@@ -129,6 +160,12 @@ export async function noteLanguage(deviceId: string, clientId: string, code: unk
   const found = await deviceForBoard(deviceId, clientId).catch(() => null);
   if (found === null || found.record.language === language) return;
   await updateDoc<DeviceRecord>(recordKey(found.record.workspaceId, found.record.id), (current) => (current === null || current.revoked ? null : { ...current, language })).catch(() => undefined);
+}
+
+/** Keeps the battery a charm reported as its socket opened. */
+export async function noteBattery(device: DeviceRecord, level: number, charging: boolean, now = Date.now()): Promise<void> {
+  const battery = { level: Math.max(0, Math.min(100, Math.round(level))), charging, at: new Date(now).toISOString() };
+  await updateDoc<DeviceRecord>(recordKey(device.workspaceId, device.id), (current) => (current === null || current.revoked ? null : { ...current, battery }));
 }
 
 /** Revokes for good: the token stops at once, and the board is asked to pair again at its next boot. */

@@ -141,7 +141,7 @@ export function withOutputLimit<T extends { readonly model: string; readonly mod
   if (maxOutput == null || maxOutput <= 0) return selection;
   return {
     ...selection,
-    model: wrapLanguageModel({ model: gateway(selection.model), middleware: defaultSettingsMiddleware({ settings: { maxOutputTokens: Math.min(maxOutput, MAX_OUTPUT_CEILING) } }) }),
+    model: wrapLanguageModel({ model: steadyModel(gateway(selection.model)), middleware: defaultSettingsMiddleware({ settings: { maxOutputTokens: Math.min(maxOutput, MAX_OUTPUT_CEILING) } }) }),
     // eve cannot look a live model up, so it is told the context window too.
     modelContextWindowTokens: selection.modelContextWindowTokens ?? listed?.context ?? UNLISTED_CONTEXT_TOKENS,
   };

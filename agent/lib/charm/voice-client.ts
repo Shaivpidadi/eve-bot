@@ -15,17 +15,19 @@ export function httpVoice(options: { readonly baseUrl: string; readonly token: (
     return new Error(typeof body?.error === "string" ? body.error : `Could not ${what} (${response.status}).`);
   };
   return {
-    async transcribe(ogg) {
+    async transcribe(ogg, signal) {
       // The board's own language: left to guess per press, Whisper heard "Hey, again" as Portuguese.
       const language = options.language ? `?language=${encodeURIComponent(options.language)}` : "";
       const response = await fetcher(`${base}/transcribe${language}`, {
         method: "POST",
         headers: { authorization: `Bearer ${await options.token()}`, "content-type": "audio/ogg" },
         body: ogg.slice(),
+        signal,
       });
       if (!response.ok) throw await failed(response, "transcribe");
-      const body = (await response.json()) as { text?: unknown };
-      return typeof body.text === "string" ? body.text : "";
+      const body = (await response.json()) as { text?: unknown; noSpeech?: unknown; logprob?: unknown };
+      const text = typeof body.text === "string" ? body.text : "";
+      return { text, ...(typeof body.noSpeech === "number" ? { noSpeech: body.noSpeech } : {}), ...(typeof body.logprob === "number" ? { logprob: body.logprob } : {}) };
     },
     async speak(text, signal) {
       const response = await fetcher(`${base}/speak`, {

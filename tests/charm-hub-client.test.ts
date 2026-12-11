@@ -49,6 +49,19 @@ describe("httpHub", () => {
     ]);
   });
 
+  it("keeps a waiting question's own choices, so a job's sign-off can be answered by voice", async () => {
+    const signOff = { requestId: "ask-1", kind: "question", prompt: "HQ finished it but needs you.", options: [{ id: "accept", label: "Approve" }, { id: "revise", label: "Send back" }] };
+    // As the room route serves it, from what the room recorded.
+    const { pendingToShow } = await import("../agent/lib/roomstate");
+    const served = pendingToShow([{ ...signOff, at: "2026-12-07T20:48:40Z" }]);
+    const fetcher = (async () => Response.json({ room: "charm", length: 9, pending: served })) as unknown as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    const [ask] = await client.waiting!(new AbortController().signal);
+    expect(ask).toEqual({ requestId: "ask-1", type: "question", prompt: "HQ finished it but needs you.", options: signOff.options });
+    const { matchAnswer } = await import("../agent/lib/charm/asks");
+    expect(matchAnswer("Approve.", ask!)).toMatchObject({ optionId: "accept" });
+  });
+
   it("brings news back with the approvals still waiting, not the ones answered", async () => {
     const opened = (id: string, title: string) => line("interaction.opened", { interactionId: id, request: { kind: "approval", prompt: title, title } });
     const { client } = hub([
@@ -81,6 +94,30 @@ describe("httpHub", () => {
     ];
     const { client } = hub([...earlier, "not json", ...ours]);
     expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "text", delta: "Yes." }, { kind: "done" }]);
+  });
+
+  it("asks an approval an earlier turn waits on, as the words queued behind it start only once it is answered", async () => {
+    const earlier = [
+      line("call.input", { name: "run_job", kind: "tool" }),
+      JSON.stringify({ type: "interaction.opened", cursor: 9, data: { interactionId: "ask-1", request: { kind: "approval", prompt: "Run lsappinfo?", title: "Run lsappinfo?" } } }),
+      line("turn.paused", {}),
+    ];
+    const { client } = hub(earlier);
+    const got = await collect(client.turn(WORDS, new AbortController().signal));
+    expect(got.map((event) => event.kind)).toEqual(["ask", "done"]);
+    expect(got[0]).toMatchObject({ ask: { requestId: "ask-1", prompt: "Run lsappinfo?" } });
+  });
+
+  it("names the tool a turn calls, from the first line of its input", async () => {
+    const lines = [
+      line("delivery.consumed", { parts: [{ kind: "text", text: WORDS }] }),
+      line("call.input", { callId: "c1", delta: "", kind: "tool", name: "web_search" }),
+      line("call.input", { callId: "c1", delta: "{\"q" }),
+      line("call.started", { callId: "c1" }),
+      line("turn.settled", { outcome: "completed" }),
+    ];
+    const { client } = hub(lines);
+    expect(await collect(client.turn(WORDS, new AbortController().signal))).toEqual([{ kind: "call", name: "web_search" }, { kind: "call" }, { kind: "done" }]);
   });
 
   it("waits for a new room's session instead of giving up on its first stream", async () => {
@@ -134,7 +171,33 @@ describe("httpHub", () => {
       { kind: "done" },
     ]);
     expect(await collect(client.answer("ask-1", { optionId: "w" }, new AbortController().signal))).toEqual([{ kind: "text", delta: "Work it is." }, { kind: "done" }]);
-    expect(calls.slice(-2)).toEqual(['POST /respond {"responses":[{"requestId":"ask-1","optionId":"w"}]}', "GET /stream?startIndex=11"]);
+    // Nothing else waits (the hub's list is empty), so it follows the turn on.
+    expect(calls.slice(-3)).toEqual(['POST /respond {"responses":[{"requestId":"ask-1","optionId":"w"}]}', "GET /length", "GET /stream?startIndex=11"]);
+  });
+
+  it("asks the next approval when several were asked together, instead of waiting on one that settles only with the rest", async () => {
+    const pending = [
+      { requestId: "a1", kind: "approval", prompt: "Not known to eve: pmset -g. Approve?" },
+      { requestId: "a2", kind: "approval", prompt: "Not known to eve: pmset -g custom. Approve?" },
+    ];
+    const calls: string[] = [];
+    const fetcher = (async (url: string, init: RequestInit = {}) => {
+      const path = url.replace("http://hub/bot/v1/rooms/charm", "");
+      calls.push(`${init.method ?? "GET"} ${path}`);
+      if (path === "/respond") pending.splice(pending.findIndex((p) => init.body && String(init.body).includes(p.requestId)), 1);
+      if (path === "/length") return Response.json({ length: 8, pending });
+      return Response.json({});
+    }) as typeof fetch;
+    const client = httpHub({ baseUrl: "http://hub", token: async () => "tok", room: "charm", fetcher });
+    const events = await collect(client.answer("a1", { optionId: "approve" }, new AbortController().signal));
+    expect(events).toEqual([{ kind: "ask", ask: { requestId: "a2", type: "approval", prompt: "Not known to eve: pmset -g custom. Approve?", options: [{ id: "approve", label: "Approve" }, { id: "deny", label: "Deny" }] } }, { kind: "done" }]);
+    expect(calls.some((call) => call.startsWith("GET /stream"))).toBe(false);
+  });
+
+  it("follows a tap answered before the news was read from the room's end, not its first line", async () => {
+    const { client, calls } = hub([line("interaction.settled", { interactionId: "a1" }), line("content.completed", { kind: "text", value: "Sent." })]);
+    await collect(client.answer("a1", { optionId: "approve" }, new AbortController().signal)).catch(() => []);   // where it reads from is what counts
+    expect(calls.filter((c) => c.path.startsWith("/stream")).map((c) => c.path)[0]).toBe("/stream?startIndex=8");
   });
 
   it("names engines as people say them", () => {

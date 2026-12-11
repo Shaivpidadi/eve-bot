@@ -13,17 +13,20 @@ const spokenKey = (interactionId: string) => `mac/spoken/${interactionId}.json`;
 /** Cards made in this process, for the approval's prompt, which cannot wait on the store. */
 const recent = new Map<string, Classified>();
 
-export async function noteCard(sessionId: string, callId: string, classified: Classified): Promise<void> {
+/** A card as kept: its classification, and for a command, the command line (to remember an approved unknown one). */
+export type Card = Classified & { readonly command?: { readonly workspaceId: string; readonly argv: readonly string[]; readonly cwd?: string } };
+
+export async function noteCard(sessionId: string, callId: string, classified: Classified, command?: Card["command"]): Promise<void> {
   recent.set(callId, classified);
   if (recent.size > 200) recent.delete(recent.keys().next().value!);
-  await writeDoc(cardKey(sessionId, callId), classified);
+  await writeDoc<Card>(cardKey(sessionId, callId), command !== undefined ? { ...classified, command } : classified);
 }
 
 export const cardOf = (callId: string) => recent.get(callId) ?? null;
 
-export async function readCard(sessionId: string, callId: string): Promise<Classified | null> {
+export async function readCard(sessionId: string, callId: string): Promise<Card | null> {
   try {
-    return (await readDoc<Classified>(cardKey(sessionId, callId)))?.value ?? null;
+    return (await readDoc<Card>(cardKey(sessionId, callId)))?.value ?? null;
   } catch {
     return null;
   }

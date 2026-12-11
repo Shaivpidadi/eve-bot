@@ -9,6 +9,14 @@ beforeEach(() => {
 const load = () => import("../agent/lib/mac/hands");
 const allowlist = { commands: [["git", "commit"]], reads: [["git", "status"]], writeFolders: ["/Users/me/Code"] };
 
+describe("a Mac paired with a hub on Vercel", () => {
+  it("is told the companion is not for a Hobby plan; a hub elsewhere says nothing", async () => {
+    const { macNotice } = await load();
+    expect(macNotice({ VERCEL: "1" })).toMatch(/Hobby plan .* local hub, or on Vercel Pro/);
+    expect(macNotice({})).toBeNull();
+  });
+});
+
 describe("a paired Mac", () => {
   it("says hello with its allowlist, and is online while it polls", async () => {
     const hands = await load();
@@ -34,6 +42,34 @@ describe("a paired Mac", () => {
     expect(await hands.postResult("default", "default.cli_b", call!.id, { ok: true, result: "stolen" })).toBeNull();
     expect(await hands.postResult("default", mac.id, call!.id, { ok: true, result: { stdout: "clean" } })).toMatchObject({ state: "done" });
     expect(await answer).toEqual({ ok: true, result: { stdout: "clean" } });
+  });
+
+  it("holds a poll open until a call comes, then hands it over at once, and the answer reaches the Bot at once", async () => {
+    const hands = await load();
+    const mac = (await hands.hello("default", "default.cli_a", { allowlist }))!;
+    const started = Date.now();
+    const held = hands.pollWait("default", mac.id, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const answer = hands.callMac({ workspaceId: "default", mac, tool: "run", args: { argv: ["git", "status"] }, change: false });
+    const [call] = await held;
+    expect(call).toMatchObject({ tool: "run", state: "claimed" });
+    expect(Date.now() - started).toBeLessThan(600);
+    const posted = Date.now();
+    await hands.postResult("default", mac.id, call!.id, { ok: true, result: "clean" });
+    expect(await answer).toEqual({ ok: true, result: "clean" });
+    expect(Date.now() - posted).toBeLessThan(100);
+  });
+
+  it("gives up a held poll at its wait, or when the Mac hangs up", async () => {
+    const hands = await load();
+    const mac = (await hands.hello("default", "default.cli_a", { allowlist }))!;
+    const started = Date.now();
+    expect(await hands.pollWait("default", mac.id, 300)).toEqual([]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(280);
+    const gone = new AbortController();
+    const held = hands.pollWait("default", mac.id, 10_000, gone.signal);
+    gone.abort();
+    expect(await held).toEqual([]);
   });
 
   it("reports a failure, and gives up on a Mac that never answers", async () => {

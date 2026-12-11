@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 
 import { api, errorMessage, isRecord, SignedOutError } from "./api";
 import { shortWhen } from "./format";
+import { macAppCode } from "./mac-app-code";
 import { Faint, PageBody, PageNote } from "./usage-page";
 
 /**
@@ -24,6 +25,7 @@ const SCOPES = [
   ["jobs:write", "Change and cancel jobs"],
   ["connectors:write", "Manage connectors"],
   ["hands:mac", "Be my Mac (the companion, docs/mac.md)"],
+  ["charms:write", "Set up and pair charms (the Mac app)"],
 ] as const;
 
 /** A Mac whose companion signed in with one of these clients (docs/mac.md). */
@@ -45,9 +47,10 @@ interface Client {
 export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
   const [clients, setClients] = useState<readonly Client[] | null>(null);
   const [macs, setMacs] = useState<readonly Mac[]>([]);
+  const [macNotice, setMacNotice] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<readonly string[]>(["rooms:read", "rooms:write"]);
-  const [secret, setSecret] = useState<{ readonly id: string; readonly secret: string } | null>(null);
+  const [secret, setSecret] = useState<{ readonly id: string; readonly secret: string; readonly code?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,6 +79,7 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
     if (isRecord(answer) && Array.isArray(answer.clients)) setClients(answer.clients as Client[]);
     const paired = await call("/bot/v1/hands/macs", "GET", undefined, "Could not load the paired Macs.");
     if (isRecord(paired) && Array.isArray(paired.macs)) setMacs(paired.macs as Mac[]);
+    if (isRecord(paired)) setMacNotice(typeof paired.notice === "string" ? paired.notice : null);
   }, [call]);
 
   useEffect(() => {
@@ -88,6 +92,16 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
     if (!isRecord(answer) || !isRecord(answer.client) || typeof answer.secret !== "string") return;
     setSecret({ id: String(answer.client.id), secret: answer.secret });
     setName("");
+    await load();
+  };
+
+  // eve's Mac app sets charms up over Bluetooth and pairs them: a charms:write client, handed over as one code.
+  const connectMac = async () => {
+    setNote(null);
+    const answer = await call("/bot/v1/auth/clients", "POST", { name: "eve Mac app", scopes: ["charms:write"] }, "Could not make the Mac app's client.");
+    if (!isRecord(answer) || !isRecord(answer.client) || typeof answer.secret !== "string") return;
+    const id = String(answer.client.id);
+    setSecret({ id, secret: answer.secret, code: macAppCode(window.location.origin, id, answer.secret) });
     await load();
   };
 
@@ -110,6 +124,15 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
       {secret === null ? null : (
         <div className="flex flex-col gap-1 rounded-[14px] border border-brand/40 bg-card px-4 py-3 text-[13px]">
           <b className="font-medium">Copy the secret now; it is not shown again.</b>
+          {secret.code === undefined ? null : (
+            <>
+              <span className="text-xs text-muted-foreground">Paste this into eve on your Mac</span>
+              <code className="break-all text-[12.5px]">{secret.code}</code>
+              <Button size="sm" variant="secondary" className="self-start" onClick={() => void navigator.clipboard.writeText(secret.code ?? "").then(() => setNote("Copied. Paste it into eve on your Mac."))}>
+                Copy for the Mac app
+              </Button>
+            </>
+          )}
           <span className="text-xs text-muted-foreground">Client id</span>
           <code className="break-all text-[12.5px]">{secret.id}</code>
           <span className="text-xs text-muted-foreground">Secret</span>
@@ -119,6 +142,9 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
           </Button>
         </div>
       )}
+      <Button size="sm" variant="secondary" className="self-start" disabled={busy} onClick={() => void connectMac()}>
+        <PlusIcon /> Connect the Mac app
+      </Button>
       <form
         className="flex flex-col gap-3 rounded-[14px] border border-input bg-card px-4 py-3 text-[13px]"
         onSubmit={(event) => {
@@ -134,6 +160,7 @@ export function ApiClientsSection({ owner }: { readonly owner: boolean }) {
             </label>
           ))}
         </div>
+        {macNotice !== null && (scopes.includes("hands:mac") || macs.length > 0) ? <p className="m-0 text-xs text-destructive">{macNotice}</p> : null}
         <Button type="submit" size="sm" className="self-start" disabled={busy || name.trim() === "" || scopes.length === 0}>
           <PlusIcon /> Make a client
         </Button>

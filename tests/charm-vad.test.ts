@@ -93,6 +93,14 @@ describe("Endpointer, for a board that sends CELT", () => {
     expect(results.indexOf("no-speech")).toBe(133);
   });
 
+  it("hears a word said from the very first packet, as right after a tap", () => {
+    let at = 0;
+    const end = new Endpointer(60, END_PAUSE_MS, 8_000, () => (at < 10 ? -20 : -56));
+    const results = Array.from({ length: 140 }, () => { const r = end.push(new Uint8Array([0xbb, 1, 2])); at += 1; return r; });
+    expect(results.includes("speech-ended")).toBe(true);
+    expect(results.includes("no-speech")).toBe(false);
+  });
+
   it("does not take a steady noisy room for speech", () => {
     const end = new Endpointer(60, END_PAUSE_MS, 8_000, () => -40);
     const results = Array.from({ length: 140 }, () => end.push(new Uint8Array([0xbb, 1, 2])));

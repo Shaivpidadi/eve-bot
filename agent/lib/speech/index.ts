@@ -12,12 +12,23 @@ export const EVE_WORDS = "Ask HQ to do it on my Mac. Approve. Deny. Yes, go ahea
 
 export interface Speech {
   readonly name: string;
-  transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string; readonly prompt?: string }): Promise<{ readonly text: string }>;
+  transcribe(audio: Uint8Array, mime: string, options?: { readonly language?: string; readonly prompt?: string }): Promise<Heard>;
   /** MP3 by default; `opus` is Ogg Opus, which the charm splits into packets. */
   speak(text: string, options?: { readonly voice?: string; readonly format?: SpeechFormat }): Promise<{ readonly audio: Uint8Array; readonly mime: string }>;
 }
 
 export type SpeechFormat = "mp3" | "opus";
+
+/**
+ * A transcript, and how sure the model was it heard speech, when it says (Whisper's
+ * verbose form): the most likely any part held no speech, and the least sure it was
+ * of the words (average log probability). A stray sound can come out as a word or two.
+ */
+export interface Heard {
+  readonly text: string;
+  readonly noSpeech?: number;
+  readonly logprob?: number;
+}
 
 /** What one request may carry: about two minutes of compressed speech, and a long paragraph back. */
 export const LIMITS = { audioBytes: 10 * 1024 * 1024, speakChars: 4_000 } as const;
@@ -90,6 +101,9 @@ export async function failure(response: Response, what: string): Promise<SpeechE
   return new SpeechError(`The voice provider could not ${what} (${response.status})${detail ? `: ${detail}` : ""}.`, 502);
 }
 
+/** Voice servers that refused Opus once (Speaches): each later sentence asks for WAV straight away, a round trip saved. */
+const NO_OPUS = new Set<string>();
+
 /** The OpenAI-compatible adapter. No retries: a 4xx will not change, and the person can press again. */
 export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch, timeoutMs = 60_000): Speech {
   const auth: Record<string, string> = config.apiKey === null ? {} : { authorization: `Bearer ${config.apiKey}` };
@@ -109,11 +123,20 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
       // Whisper reads this as what came before: it spells eve's own words ("Mac", not "map";
       // "approve", not "a proof") and holds it to the language people speak to it in.
       form.append("prompt", options.prompt ?? EVE_WORDS);
-      const response = await send("/audio/transcriptions", { method: "POST", body: form });
+      form.append("response_format", "verbose_json");
+      let response = await send("/audio/transcriptions", { method: "POST", body: form });
+      // A model without the verbose form (OpenAI's newer transcribe models) answers 400: ask for plain JSON.
+      if (response.status === 400) {
+        form.set("response_format", "json");
+        response = await send("/audio/transcriptions", { method: "POST", body: form });
+      }
       if (!response.ok) throw await failure(response, "transcribe it");
-      const body = (await response.json().catch(() => null)) as { text?: unknown } | null;
+      const body = (await response.json().catch(() => null)) as { text?: unknown; segments?: { no_speech_prob?: unknown; avg_logprob?: unknown }[] } | null;
       if (typeof body?.text !== "string") throw new SpeechError("The voice provider answered without a transcript.", 502);
-      return { text: body.text.trim() };
+      const numbers = (key: "no_speech_prob" | "avg_logprob") => (Array.isArray(body.segments) ? body.segments.map((segment) => segment?.[key]).filter((n): n is number => typeof n === "number") : []);
+      const noSpeech = numbers("no_speech_prob");
+      const logprob = numbers("avg_logprob");
+      return { text: body.text.trim(), ...(noSpeech.length > 0 ? { noSpeech: Math.max(...noSpeech) } : {}), ...(logprob.length > 0 ? { logprob: Math.min(...logprob) } : {}) };
     },
     async speak(text, options = {}) {
       const words = text.trim();
@@ -124,9 +147,11 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: format }),
         });
-      const response = await request(options.format ?? "mp3");
+      const knownNoOpus = options.format === "opus" && NO_OPUS.has(config.baseUrl);
+      const response = knownNoOpus ? null : await request(options.format ?? "mp3");
       // A local server without Opus (Speaches) refuses the format: take WAV and encode Opus here.
-      if (options.format === "opus" && (response.status === 400 || response.status === 422)) {
+      if (options.format === "opus" && (response === null || response.status === 400 || response.status === 422)) {
+        NO_OPUS.add(config.baseUrl);
         const wav = await request("wav");
         if (!wav.ok) throw await failure(wav, "speak it");
         const { oggOpusFromWav } = await import("./opus");
@@ -135,7 +160,7 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
         });
         return { audio, mime: "audio/ogg" };
       }
-      if (!response.ok) throw await failure(response, "speak it");
+      if (response === null || !response.ok) throw await failure(response!, "speak it");
       return { audio: new Uint8Array(await response.arrayBuffer()), mime: options.format === "opus" ? "audio/ogg" : "audio/mpeg" };
     },
   };

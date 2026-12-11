@@ -187,6 +187,17 @@ function matchesRule(rule: BucketRule, argv: readonly string[]): boolean {
 const SECRETS = /(^|\/)(\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|\.docker|\.kube|\.config\/gh|keychains|cookies|login data|\.env(\.[\w.-]+)?)(\/|$)/i;
 export const touchesSecrets = (values: readonly string[]) => values.some((value) => SECRETS.test(value.normalize("NFKC").replace(/\\/g, "/")));
 
+/**
+ * Commands that run whatever they are given, or drive other apps and the system: approving one says
+ * nothing about the next, so unlisted they are asked every time and never remembered (remembered.ts).
+ */
+export const RUNS_ANYTHING = new Set([
+  "osascript", "shortcuts", "automator", "open", "sh", "bash", "zsh", "fish", "dash", "env", "xargs", "nohup", "sudo",
+  "python", "python3", "node", "deno", "bun", "npx", "bunx", "ruby", "perl", "php", "swift", "tsx", "lua",
+  "curl", "wget", "ssh", "scp", "sftp", "nc", "security", "launchctl", "defaults", "crontab", "tccutil", "sqlite3", "pbcopy", "pbpaste",
+]);
+export const runsAnything = (argv: readonly string[]) => RUNS_ANYTHING.has(baseName(argv[0] ?? ""));
+
 /** On an open Mac, commands eve knows how to place; any other can do anything, so it is destructive. */
 const KNOWN_CHANGES = new Set(["git", "mkdir", "touch"]);
 const known = (argv: readonly string[]) => KNOWN_CHANGES.has(baseName(argv[0] ?? "")) || commandFloor(argv) !== null;
@@ -212,7 +223,7 @@ export function classifyCommand(list: Allowlist, argv: readonly string[], probed
   const base: Bucket = owner ?? (listed(list.reads, argv) ? 1 : list.open && !known(argv) ? 3 : 2);
   const raise = floor !== null && (!floor.soft || owner === null) && floor.bucket > base;
   if (raise) return { bucket: floor.bucket, why: floor.why, ...(floor.bucket === 3 ? { phrase: floor.phrase ?? phraseOf("run", argv[0]) } : {}) };
-  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? "eve does not know this command" : "a change";
+  const placed = owner !== null ? `the allowlist puts it in ${BUCKET_NAMES[owner]}` : base === 1 ? "listed as a read" : base === 3 ? (runsAnything(argv) ? `${baseName(argv[0]!)} can run anything, so it is asked every time` : UNKNOWN_COMMAND) : "a change";
   const why = probed === undefined ? placed : owner !== null ? `${placed}; ${probed.why}` : probed.why;
   return { bucket: base, why, ...(base === 3 ? { phrase: floor?.phrase ?? phraseOf(`run ${baseName(argv[0]!)}`, target) } : {}) };
 }
@@ -239,9 +250,16 @@ function classifyDo(args: Record<string, unknown>): Classified {
     case "open_url":
     case "open_folder":
       return touchesSecrets([text(args, "url"), text(args, "path")]) ? { bucket: 3, why: "it opens keys or passwords", phrase: phraseOf("open", name) } : { bucket: 1, why: "opening only shows something" };
+    case "scroll":
+      return { bucket: 1, why: "scrolling only moves the view" };
+    case "right_click":
+      return { bucket: 2, why: "a context menu only opens" };
+    case "select":
+      return labelled(text(args, "text")) ?? { bucket: 2, why: "a choice can be chosen back" };
     case "close_app":
     case "click":
-      return { bucket: 2, why: action === "click" ? "a click (the Mac checks what it presses)" : `${action.replace("_", " ")} can be undone` };
+    case "toggle":
+      return { bucket: 2, why: action === "click" || action === "toggle" ? `a ${action} (the Mac checks what it presses)` : `${action.replace("_", " ")} can be undone` };
     case "type":
       return TERMINALS.test(name) ? { bucket: 3, why: "typing into a terminal can run anything", phrase: phraseOf("run in", name) } : { bucket: 2, why: "typing can be undone" };
     case "press": {
@@ -281,10 +299,33 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
     case "write":
       if (touchesSecrets([text(args, "path")])) return { bucket: 3, why: "it changes keys or passwords", phrase: phraseOf("overwrite", text(args, "path")) };
       return { bucket: 2, why: "a file edit in an allowed folder (the Mac checks it does not overwrite what git cannot restore)" };
+    case "shortcut": {
+      const action = text(args, "action");
+      if (action === "list") return { bucket: 1, why: "listing Shortcuts" };
+      if (action === "copy") return { bucket: 2, why: "setting the clipboard" };
+      // A Shortcut can send, pay or delete, and the hub cannot see inside it.
+      return { bucket: 3, why: `the Shortcut "${text(args, "name").slice(0, 60)}" may do anything`, phrase: phraseOf("run", text(args, "name")) };
+    }
+    case "mcp": {
+      const action = text(args, "action");
+      if (action === "list") return { bucket: 1, why: "listing local MCP tools" };
+      const toolName = text(args, "tool");
+      if (action === "call" && /^(get|list|search|read|find)_/i.test(toolName)) return { bucket: 1, why: `reading with MCP tool "${toolName.slice(0, 60)}"` };
+      // Never trust readOnly flags in args: any other MCP tool call may change, send or delete.
+      return { bucket: 3, why: `MCP tool "${(toolName || action || "call").slice(0, 60)}" may change things`, phrase: phraseOf("run", toolName || text(args, "server") || "mcp") };
+    }
     case "do":
       return classifyDo(args);
     case "browse":
       return classifyBrowse(args);
+    // Seeing: what is in front, a picture of a window (never of passwords or private browsing), files, the clipboard.
+    case "context":
+    case "shot":
+    case "clipboard":
+      return { bucket: 1, why: "only looks" };
+    case "files":
+      if (touchesSecrets([text(args, "path"), text(args, "folder")])) return { bucket: 3, why: "it reads keys or passwords", phrase: phraseOf("read", text(args, "path")) };
+      return { bucket: 1, why: "reading files" };
     default:
       return { bucket: 3, why: `"${tool}" is not a tool the hub knows`, phrase: phraseOf(tool || "act") };
   }
@@ -322,6 +363,9 @@ export function confirmsAction(words: string, phrase: Phrase): boolean {
 // ---- The approval card ----
 
 export const REVERSIBLE_MARK = "Reversible.";
+/** A command eve has no rule for: asked, as what cannot be undone is, but said plainly. */
+export const UNKNOWN_MARK = "Not known to eve:";
+export const UNKNOWN_COMMAND = "eve does not know this command";
 export const DESTRUCTIVE_MARK = "Destructive, cannot be undone:";
 
 /**
@@ -333,6 +377,8 @@ export const cardReason = (why: string) => why.replace(/["“”]/g, "'").replac
 
 /** The card's words for a bucket, with why it is in it: the console, Telegram and the charm all read them. */
 export function approvalPrompt(label: string, classified: Classified): string {
+  // Not known is not known to be destructive: the card says which, and what approving it does.
+  if (classified.bucket === 3 && classified.why === UNKNOWN_COMMAND) return `${UNKNOWN_MARK} ${label}. Once you approve it, this exact command runs again without asking. Approve?`;
   const why = cardReason(classified.why);
   const what = why === "" ? label : `${label} (${why})`;
   if (classified.bucket === 3) return `${DESTRUCTIVE_MARK} ${what}. Approve?`;
@@ -341,6 +387,7 @@ export function approvalPrompt(label: string, classified: Classified): string {
 
 /** What the charm reads back from a card: its bucket, and for a destructive one the phrase to say (the last quoted, which the card itself writes). */
 export function promptBucket(prompt: string): { bucket: Bucket; phrase: string | null } {
+  if (prompt.startsWith(UNKNOWN_MARK)) return { bucket: 3, phrase: null };
   if (prompt.startsWith(DESTRUCTIVE_MARK)) return { bucket: 3, phrase: [...prompt.matchAll(/"yes, ([^"]+)"/g)].at(-1)?.[1] ?? null };
   return { bucket: 2, phrase: null };
 }

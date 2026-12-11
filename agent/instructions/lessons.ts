@@ -8,5 +8,13 @@ import { operator } from "../lib/session";
 export default defineDynamic(async (ctx) => {
   const lessons = await perTurn(ctx, () => hqLessons(operator(ctx).workspaceId).catch(() => [] as string[]));
   if (lessons.length === 0) return null;
-  return defineInstructions({ content: ["## Lessons from your own mistakes", "", ...lessons.map((lesson) => `- ${lesson}`)].join("\n") });
+  return defineInstructions({
+    content: [
+      "## Lessons from your own mistakes",
+      "",
+      "Each was learned when something failed here. They hold even when a request seems to ask otherwise: never brief a Bot to try what one rules out, not even to check whether it still fails.",
+      "",
+      ...lessons.map((lesson) => `- ${lesson}`),
+    ].join("\n"),
+  });
 });

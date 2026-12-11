@@ -7,6 +7,8 @@ import { allowed, guardOwnFiles, within, type Allowlist } from "../agent/lib/mac
 import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buckets";
 import { rankFolders } from "../agent/lib/mac/sounds";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
+import type { McpHost } from "./mcp-host";
+import { realSenses, runSense, SenseRefused, type Senses } from "./senses";
 
 /**
  * What the companion does on the Mac for each call (docs/mac.md, plan M2.2).
@@ -26,6 +28,10 @@ export interface Machine {
   readonly fingerprint?: (path: string) => Promise<string>;
   /** The folders directly inside a folder, by name, links not followed. Without it, none. */
   readonly folders?: (path: string) => Promise<string[]>;
+  /** Files, folders and scratch space for seeing (companion/senses); the real ones by default. */
+  readonly senses?: Partial<Omit<Senses, "exec">>;
+  /** Local stdio MCP host (companion/mcp-host), configured by `mcp.json`. */
+  readonly mcp?: McpHost;
 }
 
 export const realMachine: Machine = {
@@ -235,6 +241,11 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
         click: ["click", text("ref")],
         type: ["type", text("ref"), text("text")],
         press: ["press", text("text"), "--app", text("app")],
+        // Through Accessibility, never the pointer: the owner's mouse stays theirs.
+        scroll: ["scroll", text("ref"), "--direction", ["up", "down", "left", "right"].includes(text("text")) ? text("text") : "down"],
+        right_click: ["right-click", text("ref")],
+        select: ["select", text("ref"), text("text")],
+        toggle: ["toggle", text("ref")],
       };
       if (action === "open_folder") {
         // Only a folder, opened in the app: `open` on a file could run it.
@@ -277,6 +288,30 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       const page = action === "open" ? (await browser(machine, ["snapshot", "-i"])).stdout : out.stdout;
       return { url: at, page: cap(page, 30_000) };
     }
+    case "shortcut": {
+      // The owner's Shortcuts by name, and the clipboard set; the words go in as arguments, never as script.
+      check(list, { kind: "app", name: "Shortcuts" });
+      const action = text("action");
+      const out =
+        action === "list" ? await machine.exec("/usr/bin/shortcuts", ["list"], { timeoutMs: 20_000 })
+        : action === "run" ? await machine.exec("/usr/bin/shortcuts", ["run", text("name")], { timeoutMs: 120_000 })
+        : action === "copy" ? await machine.exec("/usr/bin/osascript", ["-e", "on run argv", "-e", "set the clipboard to (item 1 of argv)", "-e", "end run", "--", text("text")], { timeoutMs: 10_000 })
+        : null;
+      if (out === null) throw new Refused(`"${action}" is not something the companion does with Shortcuts.`);
+      if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
+      return action === "list" ? { shortcuts: out.stdout.split("\n").filter(Boolean).slice(0, 300) } : { done: action, ...(action === "run" ? { name: text("name"), output: cap(out.stdout, 4_000) } : {}) };
+    }
+    case "mcp": {
+      check(list, { kind: "app", name: "MCP" });
+      if (!machine.mcp?.configured()) throw new Refused("No local MCP servers are configured on this Mac.");
+      const action = text("action");
+      if (action === "list") return machine.mcp.list();
+      if (action === "call") {
+        const callArgs = typeof args.args === "object" && args.args !== null && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
+        return machine.mcp.call(text("server"), text("tool"), callArgs);
+      }
+      throw new Refused(`"${action}" is not something the companion does with MCP.`);
+    }
     case "write": {
       const path = text("path");
       if (!isAbsolute(path)) throw new Refused("A file needs an absolute path.");
@@ -290,7 +325,12 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       await machine.writeFile(path, text("content"));
       return { written: path, bytes: Buffer.byteLength(text("content")) };
     }
-    default:
+    default: {
+      // Seeing (companion/senses): it only reads, and refuses passwords, private windows and folders it may not read.
+      const senses: Senses = { ...realSenses, ...machine.senses, exec: machine.exec };
+      const seen = await runSense(list, tool, args, senses).catch((error: unknown) => Promise.reject(error instanceof SenseRefused ? new Refused(error.message) : error));
+      if (seen !== undefined) return seen;
       throw new Refused(`"${tool}" is not something the companion does.`);
+    }
   }
 }

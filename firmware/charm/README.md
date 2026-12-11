@@ -19,8 +19,16 @@ panel, AXP2101) looks, and shows a character you bring in place of emoji.
 | Your words heard | Ring off; the character paces while it thinks; a purple dot (#E07BFF) breathing every 1.6 s at the top |
 | Answering | The character runs back to the middle; a green dot (#6FF0BF) breathing every 0.96 s |
 | Done | It waits again |
+| News (an alert) | A card, as Muse's heads-ups: the alert's title as a label at the top (green good news, amber a warning, purple anything else), its words large under it, the character small below. A touch, the button below, or a conversation puts it away; it goes by itself after 2 minutes, and it lights a dark screen |
+| Notes (a meeting) | The whole screen yellow, as Muse's: a mic and the character at the top, LIVE (or PAUSED) and the time recorded, Pause and Stop under them. The button above (PWR) pauses and resumes, so does laying it face down and picking it up; the button below (BOOT) stops it |
+| Checking in | Nothing: idle, it visits the hub quietly every 5 minutes (15 on battery), the screen left as it was. News or an approval waiting comes back as a card; with none, it hangs up after 8 s |
 | An approval | The character eases up and shrinks; the question on a card, Approve and Deny under it |
 | Wi-Fi set-up | A QR code: a phone's camera joins the charm's hotspot and opens its set-up page |
+| Off its network | "No Wi-Fi" where "Ready" (or the clock) was, as soon as it drops, and "Ready" again when it is back |
+| Just plugged in | The character smiles for 3 s and "Charging, 54%" shows at the top |
+| Battery low | At 15% and again at 5%: a sad face and "Battery low, 9%" for 6 s, on a lit screen; again only after charging or 20% |
+| HQ working | Over the thinking dot, a few words on what it is doing ("Using your Mac..."), sent by the hub as a `caption` |
+| Turned face down | While it listens or talks, it stops, as the button below would (the QMI8658 motion sensor; only a turn over counts, not a charm already lying face down) |
 
 The conversation is not written on the face: swipe down for the chat, which
 keeps it and fills in as it talks. The charm's own notes (an alert, set-up
@@ -68,11 +76,13 @@ passed over, 2-4 ms, so it keeps up with the screen.
 | Press the button below the screen (PWR) | Back: out of an app, then the sheet; with nothing open, it cancels the conversation |
 | Tap Approve or Deny | Answers an approval waiting on the hub (status "Approve?"), as saying "approve" or "deny" would; it reconnects if it must |
 
-Settings has the volume, the brightness (both kept across restarts) and a
-restart. Wi-Fi shows the network, its signal and the address; **Join a
+Settings has the volume and the brightness, **Silent** (alerts such as news,
+an approval or an error show without their sound; answers are still spoken)
+and when the screen goes dark, all kept across restarts. Wi-Fi shows the network, its signal and the address; **Join a
 network** opens the charm's own hotspot: join it from a phone and pick a
-network on the page it shows. About has the version, battery, address, free
-memory and MAC. When the charm listens, thinks or answers, the face comes back.
+network on the page it shows. Changed your mind? The button below (or a
+swipe right or down) closes the hotspot and it joins the network it knew. About has the version, battery, address, free
+memory and MAC, and Restart. When the charm listens, thinks or answers, the face comes back.
 Stock firmware sent that button's press to Waveshare's launcher partition,
 which this build does not have.
 
@@ -113,10 +123,16 @@ confused
 Back up the flash once before the first time
 (`esptool read-flash 0 0x1000000 backup.bin`).
 
-**Power.** On battery the screen dims after a minute idle, and a touch or a
-button wakes it. Stock firmware also powered the charm off after five
-minutes, after which only PWR could start it again; this build stays on. Hold
-PWR 4 s to power it off.
+**Power.** On battery the screen dims after a minute idle and goes dark
+after five (Settings → "Dark after": 2 min, 5 min, or never); a touch or a
+button wakes it. Black is off on an AMOLED, so a dark screen is most of what
+a waiting charm can save; the radio stays up, so it still answers at once.
+Stock firmware powered the charm off after five minutes, after which only PWR
+could start it again; this build stays on.
+
+**Stuck?** Holding PWR 4 s powers it off at any time, set-up included: the
+power chip does it, not the firmware. In set-up, PWR (or a swipe right) goes
+back to the network it knew; a new charm's set-up times out on its own.
 
 **QA over USB.** With the board on its USB cable, `qa.py` drives a small
 console in the firmware: it opens any sheet or app, sets the face's state,
@@ -153,6 +169,13 @@ Every transition averages above 60 fps. A few single passes still run long.
 Most are 17-20 ms, from other tasks on the chip. The worst, 31 ms, is the
 first frame of a reply, while the words heard are laid out. `fps.py` fails
 only when an average drops below 60.
+
+## Never stuck speaking
+
+If the board is speaking with nothing left to play and no audio has come for
+90 s (longer than the server ever waits on a voice), it closes the
+connection and goes idle on its own, so the wake word works again. The serial
+log says `Speaking with nothing to play for 90 s: going idle`.
 
 ## Fixed upstream crashes
 

@@ -55,6 +55,9 @@ export function within(path: string, folders: readonly string[]): boolean {
   });
 }
 
+/** How the companion begins an answer for a call its allowlist refused: the hub knows it was refused, not broken. */
+export const MAC_REFUSED = "Refused by the Mac's allowlist: ";
+
 /** Options that make an allowed command run code or write files: refused in any command. */
 const RISKY = ["-c", "--config", "--config-env", "--exec", "--exec-path", "--upload-pack", "--receive-pack", "--output", "-o", "--ext-diff", "--git-dir", "--work-tree"];
 
@@ -65,6 +68,8 @@ export const OPEN_READS: readonly (readonly string[])[] = [
   ["command", "-v"],
   // What is running and how the Mac is: "what's running on my Mac" asks for these.
   ...["ps", "pgrep", "uptime", "lsof", "w", "who", "last", "vm_stat", "netstat", "system_profiler", "mdls"].map((name) => [name]),
+  // A command's manual, to find how to do something without what was refused.
+  ...["man", "apropos", "whatis"].map((name) => [name]),
   ["defaults", "read"],
   ["launchctl", "list"],
   ["brew", "list"],

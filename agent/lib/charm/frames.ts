@@ -19,7 +19,10 @@ export type DeviceMessage =
   | { readonly type: "hello"; readonly version: number; readonly audio: AudioParams; readonly mcp: boolean }
   | { readonly type: "listen"; readonly state: "start" | "stop" | "detect"; readonly mode: ListenMode | null; readonly text: string | null }
   | { readonly type: "abort"; readonly reason: string | null }
-  | { readonly type: "mcp"; readonly payload: unknown };
+  | { readonly type: "mcp"; readonly payload: unknown }
+  /** Notes mode on this repo's firmware: the listen that follows (or the one under way) is a meeting, until stop. */
+  /** A meeting carried on over a new connection (Vercel's sockets end at 300 s) names itself and its part. */
+  | { readonly type: "notes"; readonly state: "start" | "stop"; readonly resume?: { readonly meeting: string; readonly part: number } };
 
 /** The audio the device records: 16 kHz mono, 60 ms Opus (it says so in `hello`). */
 export const DEVICE_AUDIO: AudioParams = { format: "opus", sample_rate: 16000, channels: 1, frame_duration: 60 };
@@ -69,6 +72,13 @@ export function parseDeviceMessage(frame: string): DeviceMessage | null {
       return { type: "abort", reason: text(raw.reason) };
     case "mcp":
       return { type: "mcp", payload: raw.payload };
+    case "notes":
+      if (raw.state === "stop") return { type: "notes", state: "stop" };
+      if (raw.state !== "start") return null;
+      // A part number past 1 and a meeting id the hub gave out: anything else starts a new meeting.
+      return typeof raw.meeting === "string" && /^[a-z0-9-]{8,64}$/.test(raw.meeting) && Number.isInteger(raw.part) && (raw.part as number) >= 2 && (raw.part as number) <= 64
+        ? { type: "notes", state: "start", resume: { meeting: raw.meeting, part: raw.part as number } }
+        : { type: "notes", state: "start" };
     default:
       return null;
   }
@@ -82,10 +92,41 @@ export type ServerMessage =
   | { readonly type: "tts"; readonly state: "sentence_start"; readonly text: string }
   | { readonly type: "llm"; readonly emotion: string; readonly text: string }
   | { readonly type: "alert"; readonly status: string; readonly message: string; readonly emotion: string }
-  | { readonly type: "mcp"; readonly payload: unknown };
+  | { readonly type: "mcp"; readonly payload: unknown }
+  /** A few words on what HQ is doing while it works; this repo's firmware shows them at the top for a few seconds, stock firmware ignores them. */
+  | { readonly type: "caption"; readonly text: string }
+  /** Notes mode: start/stop, keep-alive tick, or the meeting's outcome (saved with a short summary, empty, or failed). */
+  | { readonly type: "notes"; readonly state: "start" | "stop" | "live"; readonly seconds?: number }
+  | { readonly type: "notes"; readonly state: "saved" | "empty" | "failed"; readonly seconds: number; readonly summary?: string }
+  /** The socket is about to end (Vercel's 300 s): the board reconnects at once and starts this meeting's next part. */
+  | { readonly type: "notes"; readonly state: "continue"; readonly meeting: string; readonly part: number };
 
-/** The `llm` face for a mood: the emoji is what the firmware shows. */
-export const EMOTIONS = { neutral: "😶", happy: "🙂", thinking: "🤔", sad: "😔", surprised: "😲" } as const;
+/** What the charm shows HQ doing, by the tool it called; null says nothing (a tool too quick or too dull to mention). */
+export function captionFor(name: string): string | null {
+  const tool = name.split("__").pop() ?? name;   // a connector's tools come as "<connector>__<tool>"
+  // Short: the charm's status bar fits about 16 characters between its icons.
+  if (tool.startsWith("mac_")) return tool === "mac_look" || tool === "mac_see" ? "Looking at Mac..." : "Using your Mac...";
+  if (tool === "browse" || tool.startsWith("browser_") || tool.startsWith("page_")) return "Browsing...";
+  const captions: Record<string, string> = {
+    assign_job: "Starting a job...", run_job: "Starting a job...", hire_bot: "Hiring a bot...",
+    list_jobs: "Checking jobs...", job_status: "Checking jobs...", cancel_job: "Stopping a job...",
+    web_search: "Searching...", message_teammate: "Asking a bot...",
+    read_file: "Reading a file...", write_file: "Writing a file...", bash: "Running...",
+  };
+  return captions[tool] ?? null;
+}
+
+/** The `llm` face for a mood: the firmware matches the name (`emotion`). */
+export const EMOTIONS = {
+  neutral: "😶",
+  happy: "🙂",
+  thinking: "🤔",
+  sad: "😔",
+  surprised: "😲",
+  loving: "😍",
+  sparkle: "✨",
+  overwhelmed: "😵‍💫",
+} as const;
 export type Emotion = keyof typeof EMOTIONS;
 
 export const serverHello = (): ServerMessage => ({ type: "hello", transport: "websocket", audio_params: SERVER_AUDIO });
@@ -94,8 +135,43 @@ export const darkTheme = (): ServerMessage => ({
   type: "mcp",
   payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "self.screen.set_theme", arguments: { theme: "dark" } } },
 });
+/** Asks a board with MCP how it is (`self.get_device_status`); its answer carries the battery, when it has one. */
+export const STATUS_CALL_ID = 2;
+export const deviceStatus = (): ServerMessage => ({
+  type: "mcp",
+  payload: { jsonrpc: "2.0", id: STATUS_CALL_ID, method: "tools/call", params: { name: "self.get_device_status", arguments: {} } },
+});
+
+export interface Battery {
+  readonly level: number;
+  readonly charging: boolean;
+}
+
+/** The battery in a board's answer to `deviceStatus`, or null for anything else (another call, no battery, odd JSON). */
+export function batteryOf(payload: unknown): Battery | null {
+  if (!isRecord(payload) || payload.id !== STATUS_CALL_ID || !isRecord(payload.result)) return null;
+  const first = Array.isArray(payload.result.content) ? payload.result.content[0] : undefined;
+  if (!isRecord(first) || typeof first.text !== "string") return null;
+  let status: unknown;
+  try {
+    status = JSON.parse(first.text);
+  } catch {
+    return null;
+  }
+  const battery = isRecord(status) && isRecord(status.battery) ? status.battery : null;
+  if (battery === null || typeof battery.level !== "number" || !Number.isFinite(battery.level)) return null;
+  return { level: Math.max(0, Math.min(100, Math.round(battery.level))), charging: battery.charging === true };
+}
+
 export const emotion = (name: Emotion): ServerMessage => ({ type: "llm", emotion: name, text: EMOTIONS[name] });
 
+/**
+ * The charm's fonts are basic Latin and Latin-1: a dash, curly quote or ellipsis from HQ ("Saved — ...")
+ * shows as a blank there, so what it is sent uses the plain marks that look the same.
+ */
+const PLAIN: Record<string, string> = { "\u2014": "-", "\u2013": "-", "\u2018": "'", "\u2019": "'", "\u201C": '"', "\u201D": '"', "\u2026": "...", "\u00A0": " ", "\u202F": " " };
+const plain = (text: string): string => text.replace(/[\u2014\u2013\u2018\u2019\u201C\u201D\u2026\u00A0\u202F]/g, (mark) => PLAIN[mark] ?? mark);
+
 export function encodeServerMessage(message: ServerMessage, sessionId: string): string {
-  return JSON.stringify({ session_id: sessionId, ...message });
+  return JSON.stringify({ session_id: sessionId, ...message }, (_key, value: unknown) => (typeof value === "string" ? plain(value) : value));
 }

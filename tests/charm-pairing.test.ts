@@ -52,4 +52,40 @@ describe("charm pairing", () => {
     const reflashed = await pairing.startPairing(MAC, "new-client", T0 + 1_000);
     expect(reflashed.clientId).toBe("new-client");
   });
+  it("finishes a claim that stopped half-way, and leaves one that is still running", async () => {
+    const pairing = await import("../agent/lib/charm/pairing");
+    const devices = await import("../agent/lib/charm/devices");
+    const store = await import("../agent/lib/store");
+    const pending = await pairing.startPairing(MAC, CLIENT, T0);
+    // A claim whose process died after its marker and before the device.
+    await store.createDoc(`charm/claimed/${pending.code}-${pending.challenge}.json`, { workspaceId: "acme", at: new Date(T0 + 1_000).toISOString() });
+    expect(await pairing.claimCode({ workspaceId: "acme", code: pending.code, name: "Keychain", by: "owner", now: T0 + 2_000 })).toBeNull();
+    expect(await pairing.claimCode({ workspaceId: "globex", code: pending.code, name: "Theirs", by: "x", now: T0 + 60_000 })).toBeNull();
+    const device = await pairing.claimCode({ workspaceId: "acme", code: pending.code, name: "Keychain", by: "owner", now: T0 + 60_000 });
+    expect(device).toMatchObject({ workspaceId: "acme", name: "Keychain" });
+    expect(await devices.pairedDevice(MAC, CLIENT)).toMatchObject({ id: device!.id });
+  });
+  it("lets one of two retries take a stalled claim over, so the board gets one device", async () => {
+    const pairing = await import("../agent/lib/charm/pairing");
+    const devices = await import("../agent/lib/charm/devices");
+    const store = await import("../agent/lib/store");
+    const pending = await pairing.startPairing(MAC, CLIENT, T0);
+    await store.createDoc(`charm/claimed/${pending.code}-${pending.challenge}.json`, { workspaceId: "acme", at: new Date(T0 + 1_000).toISOString() });
+    const claim = () => pairing.claimCode({ workspaceId: "acme", code: pending.code, name: "Keychain", by: "owner", now: T0 + 60_000 });
+    await Promise.all([claim(), claim()]);
+    expect(await devices.listDevices("acme")).toHaveLength(1);
+  });
+
+  it("pairs the board the Mac app names, once it has asked, and gives it back when set up again", async () => {
+    const pairing = await import("../agent/lib/charm/pairing");
+    const pair = (workspaceId: string, clientId = CLIENT, now = T0 + 5_000) => pairing.pairBoard({ workspaceId, deviceId: MAC.toLowerCase(), clientId, name: "Desk", by: "client:mac", now });
+    expect(await pair("acme")).toBe("waiting");
+    await pairing.startPairing(MAC, CLIENT, T0);
+    expect(await pair("acme", "someone-else")).toBe("waiting");
+    const first = await pair("acme");
+    expect(first).toMatchObject({ already: false, device: { workspaceId: "acme", name: "Desk" } });
+    expect(await pair("acme")).toMatchObject({ already: true, device: { id: (first as { device: { id: string } }).device.id } });
+    expect(await pair("globex")).toBeNull();
+    expect(await pairing.activationState(MAC, CLIENT, T0 + 6_000)).toBe("paired");
+  });
 });

@@ -3,8 +3,10 @@ import { randomUUID } from "node:crypto";
 import type { ApprovalStatus } from "eve/tools/approval";
 
 import { applyAction, approvalOf, noteApproval, proposeAction } from "../../../lib/actions";
-import { allowed, guardOwnFiles, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
-import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, type Bucket, type Classified, type Phrase } from "../../../lib/mac/buckets";
+import { allowed, guardOwnFiles, MAC_REFUSED, type Allowlist, type MacRequest } from "../../../lib/mac/allowlist";
+import { getJob } from "../../../lib/jobs";
+import { approvalPrompt, BUCKET_NAMES, classifyCall, confirmsAction, phraseOf, UNKNOWN_COMMAND, type Bucket, type Classified, type Phrase } from "../../../lib/mac/buckets";
+import { remembered, rememberCommand } from "../../../lib/mac/remembered";
 import { probeable } from "../../../lib/mac/probe";
 import { cardOf, noteCard, readCard } from "../../../lib/mac/cards";
 import { callMac, onlineMac, type MacAnswer, type MacComputer } from "../../../lib/mac/hands";
@@ -83,6 +85,8 @@ export const blockedReason = (mac: MacComputer) => (mac.blocked ? `The companion
  * confirm (a change that can be undone) run at once; destructive makes a card a tap or a yes
  * answers, marked as such, so what cannot be undone is always asked and nothing else is.
  */
+export const NOT_FOR_MAC = "This job is not about the owner's Mac, so the Mac is not used for it. Do the job without Mac tools; if it truly needs the Mac, say so in your result.";
+
 export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan, label: (input: I) => string) {
   return {
     // The card says which bucket, and for a destructive action what to say.
@@ -95,16 +99,31 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
       if (mac === null) return { type: "denied", reason: noMac };
       const blocked = blockedReason(mac);
       if (blocked !== null) return { type: "denied", reason: blocked };
+      // A job that is not about the Mac never reaches it: a trivia question does not become a command there.
+      const forJob = (toolInput as { jobId?: unknown } | undefined)?.jobId;
+      if (typeof forJob === "string" && (await getJob(mac.workspaceId, forJob).catch(() => null))?.forMac === false) return { type: "denied", reason: NOT_FOR_MAC };
       const step = plan(toolInput as I, mac.allowlist);
+      // Refused here, before the Mac sees it: the Bot learns from it too.
+      const refuse = (reason: string): ApprovalStatus => {
+        const jobId = (toolInput as { jobId?: unknown } | undefined)?.jobId;
+        if (typeof jobId === "string") void learnRefused(mac.workspaceId, jobId, plan, toolInput as I, `${MAC_REFUSED}${reason}`);
+        return { type: "denied", reason };
+      };
       const own = guardOwnFiles(step.args);
-      if (!own.ok) return { type: "denied", reason: own.reason };
+      if (!own.ok) return refuse(own.reason);
       if (step.request !== null) {
         const verdict = allowed(mac.allowlist, step.request);
-        if (!verdict.ok) return { type: "denied", reason: `${verdict.reason} Only the Mac's owner can change its allowlist.` };
+        if (!verdict.ok) return refuse(`${verdict.reason} Only the Mac's owner can change its allowlist.`);
       }
       const classified = await classifyPlan(mac.workspaceId, mac, step);
+      const argv = step.tool === "run" && Array.isArray(step.args.argv) ? step.args.argv.map(String) : undefined;
+      const cwd = typeof step.args.cwd === "string" ? step.args.cwd : "";
       // Kept even when no one is asked: a no-op carries what was found, and the Mac checks it is still nothing.
-      await noteCard(session.id, callId ?? "", classified);
+      await noteCard(session.id, callId ?? "", classified, argv !== undefined ? { workspaceId: mac.workspaceId, argv, cwd } : undefined);
+      // A command eve has no rule for, that the owner approved before, exactly, in this folder: it runs as approved
+      // then, and the ledger names who approved it.
+      const before = classified.bucket === 3 && classified.why === UNKNOWN_COMMAND && argv !== undefined ? await remembered(mac.workspaceId, argv, cwd) : null;
+      if (before !== null) return await noteApproval(session.id, callId ?? "", before.approver), "not-applicable";
       // Only what cannot be undone asks the owner; a read or a change that can be undone just runs (the Mac still
       // checks it, and the ledger records it). An owner who wants one asked raises it with a `buckets` rule.
       if (classified.bucket <= 2) return "not-applicable";
@@ -116,13 +135,39 @@ export function macApproval<I>(plan: (input: I, allowlist: Allowlist) => MacPlan
         return { status: "rejected" as const, reason: "This approval's card is gone, so what it would do is unknown. Ask again." };
       }
       await noteApproval(session.id, request.callId, response.principal.principalId);
+      // An approved command eve had no rule for is remembered, so the same one is not asked about again.
+      const card = response.decision !== "deny" ? await readCard(session.id, request.callId) : null;
+      if (card?.bucket === 3 && card.why === UNKNOWN_COMMAND && card.command !== undefined) await rememberCommand(card.command.workspaceId, card.command.argv, card.command.cwd ?? "", response.principal.principalId).catch(() => undefined);
       return { status: "allowed" as const };
     },
   };
 }
 
-/** Runs a planned call on the Mac: a read at once, a change through the ledger. */
+/** Runs a planned call on the Mac; a call the Mac refused teaches the Bot a rule (lib/lessons.ts), once per job and tool. */
 export async function onMac<I>(ctx: RunContext & { callId: string; abortSignal: AbortSignal }, jobId: string, input: I, plan: (input: I, allowlist: Allowlist) => MacPlan): Promise<MacAnswer & { readonly untrusted?: string }> {
+  const answer = await runOnMac(ctx, jobId, input, plan);
+  if (!answer.ok && answer.error.startsWith(MAC_REFUSED)) void learnRefused(operator(ctx as never).workspaceId, jobId, plan, input, answer.error);
+  return answer;
+}
+
+const refusedLearned = new Set<string>();
+async function learnRefused<I>(workspaceId: string, jobId: string, plan: (input: I, allowlist: Allowlist) => MacPlan, input: I, error: string): Promise<void> {
+  try {
+    const step = plan(input, { apps: [], hosts: [], commands: [], writeFolders: [], reads: [], readFolders: [] });
+    const key = `${jobId}:${step.tool}`;
+    if (refusedLearned.has(key)) return;
+    refusedLearned.add(key);
+    const job = await getJob(workspaceId, jobId);
+    if (job === null) return;
+    const { learnFromMistake } = await import("../../../lib/lessons");
+    await learnFromMistake(workspaceId, { botId: job.botId, jobId }, `On the owner's Mac you called ${step.tool} with ${JSON.stringify(step.args).slice(0, 400)}, and the Mac refused it: ${error.slice(MAC_REFUSED.length, MAC_REFUSED.length + 400)}`);
+  } catch {
+    // Learning never fails the call.
+  }
+}
+
+/** Runs a planned call on the Mac: a read at once, a change through the ledger. */
+async function runOnMac<I>(ctx: RunContext & { callId: string; abortSignal: AbortSignal }, jobId: string, input: I, plan: (input: I, allowlist: Allowlist) => MacPlan): Promise<MacAnswer & { readonly untrusted?: string }> {
   const workspaceId = operator(ctx as never).workspaceId;
   const mac = await onlineMac(workspaceId);
   if (mac === null) return { ok: false, error: noMac };

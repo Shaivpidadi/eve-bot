@@ -53,6 +53,18 @@ function rig(ask: CharmAsk, heard: string[], open: CharmAsk[] = []) {
 }
 
 describe("asks in a charm session", () => {
+  it("says Okay when an answered sign-off brings back nothing to say, so the board leaves its turn", async () => {
+    const signOff: CharmAsk = { requestId: "s1", type: "question", prompt: "HQ finished it but needs you.", options: [{ id: "approve", label: "Approve" }, { id: "revise", label: "Send back" }] };
+    const r = rig(QUESTION, ["Approve."], [signOff]);
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.answer = async function* () {
+      yield { kind: "done" } as HubEvent;
+    };
+    await r.press();
+    expect(r.spoken).toEqual(["Okay."]);
+    expect(r.texts.filter((t) => t.type === "tts").map((t) => t.state)).toEqual(["start", "sentence_start", "stop"]);
+  });
+
+
   it("never takes the wake word alone as the answer: a pause after it, then the yes, approves", async () => {
     const r = rig(QUESTION, ["Hi, E.S.P.", "Hi ESP, approve."], [MAC]);
     r.session.onText('{"type":"listen","state":"detect","text":"Hi,ESP"}');
@@ -94,6 +106,42 @@ describe("asks in a charm session", () => {
     await none.tap("approve");
     expect(none.spoken).toEqual(["Nothing is waiting for your OK now."]);
     expect(none.turns).toEqual([]);
+  });
+
+  it("hears the next press after a tapped answer is cut short by the button below", async () => {
+    const r = rig(QUESTION, ["what time is it"], [MAC]);
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.answer = async function* (_id, _response, signal) {
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      yield { kind: "done" } as HubEvent;
+    };
+    await r.tap("approve");
+    r.session.onText('{"type":"abort"}');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await r.press();
+    expect(r.texts.filter((t) => t.type === "stt").map((t) => t.text)).toEqual(["what time is it"]);
+  });
+
+  it("stops a turn still speaking when Approve is tapped, so two turns never share the speaker", async () => {
+    const r = rig(QUESTION, ["send the notes"], [MAC]);
+    let cut = false;
+    (r as unknown as { session: { hub: CharmHub } }).session.hub.turn = async function* (_words, signal) {
+      yield { kind: "text", delta: "Working on it." } as HubEvent;
+      await new Promise((resolve) => signal.addEventListener("abort", resolve));
+      cut = true;
+      yield { kind: "done" } as HubEvent;
+    };
+    (r as unknown as { session: { waiting: () => Promise<CharmAsk[]> } }).session.waiting = async () => [];
+    await r.press();
+    await r.tap("approve");
+    expect(cut).toBe(true);
+  });
+
+  it("gives the speech server a signal, so a stalled one cannot hold the turn", async () => {
+    const r = rig(QUESTION, []);
+    let given: AbortSignal | undefined;
+    (r as unknown as { session: { voice: { transcribe: (ogg: Uint8Array, signal?: AbortSignal) => Promise<string> } } }).session.voice.transcribe = async (_ogg, signal) => ((given = signal), "");
+    await r.press();
+    expect(given).toBeInstanceOf(AbortSignal);
   });
 
   it("never sends a bare yes or no as a request when nothing waits, so it cannot reach HQ late", async () => {

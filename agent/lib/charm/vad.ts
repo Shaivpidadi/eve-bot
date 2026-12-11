@@ -86,6 +86,8 @@ export async function opusMeter(): Promise<{ readonly level: Meter; close(): voi
 
 /** How far above the room's own noise a packet counts as speech. */
 const SPEECH_DB = 12;
+/** The quietest a room is assumed to start: speech from the first packet would otherwise be taken for the room. */
+const ROOM_DB = -45;
 
 /**
  * How long a pause ends a turn. People pause for most of a second mid-request
@@ -133,7 +135,7 @@ export class Endpointer {
     if (this.meter === null) return false;
     const db = this.meter(packet);
     if (!Number.isFinite(db)) return false;
-    const floor = this.floor ?? db;
+    const floor = this.floor ?? Math.min(db, ROOM_DB);
     this.floor = db < floor ? db : floor + (db - floor) * 0.01;
     return db >= floor + SPEECH_DB;
   }

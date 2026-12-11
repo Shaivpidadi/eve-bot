@@ -30,6 +30,31 @@ export function isTruncatedStream(error: unknown): boolean {
   return typeof message === "string" && /stream ended without a finish reason/i.test(message);
 }
 
+/**
+ * How long a model stream may go silent, or take to begin, before it counts as dropped. A free model once
+ * sent nothing for 14 minutes; the turn, and every message to that room after it, waited the whole time.
+ * Long enough for a model that thinks without streaming its thoughts.
+ */
+export const STALL_MS = 180_000;
+
+/** A model stream that went silent: handled as a drop (finished on what came, or asked for again). */
+export class StalledStream extends Error {
+  constructor() {
+    super("The model stream went silent.");
+    this.name = "StalledStream";
+  }
+}
+
+/** `promise`, or a StalledStream once `ms` pass without it settling. */
+export function within<T>(promise: PromiseLike<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new StalledStream()), ms);
+    (timer as { unref?: () => void }).unref?.();
+  });
+  return Promise.race([promise, stalled]).finally(() => clearTimeout(timer));
+}
+
 const NO_USAGE = {
   inputTokens: { total: undefined, noCache: undefined, cacheRead: undefined, cacheWrite: undefined },
   outputTokens: { total: undefined, text: undefined, reasoning: undefined },
@@ -47,9 +72,15 @@ export function tolerateTruncation(
   stream: ReadableStream<StreamPart>,
   again?: () => Promise<ReadableStream<StreamPart>>,
   retries = 2,
+  stallMs = STALL_MS,
+  /** Stops the request under way (its fetch), so a silent one is not left running, and billing. */
+  abort: () => void = () => undefined,
 ): ReadableStream<StreamPart> {
   let reader = stream.getReader();
   let left = again === undefined ? 0 : retries;
+  // A silent stream is asked for again once at most: each wait is minutes, and the room waits with it.
+  let stallsLeft = 1;
+  let cancelled = false;
   // A stream asked for again starts over; its opening parts were already passed on once.
   let restarted = false;
   const openText = new Set<string>();
@@ -96,7 +127,16 @@ export function tolerateTruncation(
 
   /** What to do about a drop: finish on what came, ask again, or pass the error on. */
   async function dropped(controller: ReadableStreamDefaultController<StreamPart>, error: unknown, asPart: boolean): Promise<"retried" | "done"> {
-    const truncated = !finished && isTruncatedStream(error) && openToolInputs.size === 0;
+    const stalled = error instanceof StalledStream;
+    if (stalled) {   // the silent request is let go, whatever follows
+      abort();
+      void reader.cancel().catch(() => undefined);
+      if (finished) {   // everything came but the end of the stream: the step is whole
+        controller.close();
+        return "done";
+      }
+    }
+    const truncated = !finished && (isTruncatedStream(error) || stalled) && openToolInputs.size === 0;
     if (truncated && (content || toolCalls > 0)) {
       for (const id of openReasoning) controller.enqueue({ type: "reasoning-end", id } as StreamPart);
       for (const id of openText) controller.enqueue({ type: "text-end", id } as StreamPart);
@@ -109,15 +149,28 @@ export function tolerateTruncation(
       controller.close();
       return "done";
     }
-    if (truncated && left > 0 && again !== undefined) {
+    if (truncated && left > 0 && again !== undefined && (!stalled || stallsLeft > 0)) {
       left -= 1;
+      if (stalled) stallsLeft -= 1;
       // What it was thinking is closed; the new request thinks again.
       for (const id of openReasoning) controller.enqueue({ type: "reasoning-end", id } as StreamPart);
       for (const id of openText) controller.enqueue({ type: "text-end", id } as StreamPart);
       openReasoning.clear();
       openText.clear();
       void reader.cancel().catch(() => undefined);
-      reader = (await again()).getReader();
+      let next: ReadableStream<StreamPart>;
+      try {
+        next = await within(again(), stallMs);
+      } catch (failed) {
+        abort();
+        if (!cancelled) controller.error(failed);
+        return "done";
+      }
+      if (cancelled) {   // given up on while it was being asked for again
+        void next.cancel().catch(() => undefined);
+        return "done";
+      }
+      reader = next.getReader();
       restarted = true;
       return "retried";
     }
@@ -133,7 +186,7 @@ export function tolerateTruncation(
       for (;;) {
         let read: ReadableStreamReadResult<StreamPart>;
         try {
-          read = await reader.read();
+          read = await within(reader.read(), stallMs);
         } catch (error) {
           if ((await dropped(controller, error, false)) === "retried") continue;
           return;
@@ -154,6 +207,8 @@ export function tolerateTruncation(
       }
     },
     cancel(reason) {
+      cancelled = true;
+      abort();
       return reader.cancel(reason);
     },
   });
@@ -162,9 +217,29 @@ export function tolerateTruncation(
 export function steadyModel(model: WrappableModel): WrappableModel {
   const middleware: LanguageModelMiddleware = {
     specificationVersion: "v4",
-    async wrapStream({ doStream }) {
-      const result = await doStream();
-      return { ...result, stream: tolerateTruncation(result.stream, async () => (await doStream()).stream) };
+    async wrapStream({ params, model: inner }) {
+      // Each request has its own abort: one that goes silent is stopped before another is made.
+      let attempt: AbortController | null = null;
+      const open = async () => {
+        attempt?.abort();
+        const own = new AbortController();
+        attempt = own;
+        const abortSignal = params.abortSignal === undefined ? own.signal : AbortSignal.any([params.abortSignal, own.signal]);
+        try {
+          return await within(inner.doStream({ ...params, abortSignal }), STALL_MS);
+        } catch (error) {
+          if (error instanceof StalledStream) own.abort();
+          throw error;
+        }
+      };
+      let result: Awaited<ReturnType<typeof open>>;
+      try {
+        result = await open();
+      } catch (error) {
+        if (!(error instanceof StalledStream)) throw error;
+        result = await open();   // a request that never began: once more, then the turn fails rather than waits
+      }
+      return { ...result, stream: tolerateTruncation(result.stream, async () => (await open()).stream, 2, STALL_MS, () => attempt?.abort()) };
     },
   };
   return wrapLanguageModel({ model, middleware });

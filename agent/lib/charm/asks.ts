@@ -1,4 +1,4 @@
-import { promptBucket, REVERSIBLE_MARK } from "../mac/buckets";
+import { promptBucket, REVERSIBLE_MARK, UNKNOWN_MARK } from "../mac/buckets";
 import type { ServerMessage } from "./frames";
 import type { CharmAsk } from "./types";
 
@@ -13,7 +13,7 @@ import type { CharmAsk } from "./types";
  * stays in the console.
  *
  * A Mac action that cannot be undone (docs/mac.md, bucket 3) is always asked,
- * and the charm says so; a yes or Approve does it, a no or Deny does not.
+ * and the charm says so; the word approve or a tap on Approve does it, a no or Deny does not.
  */
 export interface AskPlan {
   /** What the charm says. */
@@ -65,9 +65,28 @@ export function spokenPhrase(ask: CharmAsk): string | null {
 }
 
 export function planAsk(ask: CharmAsk): AskPlan {
+  const card = ask.title ?? ask.prompt;
+  if (approveDeny(ask) !== null && card.startsWith(UNKNOWN_MARK)) {
+    const { screen, spoken } = briefly(card.slice(UNKNOWN_MARK.length).trim().replace(/\.\s*Once you approve[\s\S]*$/, ""));
+    return {
+      line: `${spoken}. Eve does not know this command; once you approve it, it runs again without asking. Say approve or deny, or tap.`,
+      byVoice: true,
+      alert: { type: "alert", status: APPROVE_STATUS, message: `Not known to eve\n${screen}`, emotion: "thinking" },
+    };
+  }
+  // A Bot handing its browser over (request_takeover): only doing the step answers it, never a spoken yes.
+  const takeover = /take over:\s*([\s\S]+?)\??$/i.exec(card);
+  if (takeover !== null) {
+    const reason = takeover[1]!.trim().replace(/[.?!\s]+$/, "");
+    return {
+      line: `Your turn. ${sentence(reason)} Open the Bot's computer in the console, do it there, and hand it back; it carries on from there.`,
+      byVoice: false,
+      alert: { type: "alert", status: "Your turn", message: short(reason), emotion: "thinking" },
+    };
+  }
   const phrase = spokenPhrase(ask);
   if (approveDeny(ask) !== null && phrase !== null) {
-    // It always asks, and says it cannot be undone; a yes or a tap on Approve does it, as for any approval.
+    // It always asks, and says it cannot be undone; the word approve or a tap on Approve does it (matchAnswer).
     const { label, why } = reasoned((ask.title ?? ask.prompt).replace(/^Destructive, cannot be undone:\s*/i, "").replace(/\.\s*(Approve\?|Only a spoken[\s\S]*)$/, ""));
     const { screen, spoken } = briefly(label);
     return {
@@ -100,14 +119,18 @@ export function planAsk(ask: CharmAsk): AskPlan {
 const ORDINALS = [/\b(first|one|1st|1)\b/, /\b(second|two|2nd|2)\b/, /\b(third|three|3rd|3)\b/, /\b(fourth|four|4th|4)\b/];
 const CANCEL = /\b(never ?mind|cancel|forget it|leave it|stop)\b/;
 
-/** Which option the words pick, "cancel" to leave it unanswered, or null when it is not clear. */
+/** Which option the words pick, "cancel" to leave a question unanswered, or null when it is not clear. */
 export function matchAnswer(words: string, ask: CharmAsk): { readonly optionId: string } | "cancel" | null {
   const said = words.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
   if (said === "") return null;
   const pair = approveDeny(ask);
   if (pair !== null) {
-    // A yes and a no together is not clear; nor is anything else.
-    const yes = /\b(approve[ds]?|yes|yeah|yep|ok|okay|sure|go ahead|do it|allow)\b/.test(said);
+    // "Never mind" to an approval denies it: left waiting, it would hold up the room and come back on every hello.
+    if (CANCEL.test(said)) return { optionId: pair.deny.id };
+    // A yes and a no together is not clear; nor is anything else. What cannot be undone takes the word
+    // approve itself: an "okay" said in passing, to a card the person may not have noticed, is not a decision.
+    const unsafe = promptBucket(ask.title ?? ask.prompt).bucket === 3;
+    const yes = (unsafe ? /\bapprove[ds]?\b/ : /\b(approve[ds]?|yes|yeah|yep|ok|okay|sure|go ahead|do it|allow)\b/).test(said);
     const no = /\b(deny|denied|no|nope|don t|dont|reject|stop|cancel)\b/.test(said);
     if (yes === no) return null;
     return { optionId: yes ? pair.approve.id : pair.deny.id };

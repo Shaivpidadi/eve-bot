@@ -66,11 +66,13 @@ export async function oggOpusFromWav(wav: Uint8Array): Promise<Uint8Array> {
   const encoder = new OpusScript(rate, 1, OpusScript.Application.VOIP);
   try {
     const frame = (rate * FRAME_MS) / 1000;
+    // 1.5 dB under full scale: decoded Opus overshoots a loud voice's peaks, and the charm's DAC clipped them.
+    const full = 27_500;
     const packets: Uint8Array[] = [];
     const pcm = Buffer.alloc(frame * 2);
     for (let start = 0; start < samples.length; start += frame) {
       pcm.fill(0);
-      for (let i = 0; i < frame && start + i < samples.length; i += 1) pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[start + i]!)) * 32_767), i * 2);
+      for (let i = 0; i < frame && start + i < samples.length; i += 1) pcm.writeInt16LE(Math.round(Math.max(-1, Math.min(1, samples[start + i]!)) * full), i * 2);
       packets.push(new Uint8Array(encoder.encode(pcm, frame)));
     }
     return oggFromPackets(packets, { frameMs: FRAME_MS, inputRate: rate });

@@ -3,8 +3,14 @@
 The Bots work on the team's computer. With the companion running on your Mac,
 they can also work on **your Mac**: in a git repository there, in an app, on a
 file. Reading, opening and changes that can be undone run at once; only what
-cannot be undone waits for you (a tap or a yes), and the card says so.
+cannot be undone waits for you (a tap on Approve, or saying approve), and the card says so.
 The design is in [decisions/0004](decisions/0004-mac-transport.md).
+
+**Run it with a local hub, or on Vercel Pro.** The companion asks its hub every
+few seconds for work. On Vercel's Hobby plan that uses up the month's Blob and
+function allowance within hours, and Vercel then pauses the whole deployment.
+A hub on Vercel says so in Settings → API clients and in the companion's log
+and `doctor`; Vercel does not tell a deployment which plan it is on.
 
 | What a Bot can do on the Mac | Tool | Bucket |
 |---|---|---|
@@ -21,6 +27,10 @@ The design is in [decisions/0004](decisions/0004-mac-transport.md).
 | Open a page on an allowed site, see it, read it (agent-browser, in its own Chrome profile on the Mac) | `mac_browse` | Safe |
 | Click or fill on that page | `mac_browse` | Confirm |
 | Press Enter, or click what submits, sends, pays or deletes | `mac_browse` | Destructive |
+
+Only a job HQ marks as about your Mac (`forMac`) reaches it: a question that has
+nothing to do with the Mac cannot turn into a command there. (Jobs made before
+this mark existed are not held back.)
 
 A command eve does not know (`python3`, `make`, `open file`) can do anything,
 so it is destructive. So is anything that names keys or passwords (`~/.ssh`,
@@ -123,9 +133,26 @@ is made and again by the companion before it runs
 3. **Destructive** (cannot be undone): always asked, and the card says so:
    `Destructive, cannot be undone: rm todo.md (it deletes todo.md). Approve?`
 
+**A command eve does not know** (on an open Mac, anything without a rule,
+such as `dscacheutil -statistics`) is asked as plainly as that: `Not known to
+eve: dscacheutil -statistics. Once you approve it, this exact command runs
+again without asking. Approve?` Approve it once and the same command line,
+exactly, in the same folder, runs without a card from then on (the ledger
+still names who approved it), still sent at the level you
+approved, so the companion checks it as before. A denial remembers nothing,
+and nothing eve knows to be destructive, near keys or passwords, or `sudo` is
+ever remembered. Nor is a command that runs whatever it is given or drives
+other apps (`osascript`, `shortcuts`, `open`, a shell, `python3`, `node`, `curl`,
+`ssh`, `security`, `defaults`): approving one says nothing about the next, so
+unless your allowlist lists it, its card says it cannot be undone and it is
+asked every time.
+
 **Always asked.** A destructive action is never run without you: the card
-says "Destructive, cannot be undone" and why, and a tap on Approve or a yes
-(on the charm, the console or Telegram) does it; a no or Deny does not.
+says "Destructive, cannot be undone" and why, and a tap on Approve does it
+(on the charm, the console or Telegram), or on the charm the word "approve":
+a passing "okay" or "sure" does not. A no or Deny does not run it. A Mac card
+nobody answers within 30 minutes is denied: the Mac changes under it, and it
+should not greet you on the charm a day later.
 
 **Unknown or unclear is stricter.** A tool or action the hub does not know
 is destructive. A command listed under `commands` is never safe. A read
@@ -136,7 +163,7 @@ destructive unless it only makes a branch (`-b`), a plain `git push` is
 destructive unless you place it in confirm, `rm` is destructive, and `mv`
 or `cp` are unless they cannot overwrite (`-n`).
 
-**The menu bar and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
+**eve.app's menu and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
 
 ## What it would do, checked first
 
@@ -204,11 +231,11 @@ restarts if it crashes, and logs to `~/Library/Logs/eve-bot-companion.log`.
 npm run companion -- install     # npm run companion -- uninstall removes it
 ```
 
-It also puts eve in the menu bar (a laptop icon, built with the Command Line
-Tools' `swiftc`): whether eve can work on this Mac, is paused, or refuses
-everything and why; the last things it did; Pause and Resume; the allowlist
-(or the command that installs one); and the log. Approvals are not there:
-they stay on the charm. Quitting the menu leaves the companion running.
+eve.app (mac/README.md) shows it in the menu bar, under **This Mac**: whether
+eve can work on this Mac, is paused, or refuses everything and why; the last
+things it did; Pause and Resume; the allowlist (or the command that installs
+one); and the log. Approvals are not there: they stay on the charm. Quitting
+eve.app leaves the companion running.
 
 It runs from a copy bundled into `~/Library/Application Support/eve-bot/`,
 because macOS keeps background jobs out of `~/Desktop`, `~/Documents` and

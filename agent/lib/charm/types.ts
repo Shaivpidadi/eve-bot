@@ -11,7 +11,8 @@ export interface CharmSocket {
 
 export interface CharmVoice {
   /** Ogg Opus in, the words out. */
-  transcribe(ogg: Uint8Array): Promise<string>;
+  /** The words, or the words with how sure the model was they were speech (see speech/index.ts, Heard). */
+  transcribe(ogg: Uint8Array, signal?: AbortSignal): Promise<string | { readonly text: string; readonly noSpeech?: number; readonly logprob?: number }>;
   /** Words in, Opus packets of `SERVER_AUDIO.frame_duration` out. */
   speak(text: string, signal: AbortSignal): Promise<Uint8Array[]>;
 }
@@ -33,7 +34,7 @@ export type HubEvent =
   | { readonly kind: "engine"; readonly name: string }
   | { readonly kind: "ask"; readonly ask: CharmAsk }
   /** The turn called a tool: it did something, not only said something. */
-  | { readonly kind: "call" }
+  | { readonly kind: "call"; readonly name?: string }
   | { readonly kind: "done" };
 
 export interface CharmHub {
@@ -45,6 +46,8 @@ export interface CharmHub {
   news(from: number, signal: AbortSignal): Promise<{ readonly said: readonly string[]; readonly end: number; readonly waiting?: readonly CharmAsk[] }>;
   /** What still waits on a person in the room, as the hub records it: an approval opened while the charm was away. */
   waiting?(signal: AbortSignal): Promise<readonly CharmAsk[]>;
+  /** The Mac approvals the hub denied, on the last `waiting`, for waiting too long; each is given once. */
+  expired?(): readonly string[];
   /** How far this conversation has read the room. */
   position(): number;
   /**
@@ -52,6 +55,19 @@ export interface CharmHub {
    * starting now, and if so tells HQ to do it. Best effort, in the background.
    */
   followThrough?(reply: string): Promise<void>;
+}
+
+/** A meeting's parts on the hub, kept by each connection that recorded one (`/bot/v1/charm/notes`). */
+export interface CharmMeetings {
+  save(meeting: string, part: { readonly n: number; readonly seconds: number; readonly transcript: string }): Promise<void>;
+  parts(meeting: string): Promise<readonly { readonly n: number; readonly seconds: number; readonly transcript: string }[]>;
+}
+
+/** What only some homes have: Vercel's socket ends at `socketMs`, and work after it is kept alive with `keep` (waitUntil). */
+export interface CharmSessionOptions {
+  readonly meetings?: CharmMeetings;
+  readonly socketMs?: number;
+  readonly keep?: (work: Promise<unknown>) => void;
 }
 
 export interface CharmTimers {
@@ -66,8 +82,11 @@ export const realTimers: CharmTimers = {
   now: () => Date.now(),
   sleep: (ms, signal) =>
     new Promise((resolve, reject) => {
-      const id = setTimeout(resolve, ms);
-      signal?.addEventListener("abort", () => (clearTimeout(id), reject(new Error("aborted"))), { once: true });
+      if (signal?.aborted) return reject(new Error("aborted"));   // an abort already done never fires again
+      const stop = () => (clearTimeout(id), reject(new Error("aborted")));
+      // Its listener goes with it: a turn sleeps once a packet, and kept, they piled up on the turn's signal.
+      const id = setTimeout(() => (signal?.removeEventListener("abort", stop), resolve()), ms);
+      signal?.addEventListener("abort", stop, { once: true });
     }),
   setTimeout: (run, ms) => setTimeout(run, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
@@ -75,11 +94,26 @@ export const realTimers: CharmTimers = {
 
 export const LIMITS = {
   helloMs: 10_000,
+  /** News waits this long after hello: a press connects, then asks to listen, and news sent between would chime into the mic. */
+  newsAfterHelloMs: 1_500,
   idleMs: 45_000,
   /** A turn still going at this point is left to finish on its own, under Vercel Hobby's 300 s cap. */
   handOffMs: 240_000,
-  /** Packets sent at once before pacing starts. */
-  prebuffer: 3,
+  /** A meeting's part is saved and the board told to carry on this long before its socket ends. */
+  rolloverBeforeMs: 60_000,
+  /** How long the part that ends a meeting waits for earlier parts still being saved. */
+  partsWaitMs: 45_000,
+  /** How often a long turn tells the board it is still thinking: the stock firmware hangs up after 120 s of nothing. */
+  nudgeMs: 30_000,
+  /** The longest the words heard may take to come back: a stalled speech server ends the turn, not the charm. */
+  transcribeMs: 25_000,
+  /** Packets (20 ms each) sent at once before pacing starts: 200 ms for Wi-Fi to stall in, half the firmware's 20-packet queue. */
+  prebuffer: 10,
   /** About a minute of 60 ms packets; a longer press is cut there. */
   maxPackets: 1_000,
+  /**
+   * The longest one sentence's voice may take to make. A local voice makes one in well under
+   * a second natively, a few seconds in Docker; a stalled one took 60 s, and the reply waited.
+   */
+  voiceMs: 15_000,
 } as const;

@@ -38,7 +38,7 @@ export async function lessonFrom(workspaceId: string, mistake: string, kept: rea
     output: Output.object({ schema: LESSON }),
     providerOptions: withGatewayOptions(),
     system:
-      "An AI assistant made a mistake that was caught. Write the one rule that would have prevented it, as an instruction to the assistant for next time: concrete, general enough to hold next month, one sentence, no names of files or people unless the rule needs them. If a lesson already kept says the same, answer null.",
+      "An AI assistant made a mistake that was caught. Write the one rule that would have prevented it, as an instruction to the assistant for next time: concrete, general enough to hold next month, one sentence, no names of files or people unless the rule needs them. If a lesson already kept says the same, or the cause was outside the assistant's control (a service down, a network error, a limit someone else set), answer null.",
     prompt: [`# What went wrong`, mistake.slice(0, 1_500), "", "# Lessons already kept", kept.length === 0 ? "(none)" : kept.map((lesson) => `- ${lesson}`).join("\n")].join("\n"),
     maxRetries: 0,
     abortSignal: AbortSignal.timeout(30_000),
@@ -48,20 +48,27 @@ export async function lessonFrom(workspaceId: string, mistake: string, kept: rea
   return lesson.length >= 10 ? lesson : null;
 }
 
-/** Learns from a mistake of HQ's or of a Bot's; the lesson learned, or null. */
+async function keepForHq(workspaceId: string, lesson: string): Promise<void> {
+  await updateDoc<{ lessons: string[] }>(hqKey(workspaceId), (current) => ({ lessons: [...(current?.lessons ?? []).filter((kept) => kept !== lesson), lesson].slice(-MOST) }));
+}
+
+/** Learns from a mistake of HQ's or of a Bot's (which HQ keeps too); the lesson learned, or null. */
 export async function learnFromMistake(workspaceId: string, who: { readonly hq: true } | { readonly botId: string; readonly jobId?: string }, mistake: string): Promise<string | null> {
   try {
     if ("hq" in who) {
       const lesson = await lessonFrom(workspaceId, mistake, await hqLessons(workspaceId));
       if (lesson === null) return null;
-      await updateDoc<{ lessons: string[] }>(hqKey(workspaceId), (current) => ({ lessons: [...(current?.lessons ?? []).filter((kept) => kept !== lesson), lesson].slice(-MOST) }));
+      await keepForHq(workspaceId, lesson);
       await record({ workspaceId, kind: "job.learned", text: `HQ learned: ${lesson}` });
       return lesson;
     }
     const bot = await getBot(workspaceId, who.botId);
     if (bot === null) return null;
-    const lesson = await lessonFrom(workspaceId, mistake, bot.playbook);
+    // Checked against HQ's list, which holds every lesson learned: one already in the playbook but not yet HQ's is learned again for HQ.
+    const lesson = await lessonFrom(workspaceId, mistake, await hqLessons(workspaceId));
     if (lesson === null || (await teachBot(workspaceId, bot.id, lesson)) === null) return null;
+    // HQ writes the briefs: a brief that walks a Bot into a wall it already hit ("try sudo first") undoes the lesson.
+    await keepForHq(workspaceId, lesson);
     await record({ workspaceId, kind: "job.learned", botId: bot.id, ...(who.jobId ? { jobId: who.jobId } : {}), text: `${bot.name} learned: ${lesson}` });
     return lesson;
   } catch {

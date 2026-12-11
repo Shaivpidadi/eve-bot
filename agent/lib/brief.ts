@@ -10,11 +10,11 @@ export function describeMac(mac: MacComputer): string {
   const list = (items: readonly (readonly string[])[]) => items.map((argv) => argv.join(" ")).join("; ") || "none";
   if (mac.blocked) return `mac: "${mac.name}", the owner's own Mac, is online but its companion refuses every Mac action: ${mac.blocked} If the job needs the Mac, tell the owner exactly that instead of trying.`;
   if (mac.allowlist.open) {
-    return `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Any app, folder, site or command. Reading and opening (an app, a page, a folder: mac_do open_folder opens Terminal there) run at once; a change that can be undone runs at once too; what cannot be undone, a command eve does not know, typing into a terminal, or anything near keys and passwords is always asked, marked as cannot be undone (a tap or a yes approves either).`;
+    return `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write, mac_browse (its own browser, or the owner's Chrome tabs they put in a group named eve), mac_shortcut (their Shortcuts, and the clipboard) and mac_mcp (their local MCP servers). Any app, folder, site or command. Reading and opening (an app, a page, a folder: mac_do open_folder opens Terminal there) run at once; a change that can be undone runs at once too; what cannot be undone, a command eve does not know, typing into a terminal, or anything near keys and passwords is always asked, marked as cannot be undone (a tap or a yes approves either).`;
   }
   const folders = [...mac.allowlist.writeFolders, ...(mac.allowlist.readFolders ?? [])];
   return [
-    `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write and mac_browse (its own browser). Only what its allowlist names; only a change that cannot be undone waits for a person's approval.`,
+    `mac: "${mac.name}", the owner's own Mac (not the team's computer), through mac_find, mac_run, mac_look, mac_do, mac_write, mac_browse (its own browser), mac_shortcut (their Shortcuts, and the clipboard) and mac_mcp (their local MCP servers). Only what its allowlist names; only a change that cannot be undone waits for a person's approval.`,
     `  commands that only look: ${list(mac.allowlist.reads ?? [])}; that change: ${list(mac.allowlist.commands)}; folders: ${folders.join(", ") || "none"}; apps: ${mac.allowlist.apps.join(", ") || "none"}; sites: ${mac.allowlist.hosts.join(", ") || "none"}`,
   ].join("\n");
 }
@@ -42,7 +42,11 @@ export function renderBrief(
     `You are ${bot.name} ${bot.emoji}, ${bot.role}.`,
     bot.persona.trim(),
     bot.playbook.length > 0
-      ? ["## How this team likes things done", ...bot.playbook.map((note) => `- ${note}`)].join("\n")
+      ? [
+          "## How this team likes things done",
+          "These were learned from earlier jobs. Where the job below asks for something one of them rules out, the rule wins: do not try it, and say so in your result.",
+          ...bot.playbook.map((note) => `- ${note}`),
+        ].join("\n")
       : null,
     [
       "## Job",

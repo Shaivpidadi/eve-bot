@@ -28,7 +28,7 @@ import { CATALOG } from "../lib/catalog";
 import { addConnector, completeOAuth, confirmGuessedReads, disconnectOAuth, getConnector, listConnectors, needsConnect, OAUTH_CALLBACK_PATH, publicConnector, recheckConnector, removeConnector, replaceKey, startOAuth, updateConnector } from "../lib/connectors";
 import { hostIsProtected, PROBE_MARKER, PROBE_PATH, requestHost } from "../lib/protection";
 import { botIdForRoom, HQ_ROOM, isRoomName, roomAddress, roomAttributes, roomForBot, TELEGRAM_ROOM } from "../lib/rooms";
-import { getRoomState, isWedged, noteAnswered, noteBranch, noteSent, resetRoom, restartRoom, roomGeneration } from "../lib/roomstate";
+import { getRoomState, isWedged, WEDGED_AFTER_MS, type RoomState, noteAnswered, noteBranch, noteSent, pendingToShow, resetRoom, staleMacApprovals, restartRoomFrom, roomGeneration } from "../lib/roomstate";
 import { buildId, overrideBuildId } from "../lib/build";
 import { dispatchDue } from "../lib/dispatch";
 import { deliverNotes } from "../lib/teammail";
@@ -61,7 +61,8 @@ import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
 import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
-import { charmActivate, charmDevices, charmHeard, charmOta, charmSession } from "../lib/charm/routes";
+import { charmAddress } from "../lib/charm/address";
+import { charmActivate, charmBattery, charmDevices, charmHeard, charmNotes, charmOta, charmPairBoard, charmSession } from "../lib/charm/routes";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
 import { latestRun, startUpdate, UpdateError } from "../lib/updater";
@@ -145,9 +146,12 @@ async function restartWedgedRoom(
   room: string,
   attachSession: (sessionId: string) => { cancel(options?: { turnId?: string }): Promise<unknown> },
   why: "wedged" | "gone" | "branch" = "wedged",
-): Promise<number> {
+  /** The generation the caller found stuck; another sender's restart since then is left as it is. Omitted: restart regardless. */
+  seen?: number,
+): Promise<{ generation: number; restarted: boolean }> {
   const old = (await getRoomState(workspaceId, room))?.sessionId ?? null;
-  const generation = await restartRoom(workspaceId, room);
+  const { generation, restarted } = await restartRoomFrom(workspaceId, room, seen);
+  if (!restarted) return { generation, restarted };   // someone else restarted it a moment ago: its session is already let go
   if (old !== null) {
     await within(attachSession(old).cancel(), 5_000).catch(() => undefined);
   }
@@ -165,7 +169,7 @@ async function restartWedgedRoom(
         : `${bot === null ? "HQ's desk" : `${bot.name}'s thread`} stopped answering and was restarted; the last message was sent again.`,
     data: { room, generation, restarted: true, ...(why === "wedged" ? {} : { reason: why === "gone" ? "session-gone" : "branch" }) },
   }).catch(() => undefined);
-  return generation;
+  return { generation, restarted };
 }
 
 type Sender = (address: string) => { send: (message: string, options: { auth: SessionAuthContext }) => Promise<{ readonly sessionId: string }> };
@@ -184,11 +188,12 @@ async function sendToRoom(
   message: string,
   auth: SessionAuthContext,
 ): Promise<{ readonly sessionId: string; readonly moved: boolean }> {
+  const seen = await roomGeneration(workspaceId, room);
   try {
     return { sessionId: (await from(await addressOf(workspaceId, room)).send(message, { auth })).sessionId, moved: false };
   } catch (error) {
     if (!sessionIsGone(error)) throw error;
-    await restartWedgedRoom(workspaceId, room, attachSession, "gone");
+    await restartWedgedRoom(workspaceId, room, attachSession, "gone", seen);
     return { sessionId: (await from(await addressOf(workspaceId, room)).send(message, { auth })).sessionId, moved: true };
   }
 }
@@ -374,6 +379,19 @@ async function resolveRoom(access: Access, raw: string | undefined): Promise<str
  * The console's answers as eve's: it names a request by `requestId` (the
  * interaction's id) and still says "cancel" for eve's old Deny.
  */
+/**
+ * Denies the Mac approvals in a room that waited too long (roomstate, MAC_APPROVAL_TTL_MS), before
+ * anyone is shown them or queues behind them: what nobody answered for half an hour never runs.
+ */
+async function denyStaleMacApprovals(from: RouteHandlerArgs["from"], access: Access, room: string, state: RoomState | null, denied: string[] = []): Promise<RoomState | null> {
+  const stale = staleMacApprovals(state?.pending ?? [], Date.now());
+  if (stale.length === 0) return state;
+  denied.push(...stale.map((entry) => entry.prompt));
+  await from(await addressOf(access.workspaceId, room)).respond(stale.map((entry) => ({ interactionId: entry.requestId, optionId: "deny", text: "Nobody answered in time, so it was not done." })), { auth: principal(access, room) });
+  await noteAnswered(access.workspaceId, room, stale.map((entry) => ({ requestId: entry.requestId, optionId: "deny" })));
+  return getRoomState(access.workspaceId, room);
+}
+
 function asAnswers(raw: unknown): unknown {
   if (!Array.isArray(raw)) return raw;
   return raw.map((entry: unknown) => {
@@ -402,8 +420,27 @@ async function recordedLength(session: SessionReadable): Promise<number> {
   return length;
 }
 
+/** The room's stream length while a turn is open there (see `isWedged`); nothing otherwise. */
+async function openTurnLength(
+  state: RoomState | null,
+  resolveSession: (address: string) => Promise<SessionReadable | undefined>,
+  attachSession: (sessionId: string) => SessionReadable,
+  workspaceId: string,
+  room: string,
+): Promise<number | undefined> {
+  if (state?.active !== true || !state.sessionId) return undefined;
+  const live = await resolveSession(await addressOf(workspaceId, room)).catch(() => undefined);
+  // Unreadable is unknown, not empty: an empty count would make a working turn look stalled.
+  return readLength(live ?? attachSession(state.sessionId));
+}
+
 /** How many lines a session has recorded so far; not cached, so it suits a live session. */
 async function countRecorded(session: SessionReadable): Promise<number> {
+  // Unreadable: count it as empty rather than block the thread.
+  return (await readLength(session)) ?? 0;
+}
+
+async function readLength(session: SessionReadable): Promise<number | undefined> {
   let length = 0;
   try {
     for await (const event of session.stream({ startIndex: -1, follow: false })) {
@@ -411,7 +448,7 @@ async function countRecorded(session: SessionReadable): Promise<number> {
       if (typeof line === "number") length = Math.max(length, line + 1);
     }
   } catch {
-    // Unreadable: count it as empty rather than block the thread.
+    return undefined;
   }
   return length;
 }
@@ -673,7 +710,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       return json({ events: await recentTriggers() });
     }),
 
-    POST("/bot/v1/rooms/:room/messages", async (request, { attachSession, from, params, waitUntil, to }) => {
+    POST("/bot/v1/rooms/:room/messages", async (request, { attachSession, from, params, resolveSession, waitUntil, to }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       void noteOrigin(request);
@@ -691,10 +728,12 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       // started a turn is restarted before this one goes in, so an API caller
       // who never sees the console is not stuck behind a dead session.
       const { workspaceId } = gate.access;
-      const recovered = isWedged(await getRoomState(workspaceId, room)) ? await restartWedgedRoom(workspaceId, room, attachSession) : false;
+      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(workspaceId, room)).catch(() => getRoomState(workspaceId, room));
+      const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
+      const recovered = isWedged(state, Date.now(), WEDGED_AFTER_MS, line) && (await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0), true);
 
       const { sessionId, moved } = await sendToRoom(from, attachSession, workspaceId, room, message, principal(gate.access, room));
-      await noteSent(workspaceId, room).catch(() => undefined);
+      await noteSent(workspaceId, room, undefined, recovered || moved ? null : (line ?? null)).catch(() => undefined);
       waitUntil(deliverNotes(sendInto(from, attachSession, to), { workspaceId }).catch(() => 0));
       return json({ room, sessionId, ...(recovered || moved ? { recovered: true } : {}) });
     }),
@@ -729,7 +768,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * person saw, and sends the message again. Refused while the thread is
      * answering, so a slow reply is never cut off.
      */
-    POST("/bot/v1/rooms/:room/recover", async (request, { attachSession, from, params }) => {
+    POST("/bot/v1/rooms/:room/recover", async (request, { attachSession, from, params, resolveSession }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       const room = await resolveRoom(gate.access, params.room);
@@ -739,8 +778,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const message = typeof body?.message === "string" && body.message.trim() !== "" && body.message.length <= MAX_MESSAGE_CHARS ? body.message : null;
 
       const state = await getRoomState(workspaceId, room);
-      if (!isWedged(state)) return json({ error: "The thread is answering; nothing to recover." }, 409);
-      const generation = await restartWedgedRoom(workspaceId, room, attachSession);
+      const line = await openTurnLength(state, resolveSession, attachSession, workspaceId, room);
+      if (!isWedged(state, Date.now(), WEDGED_AFTER_MS, line)) return json({ error: "The thread is answering; nothing to recover." }, 409);
+      const { generation, restarted } = await restartWedgedRoom(workspaceId, room, attachSession, "wedged", state?.generation ?? 0);
+      // Two Recovers at once (a double click, two tabs): only the one that restarted it sends the message again, or it would run twice.
+      if (!restarted) return json({ room, recovered: true, generation, sessionId: null, redelivered: false });
       let sessionId: string | null = null;
       if (message !== null) {
         const delivery = await from(await addressOf(workspaceId, room)).send(message, { auth: principal(gate.access, room) });
@@ -780,7 +822,7 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       const later = (await listJobs(workspaceId, { limit: 200 })).filter((job) => job.room === room && job.createdAt > point.eventAt);
       const jobs = later.map((job) => ({ id: job.id, title: job.title, status: job.status }));
       await noteBranch(workspaceId, room, { eventId, eventAt: point.eventAt, at, by: gate.access.user, jobs }, point.messages);
-      const generation = await restartWedgedRoom(workspaceId, room, attachSession, "branch");
+      const { generation } = await restartWedgedRoom(workspaceId, room, attachSession, "branch");
       return json({ room, branched: true, generation, eventAt: point.eventAt, messages: point.messages.length, jobs });
     }),
 
@@ -911,20 +953,21 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
      * sessions, then the current one). A reader that starts there sees only
      * what comes next: the charm reads its turn's reply this way (plan C1.5).
      */
-    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, params, resolveSession }) => {
+    GET("/bot/v1/rooms/:room/length", async (request, { attachSession, from, params, resolveSession }) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
       const room = await resolveRoom(gate.access, params.room);
       if (room instanceof Response) return room;
       const live = await resolveSession(await addressOf(gate.access.workspaceId, room));
-      const state = await getRoomState(gate.access.workspaceId, room);
+      const expired: string[] = [];   // denied just now for waiting too long: the charm says so once
+      const state = await denyStaleMacApprovals(from, gate.access, room, await getRoomState(gate.access.workspaceId, room), expired).catch(() => getRoomState(gate.access.workspaceId, room));
       const sessionId = live?.id ?? state?.sessionId ?? null;
       let length = 0;
       for (const id of (state?.sessions ?? []).filter((id) => id !== sessionId)) length += await recordedLength(attachSession(id));
       if (sessionId !== null) length += await countRecorded(live ?? attachSession(sessionId));
       // What still waits on a person here (approvals, questions), so a client that was away can offer it (the charm).
-      const pending = (state?.pending ?? []).map(({ requestId, kind, prompt }) => ({ requestId, kind, prompt }));
-      return json({ room, length, pending });
+      const pending = pendingToShow(state?.pending ?? []);
+      return json({ room, length, pending, ...(expired.length > 0 ? { expired } : {}) });
     }),
 
     /**
@@ -1330,6 +1373,9 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     POST("/bot/v1/charm/ota/activate", (request) => charmActivate(request)),
     POST("/bot/v1/charm/session", (request) => charmSession(request)),
     POST("/bot/v1/charm/heard", (request) => charmHeard(request)),
+    POST("/bot/v1/charm/battery", (request) => charmBattery(request)),
+    POST("/bot/v1/charm/notes", (request) => charmNotes(request)),
+    GET("/bot/v1/charm/notes", (request) => charmNotes(request)),
     GET("/bot/v1/charm/devices", async (request) => {
       const gate = await authenticate(request);
       return gate.ok ? charmDevices(gate.access, request) : denied(gate);
@@ -1337,6 +1383,15 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     POST("/bot/v1/charm/devices", async (request) => {
       const gate = await authenticate(request);
       return gate.ok ? charmDevices(gate.access, request) : denied(gate);
+    }),
+    /** The hub address a charm is given at pairing to work from anywhere (Tailscale Funnel), or null. */
+    GET("/bot/v1/charm/address", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? Response.json({ ota: await charmAddress() }, { headers: { "cache-control": "no-store" } }) : denied(gate);
+    }),
+    POST("/bot/v1/charm/devices/board", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? charmPairBoard(gate.access, request) : denied(gate);
     }),
     PATCH("/bot/v1/charm/devices/:id", async (request, { params }) => {
       const gate = await authenticate(request);
@@ -1383,9 +1438,9 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (!gate.ok) return denied(gate);
       const clientId = gate.access.token?.clientId;
       if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
-      const { hello } = await import("../lib/mac/hands");
+      const { hello, macNotice } = await import("../lib/mac/hands");
       const mac = await hello(gate.access.workspaceId, clientId, (await readJson(request)) ?? {});
-      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac });
+      return mac === null ? json({ error: "That allowlist is not one." }, 400) : json({ mac, notice: macNotice() });
     }),
 
     GET("/bot/v1/hands/mac/poll", async (request) => {
@@ -1393,9 +1448,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
       if (!gate.ok) return denied(gate);
       const clientId = gate.access.token?.clientId;
       if (clientId === undefined) return json({ error: "A Mac signs in with an API client's token." }, 403);
-      const { poll } = await import("../lib/mac/hands");
-      const calls = await poll(gate.access.workspaceId, clientId);
-      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })) });
+      const { pollWait } = await import("../lib/mac/hands");
+      // `?wait=15` holds the poll open until there is work (a newer companion asks; an older one gets an answer at once).
+      const wait = Number(new URL(request.url).searchParams.get("wait") ?? 0);
+      const calls = await pollWait(gate.access.workspaceId, clientId, Number.isFinite(wait) ? wait * 1000 : 0, request.signal);
+      return json({ calls: calls.map(({ id, tool, args, change, deadline }) => ({ id, tool, args, change, deadline })), held: true });
     }),
 
     POST("/bot/v1/hands/mac/calls/:callId/result", async (request, { params }) => {
@@ -1412,8 +1469,8 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     GET("/bot/v1/hands/macs", async (request) => {
       const gate = await authenticate(request);
       if (!gate.ok) return denied(gate);
-      const { isOnline, pairedMacs } = await import("../lib/mac/hands");
-      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })) });
+      const { isOnline, macNotice, pairedMacs } = await import("../lib/mac/hands");
+      return json({ macs: (await pairedMacs(gate.access.workspaceId)).map((mac) => ({ ...mac, online: isOnline(mac) })), notice: macNotice() });
     }),
 
     /** A new signing key; tokens signed with the old one keep working until they expire. */

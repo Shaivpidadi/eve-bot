@@ -119,6 +119,11 @@ export interface Job {
   schedule?: Schedule | null;
   /** Require a human to sign off on the deliverable before the job closes. */
   requiresSignoff: boolean;
+  /**
+   * Whether the job is about the owner's own Mac (docs/mac.md): false keeps its Bot off the Mac, so a
+   * question that has nothing to do with it cannot turn into a command there. Absent on older jobs: allowed.
+   */
+  forMac?: boolean;
   /** Address the result should be reported back to. */
   room: string;
   requestedBy: string;

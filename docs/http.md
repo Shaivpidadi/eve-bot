@@ -23,8 +23,9 @@ curl -H 'authorization: Bearer eyJ…' localhost:3000/bot/v1/state      # 403: t
   `"expires_in"`), not from the token's `exp` against your own clock. Ask for
   fewer scopes with `"scope":"rooms:read"`.
 - **Scopes**: `rooms:read`, `rooms:write`, `jobs:write`, `team:read`,
-  `team:write`, `connectors:write`, and `hands:mac` for a paired Mac's
-  companion (below). Settings, the
+  `team:write`, `connectors:write`, `hands:mac` for a paired Mac's
+  companion (below), and `charms:write` for the Mac app that sets up and
+  pairs charms (`/bot/v1/charm/devices`). Settings, the
   computer's screen and files, Telegram, push, updates and export are the
   console's alone; every route's scope is listed in
   `agent/lib/route-scopes.ts`.
@@ -63,6 +64,18 @@ curl -X DELETE localhost:3000/bot/v1/jobs/<id>                            # canc
 curl -X POST localhost:3000/bot/v1/connectors -H 'content-type: application/json' -d '{"catalog":"linear"}'      # add a connector; OAuth ones then need a sign-in
 curl -X POST localhost:3000/bot/v1/connectors/<id>/oauth/start                                                 # the consent URL to open; the server sends the browser back to /bot/v1/oauth/callback
 curl -X POST localhost:3000/bot/v1/connectors/<id>/reviewed-reads -H 'content-type: application/json' -d '{"tools":["list_issues"]}'  # confirm guessed reads for HQ; no "tools" = all of them
+```
+
+## Pairing a charm the app set up
+
+The Mac app sets a charm up over Bluetooth and reads its identity there
+([decisions/0006](decisions/0006-charm-setup-app.md)), then pairs it with a
+`charms:write` token. `202` until the charm has asked the hub, `201` once
+paired, `200` when it already was, `409` when it is another workspace's.
+
+```bash
+curl -X POST $HUB/bot/v1/charm/devices/board -H "authorization: Bearer $TOKEN" \
+  -d '{"deviceId":"aa:bb:cc:dd:ee:ff","clientId":"<from the charm>","name":"Desk"}'
 ```
 
 ## A paired Mac

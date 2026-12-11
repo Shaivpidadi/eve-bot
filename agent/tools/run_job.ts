@@ -409,6 +409,8 @@ async function runCycle(
   const salvaged = await salvageResult(workspaceId, jobId, claim, settled.ok ? settled.raw : null);
   if (salvaged === null) {
     const error = settled.ok ? "The bot ended without a result: nothing was recorded, said, or saved." : (gateway?.text ?? settled.error);
+    // A failure of the Bot's own (not the model service's): it learns a rule from it.
+    if (gateway === null && claim.botId) await learnFailed(workspaceId, claim.botId, jobId, claim.title, error);
     const nextCycle = await markFailed(workspaceId, jobId, error, claim.token);
     // A routine lost only this cycle: say when it runs again, so nobody starts it over.
     if (nextCycle !== null) return answer({ jobId, ran: true, status: "scheduled", error, nextRunAt: nextCycle, note: "This cycle failed; the routine keeps its schedule. Do not create it again." });
@@ -648,7 +650,7 @@ async function claimForRun(
   return {
     ok: true,
     token,
-    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model, mac: await (await import("../lib/mac/hands")).onlineMac(claimed.job.workspaceId ?? workspaceId).catch(() => null) }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
+    brief: engine === "eve" ? renderBrief(bot, claimed.job, { token, model, mac: claimed.job.forMac === false ? null : await (await import("../lib/mac/hands")).onlineMac(claimed.job.workspaceId ?? workspaceId).catch(() => null) }) : (await import("../lib/engines/brief")).renderHarnessBrief(bot, claimed.job),
     engine,
     botId: bot.id,
     botName: bot.name,
@@ -830,6 +832,13 @@ async function learnStoppedEarly(workspaceId: string, botId: string, jobId: stri
   const { learnFromMistake } = await import("../lib/lessons");
   const words = typeof raw === "string" ? raw : JSON.stringify(raw ?? "");
   await learnFromMistake(workspaceId, { botId, jobId }, `Working on the job "${title}", you ended your turn without calling finish_job, so the job was not closed and you had to be sent back. Your last words were: "${words.trim().slice(0, 500)}".`);
+}
+
+/** A Bot whose job failed learns from it (lib/lessons.ts); best effort. */
+async function learnFailed(workspaceId: string, botId: string, jobId: string, title: string, error: string): Promise<void> {
+  "use step";
+  const { learnFromMistake } = await import("../lib/lessons");
+  await learnFromMistake(workspaceId, { botId, jobId }, `The job "${title}" failed: ${error.slice(0, 600)}`);
 }
 
 /** A line in the job's feed when its Bot is sent back to finish, or that failed: never silent. */

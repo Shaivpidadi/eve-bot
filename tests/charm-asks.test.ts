@@ -33,6 +33,21 @@ describe("matchAnswer", () => {
     expect(matchAnswer("what time is it", approval)).toBeNull();
   });
 
+  it("takes only the word approve for what cannot be undone, never a passing okay", () => {
+    for (const title of ['Not known to eve: On the Mac, in /: osascript -e tell application "Terminal". Once you approve it, this exact command runs again without asking. Approve?', "Destructive, cannot be undone: On the Mac, in notes: rm TODO.md. Approve?"]) {
+      const unsafe = { ...approval, title };
+      for (const casual of ["okay", "sure", "yes", "yeah, go ahead", "do it"]) expect(matchAnswer(casual, unsafe)).toBeNull();
+      expect(matchAnswer("yes, approve", unsafe)).toEqual({ optionId: "approve" });
+      expect(matchAnswer("approved", unsafe)).toEqual({ optionId: "approve" });
+      expect(matchAnswer("no", unsafe)).toEqual({ optionId: "deny" });
+    }
+    expect(matchAnswer("okay", approval)).toEqual({ optionId: "approve" });   // what can be undone still takes a plain yes
+  });
+
+  it("denies an approval on never mind or cancel, rather than asking again forever", () => {
+    for (const words of ["never mind", "forget it", "leave it", "cancel", "stop, never mind, yes"]) expect(matchAnswer(words, approval)).toEqual({ optionId: "deny" });
+  });
+
   it("matches a label said anywhere, or the option's place", () => {
     expect(matchAnswer("Work.", question)).toEqual({ optionId: "w" });
     expect(matchAnswer("the side project one please", question)).toEqual({ optionId: "s" });
@@ -46,5 +61,11 @@ describe("matchAnswer", () => {
     expect(matchAnswer("hmm", question)).toBeNull();
     expect(matchAnswer("", question)).toBeNull();
     expect(matchAnswer("never mind", question)).toBe("cancel");
+  });
+  it("asks the owner to take over a Bot's browser, which no spoken yes can answer", () => {
+    const plan = planAsk({ ...approval, title: "Approve Asking you to take over: Sign in to Gmail with the team's Google account.?" });
+    expect(plan.byVoice).toBe(false);
+    expect(plan.line).toMatch(/^Your turn\. Sign in to Gmail with the team's Google account\. Open the Bot's computer/);
+    expect(plan.alert).toMatchObject({ status: "Your turn" });
   });
 });
