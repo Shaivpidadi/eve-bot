@@ -41,6 +41,13 @@ describe("seeing the Mac", () => {
     expect(await runSense(list, "context", {}, mac([{ id: "w", title: "Private Browsing", is_focused: true }], "Safari"))).toMatchObject({ window: "(private)" });
   });
 
+  it("says what permission to turn on when it cannot see windows, and still names the app in front", async () => {
+    const m = mac([]);
+    const denied = { ...m, exec: async (file: string, args: readonly string[], o: { timeoutMs: number }) => (args.includes("list-windows") ? { code: 1, stdout: '{"ok":false,"error":{"code":"PERM_DENIED"}}', stderr: "" } : m.exec(file, args, o)) };
+    expect(await runSense(list, "context", {}, denied)).toMatchObject({ frontApp: "Figma", cannotSeeWindows: expect.stringContaining("Privacy & Security, Accessibility") });
+    await expect(runSense(list, "shot", {}, denied)).rejects.toThrow(/Accessibility/);
+  });
+
   it("finds files with Spotlight only where it may read, and skips secrets and app data", async () => {
     const m = mac([], "Finder", { mdfind: "/Users/me/Documents/invoice.pdf\n/Users/me/Documents/.ssh/id_rsa\n/Users/me/Documents/Library/x\n" });
     expect(await runSense(list, "files", { action: "search", query: "invoice" }, m)).toEqual({ query: "invoice", files: ["/Users/me/Documents/invoice.pdf"] });

@@ -52,9 +52,13 @@ async function frontApp(senses: Senses): Promise<string> {
   return /"([^"]+)"/.exec(info)?.[1] ?? /"LSDisplayName"="([^"]+)"/.exec(info)?.[1] ?? "";
 }
 
+/** What the owner turns on, once, so eve can see windows (it never turns it on itself). */
+export const NEEDS_ACCESSIBILITY = `eve's companion needs Accessibility permission to see windows. On the Mac: System Settings, Privacy & Security, Accessibility, then add ${process.execPath} and switch it on. Until then eve can still name the app in front, find and read files, and read the clipboard.`;
+
 type Window = { id: string; title: string; focused: boolean };
 async function windowsOf(senses: Senses, app: string): Promise<Window[]> {
   const listed = await desktop(senses, ["list-windows", "--app", app]);
+  if (listed.stdout.includes("PERM_DENIED") || /Accessibility permission/i.test(listed.stdout + listed.stderr)) throw new SenseRefused(NEEDS_ACCESSIBILITY);
   try {
     const data = (JSON.parse(listed.stdout) as { data?: unknown }).data;
     return Array.isArray(data) ? data.filter((w) => typeof w?.id === "string").map((w) => ({ id: w.id, title: String(w.title ?? ""), focused: w.is_focused === true })) : [];
@@ -91,7 +95,13 @@ export async function runSense(list: Allowlist, tool: string, args: Record<strin
   switch (tool) {
     case "context": {
       const app = await frontApp(senses);
-      const windows = app === "" ? [] : await windowsOf(senses, app);
+      let windows: Window[] = [];
+      try {
+        windows = app === "" ? [] : await windowsOf(senses, app);
+      } catch (error) {
+        if (error instanceof SenseRefused) return { frontApp: app, window: "", otherWindows: [], cannotSeeWindows: error.message };
+        throw error;
+      }
       const front = windows.find((w) => w.focused) ?? windows[0];
       const hidden = isPrivate(app, front?.title ?? "");
       return { frontApp: app, window: hidden ? "(private)" : (front?.title ?? ""), otherWindows: hidden ? [] : windows.filter((w) => w !== front).map((w) => w.title).slice(0, 10) };
@@ -107,6 +117,7 @@ export async function runSense(list: Allowlist, tool: string, args: Record<strin
       try {
         const raw = join(work.dir, "shot.png");
         const out = await desktop(senses, ["screenshot", "--window-id", pick.id, raw]);
+        if (out.stdout.includes("PERM_DENIED")) throw new SenseRefused(/screen/i.test(out.stdout) ? NEEDS_ACCESSIBILITY.replace("Accessibility permission to see windows", "Screen Recording permission to take a picture").replace("Accessibility, then", "Screen & System Audio Recording, then") : NEEDS_ACCESSIBILITY);
         if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 600));
         return { app, window: pick.title, mediaType: "image/jpeg", base64: await shrunk(senses, raw, work.dir) };
       } finally {
