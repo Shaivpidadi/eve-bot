@@ -29,7 +29,7 @@ const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
-/** What the menu bar shows (companion/menubar): written after every poll, so a stale file means the companion is not running. */
+/** What eve.app's menu shows (mac/Sources/Eve/MenuPanelView+ThisMac.swift): written after every poll, so a stale file means the companion is not running. */
 const statusPath = join(home, "status.json");
 interface Status {
   hub: string;
@@ -201,29 +201,12 @@ function unload(label: string): void {
   }
 }
 
-/** The menu bar item (companion/menubar): an app bundle of one Swift file, so it needs only the Command Line Tools' swiftc. */
+/** The menu bar item an earlier install built (companion/menubar): eve.app shows the companion now, so it goes. */
 const MENU_LABEL = "com.eve-bot.menubar";
-function installMenu(logFile: string): void {
-  const app = join(home, "eve Menu.app", "Contents");
-  mkdirSync(join(app, "MacOS"), { recursive: true });
-  writeFileSync(join(app, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>${MENU_LABEL}</string>
-  <key>CFBundleName</key><string>eve</string>
-  <key>CFBundleExecutable</key><string>eve-menubar</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>LSUIElement</key><true/>
-</dict></plist>
-`);
-  try {
-    execFileSync("/usr/bin/swiftc", ["-swift-version", "5", "-O", join(process.cwd(), "companion", "menubar", "EveMenuBar.swift"), "-o", join(app, "MacOS", "eve-menubar")], { stdio: "inherit" });
-  } catch {
-    log("no menu bar item: building it needs the Command Line Tools (xcode-select --install). The companion runs without it.");
-    return;
-  }
-  launchAgent(MENU_LABEL, [join(app, "MacOS", "eve-menubar"), process.cwd()], false, logFile);
-  log("the menu bar item shows what eve does on this Mac, and pauses it.");
+function removeOldMenu(): void {
+  unload(MENU_LABEL);
+  rmSync(plistOf(MENU_LABEL), { force: true });
+  rmSync(join(home, "eve Menu.app"), { recursive: true, force: true });
 }
 
 async function install(): Promise<void> {
@@ -234,13 +217,15 @@ async function install(): Promise<void> {
   const logFile = join(homedir(), "Library", "Logs", "eve-bot-companion.log");
   launchAgent(LABEL, [process.execPath, bundle, "run"], true, logFile);
   log(`installed: it starts at login and restarts if it stops; log in ${logFile}`);
-  installMenu(logFile);
+  removeOldMenu();
+  log("eve.app, in the menu bar, shows what eve does on this Mac and pauses it (mac/README.md).");
 }
 
 function uninstall(): void {
-  for (const label of [LABEL, MENU_LABEL]) (unload(label), rmSync(plistOf(label), { force: true }));
-  rmSync(join(home, "eve Menu.app"), { recursive: true, force: true });
-  log("uninstalled: it no longer starts at login, nor does its menu bar item.");
+  unload(LABEL);
+  rmSync(plistOf(LABEL), { force: true });
+  removeOldMenu();
+  log("uninstalled: it no longer starts at login.");
 }
 
 const [command, ...rest] = process.argv.slice(2);
