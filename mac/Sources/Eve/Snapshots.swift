@@ -10,10 +10,26 @@ enum Snapshots {
         NSApplication.shared.appearance = appearance.flatMap(NSAppearance.init(named:))
         let hub = HubClient(link: HubLink(url: URL(string: "http://localhost:3000")!, clientId: "default.cli_preview"), secret: "")
         let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         let charms = [HubCharm(id: "1", name: "Desk charm", deviceId: "44:bd:8d:79:aa:bc", connectedAt: now, battery: 84, charging: true), HubCharm(id: "2", name: "Kitchen", deviceId: "44:bd:8d:10:22:01", connectedAt: now.addingTimeInterval(-3600 * 5), battery: 17)]
+        let companion = CompanionSnapshot(
+            state: .connected,
+            status: CompanionStatus(
+                hub: "https://eve.example.app",
+                name: "MacBook",
+                at: iso.string(from: now),
+                connected: true,
+                recent: [
+                    CompanionCall(at: iso.string(from: now.addingTimeInterval(-90)), tool: "run", what: "git status", ok: true, bucket: "safe"),
+                    CompanionCall(at: iso.string(from: now.addingTimeInterval(-600)), tool: "write", what: "/Users/me/notes.md", ok: true, bucket: "confirm"),
+                ]
+            )
+        )
         let nearby = [NearbyCharm(id: UUID(), name: "PROV_eve_AABC", rssi: -48), NearbyCharm(id: UUID(), name: "PROV_eve_10F2", rssi: -73)]
         let networks = [Network(ssid: "Home", rssi: -52, secure: true, known: true), Network(ssid: "Home-5G", rssi: -60, secure: true, known: false), Network(ssid: "Cafe guest", rssi: -78, secure: false, known: false)]
         let screens: [(String, AnyView)] = [
+            ("menu-panel", AnyView(MenuPanelView().environmentObject(AppModel().showing(charms, hub: hub, companion: companion)))),
             ("connect", AnyView(ConnectView().environmentObject(AppModel()).frame(width: 560, height: 620))),
             ("home", AnyView(HomeView().environmentObject(AppModel().showing(charms)).frame(width: 560, height: 620))),
             ("home-empty", AnyView(HomeView().environmentObject(AppModel().showing([])).frame(width: 560, height: 620))),
