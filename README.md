@@ -28,8 +28,10 @@
 </picture>
 
 <p align="center">
+  <a href="#what-is-it">What is it</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#what-you-get">What you get</a> ·
+  <a href="#the-charm-and-the-mac-app">Charm and Mac</a> ·
   <a href="#the-console">The console</a> ·
   <a href="#safety">Safety</a> ·
   <a href="#keeping-it-up-to-date">Updates</a> ·
@@ -37,6 +39,34 @@
 </p>
 
 ---
+
+## What is it?
+
+EVE BOT is a small team of AI helpers that you run yourself, on Vercel or on
+your own machine. You tell it what you want in plain words, and it gets on
+with the work:
+
+- **"Find three venues for our offsite under $5k and draft an email to each."**
+  A Bot searches the web on its own computer, compares, and drafts the emails.
+  Nothing is sent until you approve it.
+- **"Every Monday, sum up last week's Linear tickets."** It runs on a schedule,
+  even when your laptop is closed.
+- **"Take notes"** to the charm on your desk, and the meeting comes back as a
+  written summary.
+
+It belongs to one owner: you deploy it, you sign in, and the data stays in
+your deployment.
+
+### The pieces
+
+| Piece | What it is | Do I need it? |
+| --- | --- | --- |
+| **The console** | The web app at `/bot`, where you chat with HQ, watch the Bots work, and approve things. | Yes. This is EVE BOT. |
+| **HQ and the Bots** | HQ is who you talk to. It hands jobs to Bots (Atlas comes built in) and reports back. | Included. |
+| **The team's computer** | A Linux machine with Chrome, a terminal and files that the Bots use. You can watch it and take over. | Included: Vercel Sandbox, or Docker on your machine. |
+| **The charm** | A pocket-sized screen with a button. Hold it and talk to HQ; ask it to take meeting notes. | Optional. [Set one up](docs/charm.md). |
+| **eve for Mac** | A menu bar app that sets up charms over Bluetooth and, if you want, lets Bots work on your own Mac, asking before anything that cannot be undone. | Optional. [Read more](docs/mac.md). |
+| **Telegram** | Text HQ from your phone. | Optional. [Settings → Telegram](docs/configuration.md#telegram). |
 
 ## How it works
 
@@ -72,7 +102,9 @@ does outwardly is fenced, logged, and gated on approval.
 
 ## Quick start
 
-Same code, two homes.
+Same code, two homes. **Not sure? Pick Vercel**: one click, nothing to
+install, and the free Hobby plan works. Pick Standalone if you want it all on
+your own machine, or free local models.
 
 | | Vercel | Standalone |
 | --- | --- | --- |
@@ -202,6 +234,22 @@ confirmed. When a Bot needs an account nobody has connected yet, the thread
 says so with a button to the Connectors page, and the work carries on once it
 is connected.
 
+## The charm and the Mac app
+
+**The charm** is a Waveshare ESP32-S3 AMOLED board. Stock xiaozhi firmware
+works; eve's build adds Bluetooth setup and meeting notes that carry on past
+Vercel's five-minute connections. Hold its button and talk; HQ answers out
+loud. Say "take notes" and it records the meeting and saves a written summary. It works with a hub on
+Vercel or on your own machine. Setup: [docs/charm.md](docs/charm.md) and
+[firmware/charm](firmware/charm/README.md).
+
+**eve for Mac** sits in the menu bar. It adds a charm over Bluetooth (no
+Wi-Fi hotspot to join), opens the console, and shows what the Bots are doing
+on this Mac, with a Pause button. Letting Bots work on your Mac is opt-in, and
+best with a hub on your own machine or on Vercel Pro (on Hobby, a Mac that
+checks in all day uses up the month's allowance). Setup:
+[docs/mac.md](docs/mac.md) and [mac/README.md](mac/README.md).
+
 ## The console
 
 `/bot`: your Bots on the left, the selected thread in the middle, the team's
@@ -299,6 +347,8 @@ door, is in [docs/http.md](docs/http.md).
 | [Configuration](docs/configuration.md) | every variable, the outbound email relay contract, and how the Bots' shell is fenced |
 | [Safety model](docs/safety.md) | run fencing, cancellation, the browser gate, connectors, budgets, and the limits |
 | [Keeping it up to date](docs/updating.md) | the sync workflow, manual syncs for older copies, moving a workspace between Vercel and your machine, and what each release asks of you |
+| [The charm](docs/charm.md) | voice, setting a charm up, and meeting notes |
+| [eve for Mac](docs/mac.md) | the menu bar app, and letting Bots work on your Mac |
 | [HTTP API](docs/http.md) | the console API, with curl examples |
 | [Development](docs/development.md) | running it locally, the layout, Jev, metrics, and the QA suite that drives a deployment |
 | [Decisions](docs/decisions) | design records, starting with the state store |
