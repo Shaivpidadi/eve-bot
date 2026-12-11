@@ -62,4 +62,10 @@ describe("matchAnswer", () => {
     expect(matchAnswer("", question)).toBeNull();
     expect(matchAnswer("never mind", question)).toBe("cancel");
   });
+  it("asks the owner to take over a Bot's browser, which no spoken yes can answer", () => {
+    const plan = planAsk({ ...approval, title: "Approve Asking you to take over: Sign in to Gmail with the team's Google account.?" });
+    expect(plan.byVoice).toBe(false);
+    expect(plan.line).toMatch(/^Your turn\. Sign in to Gmail with the team's Google account\. Open the Bot's computer/);
+    expect(plan.alert).toMatchObject({ status: "Your turn" });
+  });
 });

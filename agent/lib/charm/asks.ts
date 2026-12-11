@@ -74,6 +74,16 @@ export function planAsk(ask: CharmAsk): AskPlan {
       alert: { type: "alert", status: APPROVE_STATUS, message: `Not known to eve\n${screen}`, emotion: "thinking" },
     };
   }
+  // A Bot handing its browser over (request_takeover): only doing the step answers it, never a spoken yes.
+  const takeover = /take over:\s*([\s\S]+?)\??$/i.exec(card);
+  if (takeover !== null) {
+    const reason = takeover[1]!.trim().replace(/[.?!\s]+$/, "");
+    return {
+      line: `Your turn. ${sentence(reason)} Open the Bot's computer in the console, do it there, and hand it back; it carries on from there.`,
+      byVoice: false,
+      alert: { type: "alert", status: "Your turn", message: short(reason), emotion: "thinking" },
+    };
+  }
   const phrase = spokenPhrase(ask);
   if (approveDeny(ask) !== null && phrase !== null) {
     // It always asks, and says it cannot be undone; the word approve or a tap on Approve does it (matchAnswer).
