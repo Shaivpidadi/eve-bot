@@ -509,6 +509,19 @@ index 9d1ff25..e58dfea 100644
  }
  
  esp_err_t I2cDevice::ResetBus(const char* reason) {
+diff --git a/main/boards/common/wifi_board.cc b/main/boards/common/wifi_board.cc
+index 1c48fad..106d1dd 100644
+--- a/main/boards/common/wifi_board.cc
++++ b/main/boards/common/wifi_board.cc
+@@ -54,7 +54,7 @@ void WifiBoard::StartNetwork() {
+ 
+     // Initialize WiFi manager
+     WifiManagerConfig config;
+-    config.ssid_prefix = "Xiaozhi";
++    config.ssid_prefix = "eve";
+     config.language = Lang::CODE;
+     config.show_ota_config = true;
+     config.show_sleep_config = true;
 diff --git a/main/boards/common/wifi_board.h b/main/boards/common/wifi_board.h
 index 7ee973c..8de99db 100644
 --- a/main/boards/common/wifi_board.h
@@ -548,7 +561,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..f7fa365 100644
+index 88b2d83..b409721 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -664,7 +677,7 @@ index 88b2d83..f7fa365 100644
      }
  };
  
-@@ -123,8 +187,2144 @@ public:
+@@ -123,8 +187,2169 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -1004,6 +1017,12 @@ index 88b2d83..f7fa365 100644
 +            Unlock();
 +            return out;
 +        }
++        if (verb == "code") {   // as the Mac's set-up code on the screen: "code 482913", "code off"
++            DisplayLockGuard lock(this);
++            if (rest == "off") { if (app_setup_ != nullptr) lv_obj_add_flag(app_setup_, LV_OBJ_FLAG_HIDDEN); }
++            else ShowCode(rest);
++            return "ok";
++        }
 +        if (verb == "setup" && rest == "phone") {   // as "Use phone instead" on the set-up screen
 +            Application::GetInstance().Schedule([this]() { LeaveAppSetup(true); });
 +            return "ok";
@@ -1339,20 +1358,23 @@ index 88b2d83..f7fa365 100644
 +
 +    // The code as an RGB565 image: black modules on white, with the four-module white margin a camera
 +    // needs, as large as the screen allows: at 6 px a module it was 15 mm across, too small for a phone.
++    lv_obj_t* qr_img_ = nullptr;
++    lv_obj_t* qr_join_ = nullptr;
++    lv_obj_t* qr_cancel_ = nullptr;
 +    bool QrImage(const std::string& text) {
 +        if (text == qr_text_ && qr_.data != nullptr) return true;
 +        static uint8_t code[qr_bytes], temp[qr_bytes];
 +        // Medium error correction: some glare off the glass, or a slightly blurred photo, still reads.
 +        if (!qrcodegen_encodeText(text.c_str(), temp, code, 1, 1, 10, -1, true)) return false;
 +        int n = qrcodegen_getSize(code);
-+        int unit = std::max(3, std::min<int>(LV_HOR_RES * 9 / 10, LV_VER_RES * 6 / 10) / (n + 8)), side = (n + 8) * unit;
++        int unit = std::max(3, 228 / (n + 8)), side = (n + 8) * unit;   // inside its 240 px card
 +        auto* px = static_cast<uint16_t*>(heap_caps_malloc(side * side * 2, MALLOC_CAP_SPIRAM));
 +        if (px == nullptr) return false;
 +        for (int y = 0; y < side; y++) {
 +            for (int x = 0; x < side; x++) {
 +                int mx = x / unit - 4, my = y / unit - 4;
 +                bool dark = mx >= 0 && my >= 0 && mx < n && my < n && qrcodegen_getModule(code, mx, my);
-+                px[y * side + x] = dark ? 0x0000 : 0xFFFF;
++                px[y * side + x] = dark ? 0x0000 : 0xEF7D;   // off-white (EAECEF): no glare off the glass in a dim room
 +            }
 +        }
 +        // The new image is whole before the old is let go: nothing draws a freed buffer.
@@ -1366,7 +1388,7 @@ index 88b2d83..f7fa365 100644
 +        qr_.header.stride = side * 2;
 +        qr_.data_size = side * side * 2;
 +        qr_.data = reinterpret_cast<const uint8_t*>(px);
-+        if (wifi_qr_ != nullptr) lv_image_set_src(lv_obj_get_child(wifi_qr_, 1), &qr_);
++        if (qr_img_ != nullptr) lv_image_set_src(qr_img_, &qr_);
 +        heap_caps_free(const_cast<uint8_t*>(old));
 +        qr_text_ = text;
 +        ESP_LOGI(TAG, "Wi-Fi code: %d modules, %d px each", n, unit);
@@ -1416,48 +1438,62 @@ index 88b2d83..f7fa365 100644
 +        return true;
 +    }
 +
++    // Pairing with the Mac: the code in six tiles, a hairline for its ten minutes, and the way out to the phone.
++    lv_obj_t* code_tiles_[6] = {};
++    lv_obj_t* code_line_ = nullptr;
 +    void ShowCode(const std::string& code) {
 +        if (app_setup_ == nullptr) {
-+            app_setup_ = lv_obj_create(lv_layer_top());
-+            lv_obj_remove_style_all(app_setup_);
-+            lv_obj_set_size(app_setup_, LV_HOR_RES, LV_VER_RES);
-+            lv_obj_set_style_bg_color(app_setup_, lv_color_black(), 0);
-+            lv_obj_set_style_bg_opa(app_setup_, LV_OPA_COVER, 0);
-+            lv_obj_set_flex_flow(app_setup_, LV_FLEX_FLOW_COLUMN);
-+            lv_obj_set_flex_align(app_setup_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-+            lv_obj_set_style_pad_row(app_setup_, 14, 0);
++            app_setup_ = Box(lv_layer_top(), LV_HOR_RES, LV_VER_RES, 0, 0x000000);
++            lv_obj_add_flag(app_setup_, LV_OBJ_FLAG_CLICKABLE);   // takes the swipes, not the face under it
 +            lv_obj_remove_flag(app_setup_, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +            lv_obj_add_event_cb(app_setup_, [](lv_event_t* e) {
 +                lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
 +                if (dir == LV_DIR_RIGHT || dir == LV_DIR_BOTTOM) static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->LeaveWifiSetup();
 +            }, LV_EVENT_GESTURE, this);
-+            const char* texts[] = {"Set up with eve", "", "On your Mac, open eve,\nchoose Add a charm,\nand type this code"};
-+            for (int i = 0; i < 3; i++) {
-+                lv_obj_t* label = lv_label_create(app_setup_);
-+                lv_obj_set_style_text_font(label, &font_noto_sans_basic_20_4, 0);
-+                lv_obj_set_style_text_color(label, lv_color_hex(i == 2 ? 0xB8B5C8 : 0xFFFFFF), 0);
-+                lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-+                lv_label_set_text(label, texts[i]);
++            lv_obj_t* head = Box(app_setup_, LV_SIZE_CONTENT, 30, 0, 0);
++            lv_obj_set_style_bg_opa(head, LV_OPA_TRANSP, 0);
++            lv_obj_set_flex_flow(head, LV_FLEX_FLOW_ROW);
++            lv_obj_set_flex_align(head, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_column(head, 8, 0);
++            Box(head, 8, 8, 4, 0xA78BFA);
++            Words(head, &font_noto_sans_basic_20_4, 0xFFFFFF, "Set up with eve");
++            lv_obj_align(head, LV_ALIGN_TOP_MID, 0, 28);
++            lv_obj_t* card = Box(app_setup_, 328, 108, 24, 0x121318);
++            Edge(card, 0xA78BFA, LV_OPA_50, 2);
++            lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 76);
++            for (int i = 0; i < 6; i++) {   // two threes, a little apart: read as two halves
++                code_tiles_[i] = Box(card, 44, 64, 12, 0x1C1E26);
++                Edge(code_tiles_[i], 0x2E3240, LV_OPA_COVER);
++                lv_obj_align(code_tiles_[i], LV_ALIGN_LEFT_MID, 11 + i * 50 + (i >= 3 ? 8 : 0), 0);
++                lv_obj_center(Words(code_tiles_[i], &font_noto_sans_basic_30_4, 0xFFFFFF, ""));
 +            }
-+            lv_obj_t* digits = lv_obj_get_child(app_setup_, 1);   // the one font, drawn large
-+            lv_obj_set_style_transform_scale(digits, 640, 0);
-+            lv_obj_set_style_transform_pivot_x(digits, lv_pct(50), 0);
-+            lv_obj_set_style_transform_pivot_y(digits, lv_pct(50), 0);
-+            lv_obj_set_style_pad_ver(digits, 26, 0);
-+            lv_obj_t* phone = lv_button_create(app_setup_);
-+            lv_obj_set_style_bg_color(phone, lv_color_hex(0x2A2838), 0);
-+            lv_obj_set_style_radius(phone, LV_RADIUS_CIRCLE, 0);
-+            lv_obj_set_style_pad_hor(phone, 22, 0);
-+            lv_obj_t* text = lv_label_create(phone);
-+            lv_obj_set_style_text_font(text, &font_noto_sans_basic_20_4, 0);
-+            lv_label_set_text(text, "Use phone instead");
-+            lv_obj_add_event_cb(phone, [](lv_event_t* e) {
++            code_line_ = Hairline(app_setup_, 240);
++            lv_obj_align(code_line_, LV_ALIGN_TOP_MID, 0, 198);
++            lv_obj_t* how = Words(app_setup_, &font_noto_sans_basic_16_4, 0x9CA3B2, "On your Mac, open eve,\nchoose Add a charm,\nand type this code.");
++            lv_obj_set_style_text_align(how, LV_TEXT_ALIGN_CENTER, 0);
++            lv_obj_set_style_text_line_space(how, 4, 0);
++            lv_obj_align(how, LV_ALIGN_TOP_MID, 0, 218);
++            lv_obj_t* phone = muse::Button(app_setup_, MATERIAL_SYMBOLS_PHONE, "Use phone instead", 260, 52, [](lv_event_t* e) {
 +                auto* self = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
 +                Application::GetInstance().Schedule([self]() { self->LeaveAppSetup(true); });
-+            }, LV_EVENT_CLICKED, this);
++            }, this);
++            lv_obj_set_style_text_font(lv_obj_get_child(phone, 0), &font_material_symbols_20_4, 0);
++            lv_obj_set_style_text_font(lv_obj_get_child(phone, 1), &font_noto_sans_basic_16_4, 0);
++            lv_obj_set_style_text_color(lv_obj_get_child(phone, 1), lv_color_hex(0xF4F4F6), 0);
++            lv_obj_set_flex_flow(phone, LV_FLEX_FLOW_ROW);
++            lv_obj_set_flex_align(phone, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++            lv_obj_set_style_pad_column(phone, 8, 0);
++            lv_obj_align(phone, LV_ALIGN_TOP_MID, 0, 356);
 +        }
-+        std::string shown = code.size() == 6 ? code.substr(0, 3) + " " + code.substr(3) : "...";
-+        lv_label_set_text(lv_obj_get_child(app_setup_, 1), shown.c_str());
++        bool full = code.size() == 6;
++        for (int i = 0; i < 6; i++) {
++            lv_obj_t* digit = lv_obj_get_child(code_tiles_[i], 0);
++            char c[2] = {full ? code[i] : '-', 0};   // not yet: quiet dashes
++            lv_label_set_text(digit, c);
++            lv_obj_set_style_text_color(digit, lv_color_hex(full ? 0xFFFFFF : 0x636978), 0);
++        }
++        lv_obj_set_flag(code_line_, LV_OBJ_FLAG_HIDDEN, !full);
++        if (full) Drain(code_line_, 0xA78BFA, 10 * 60 * 1000);   // a new code: its ten minutes (MuseSetup's lifetime) again
 +        lv_obj_move_foreground(app_setup_);
 +        lv_obj_remove_flag(app_setup_, LV_OBJ_FLAG_HIDDEN);
 +    }
@@ -1493,35 +1529,36 @@ index 88b2d83..f7fa365 100644
 +            uint8_t mac[6] = {};
 +            esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
 +            char name[32];
-+            snprintf(name, sizeof(name), "Xiaozhi-%02X%02X", mac[4], mac[5]);
++            snprintf(name, sizeof(name), "eve-%02X%02X", mac[4], mac[5]);
 +            ssid = name;
 +        }
 +        if (wifi_qr_ == nullptr) {
-+            wifi_qr_ = lv_obj_create(lv_layer_top());
-+            lv_obj_remove_style_all(wifi_qr_);
-+            lv_obj_set_size(wifi_qr_, LV_HOR_RES, LV_VER_RES);
-+            lv_obj_set_style_bg_color(wifi_qr_, lv_color_black(), 0);
-+            lv_obj_set_style_bg_opa(wifi_qr_, LV_OPA_COVER, 0);
-+            lv_obj_set_flex_flow(wifi_qr_, LV_FLEX_FLOW_COLUMN);
-+            lv_obj_set_flex_align(wifi_qr_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-+            lv_obj_set_style_pad_row(wifi_qr_, 10, 0);
++            wifi_qr_ = Box(lv_layer_top(), LV_HOR_RES, LV_VER_RES, 0, 0x000000);
++            lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_CLICKABLE);   // takes the swipes, not the face under it
 +            // Swiped right or down, as a sheet is: the same as the button below.
 +            lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +            lv_obj_add_event_cb(wifi_qr_, [](lv_event_t* e) {
 +                lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
 +                if (dir == LV_DIR_RIGHT || dir == LV_DIR_BOTTOM) static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->LeaveWifiSetup();
 +            }, LV_EVENT_GESTURE, this);
-+            lv_obj_t* title = lv_label_create(wifi_qr_);
-+            lv_obj_set_style_text_font(title, &font_noto_sans_basic_20_4, 0);
-+            lv_obj_set_style_text_color(title, lv_color_white(), 0);
-+            lv_label_set_text(title, "Set up Wi-Fi");
-+            lv_image_create(wifi_qr_);
-+            lv_obj_t* how = lv_label_create(wifi_qr_);
-+            lv_obj_set_width(how, LV_HOR_RES * 9 / 10);
-+            lv_obj_set_style_text_font(how, &font_noto_sans_basic_20_4, 0);
-+            lv_obj_set_style_text_color(how, lv_color_hex(0xB8B5C8), 0);
-+            lv_obj_set_style_text_align(how, LV_TEXT_ALIGN_CENTER, 0);
-+            lv_label_set_long_mode(how, LV_LABEL_LONG_MODE_WRAP);
++            lv_obj_align(Words(wifi_qr_, &font_noto_sans_basic_20_4, 0xF4F4F6, "Connect Wi-Fi"), LV_ALIGN_TOP_MID, 0, 22);
++            lv_obj_t* card = Box(wifi_qr_, 240, 240, 24, 0xEAECEF);   // the code on a soft card, round like the rest
++            lv_obj_set_style_clip_corner(card, true, 0);
++            lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 62);
++            qr_img_ = lv_image_create(card);
++            lv_obj_center(qr_img_);
++            lv_obj_align(Words(wifi_qr_, &font_noto_sans_basic_16_4, 0xF4F4F6, "Scan with your phone"), LV_ALIGN_TOP_MID, 0, 312);
++            qr_join_ = Words(wifi_qr_, &font_noto_sans_basic_16_4, 0xA78BFA, "");
++            lv_obj_align(qr_join_, LV_ALIGN_TOP_MID, 0, 336);
++            qr_cancel_ = Box(wifi_qr_, 140, 40, 20, 0x121318);
++            Edge(qr_cancel_, 0x262934, LV_OPA_COVER);
++            lv_obj_set_style_bg_color(qr_cancel_, lv_color_hex(0x262934), LV_STATE_PRESSED);
++            lv_obj_align(qr_cancel_, LV_ALIGN_TOP_MID, 0, 382);
++            lv_obj_center(Words(qr_cancel_, &font_noto_sans_basic_16_4, 0xF4F4F6, "Cancel"));
++            lv_obj_add_flag(qr_cancel_, LV_OBJ_FLAG_CLICKABLE);
++            lv_obj_add_event_cb(qr_cancel_, [](lv_event_t* e) {
++                static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e))->LeaveWifiSetup();
++            }, LV_EVENT_CLICKED, this);
 +        }
 +        std::string join = "WIFI:T:nopass;S:";
 +        for (char c : ssid) {   // the Wi-Fi code's own escapes, for a name set with any characters
@@ -1531,7 +1568,8 @@ index 88b2d83..f7fa365 100644
 +        join += ";;";
 +        QrImage(join);
 +        bool known = !SsidManager::GetInstance().GetSsidList().empty();
-+        lv_label_set_text_fmt(lv_obj_get_child(wifi_qr_, 2), "Scan with your phone's camera,\nor join %s%s", ssid.c_str(), known ? "\nPress below to go back" : "");
++        lv_label_set_text_fmt(qr_join_, "or join %s", ssid.c_str());
++        lv_obj_set_flag(qr_cancel_, LV_OBJ_FLAG_HIDDEN, !known);   // with no network saved there is nothing to go back to
 +        lv_obj_move_foreground(wifi_qr_);   // above any sheet made since it was
 +        lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
 +    }
@@ -2809,7 +2847,7 @@ index 88b2d83..f7fa365 100644
      }
  };
  
-@@ -147,6 +2347,46 @@ protected:
+@@ -147,6 +2372,46 @@ protected:
      }
  };
  
@@ -2856,7 +2894,7 @@ index 88b2d83..f7fa365 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2396,94 @@ private:
+@@ -156,58 +2421,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2987,7 +3025,7 @@ index 88b2d83..f7fa365 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2530,7 @@ private:
+@@ -254,6 +2555,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2995,7 +3033,7 @@ index 88b2d83..f7fa365 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2635,33 @@ private:
+@@ -358,11 +2660,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3030,7 +3068,7 @@ index 88b2d83..f7fa365 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2685,11 @@ public:
+@@ -386,6 +2710,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3042,7 +3080,7 @@ index 88b2d83..f7fa365 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2708,68 @@ public:
+@@ -404,16 +2733,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {

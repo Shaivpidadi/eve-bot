@@ -80,7 +80,7 @@ link's password: three wrong tries and the charm shows a new one after
    with the flasher in xiaozhi's guide (docs.xiaozhi.me, Firmware → Flashing).
    Building it yourself: ESP-IDF 6, board folder
    `main/boards/waveshare/esp32-s3-touch-amoled-1.8`.
-2. On first start it opens a Wi-Fi network named `Xiaozhi-XXXX`. Join it
+2. On first start it opens a Wi-Fi network named `eve-XXXX`. Join it
    from your phone; the setup page opens at `http://192.168.4.1`. (The build
    in [firmware/charm](../firmware/charm/README.md) shows a QR code for it:
    scan it with the phone's camera and the page opens by itself. To add a
