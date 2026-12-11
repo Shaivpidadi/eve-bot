@@ -14,6 +14,7 @@
     "build": "node scripts/build.mjs",
     "start": "node scripts/start.mjs",
     "charm": "tsx scripts/charm-server.ts",
+    "funnel": "tsx scripts/funnel.ts",
     "companion": "tsx companion/mac-companion.ts",
     "agent:dev": "eve dev",
     "agent:build": "eve build",

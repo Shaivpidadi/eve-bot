@@ -42,9 +42,15 @@ itself. whisper.cpp's server can hear for the charm if started **with
 charm's socket server on :4275; the charm needs to reach both.
 
 - On the same Wi-Fi, use the Mac's address, for example `192.168.1.20`.
-- Away from home, the charm needs an address it can reach from any network,
-  and Tailscale is not one: the board cannot join a tailnet. Use the Vercel
-  deployment for that. Never forward ports to the internet.
+- Away from home, the charm needs an address it can reach from any network.
+  The board cannot join a tailnet, but Tailscale Funnel gives this Mac a
+  public `https://<name>.<tailnet>.ts.net`: install Tailscale, sign in, allow
+  Funnel for the Mac in Tailscale's admin console, then run `npm run funnel`.
+  It makes public only the charm's boot check and its socket (the console
+  and everything else stay on this Mac), checks both through the public
+  name, and prints the hub address to give the charm. The Mac has to stay
+  awake. `npm run funnel -- off` closes them. Never forward ports to the
+  internet.
 - macOS may ask whether Node can accept connections; say yes.
 - With `npm run dev` instead, also run `npm run charm -- --hub http://127.0.0.1:3000`.
 
@@ -149,7 +155,7 @@ The charm's conversation is the `charm` thread in the console.
 |---|---|
 | The code never appears | The charm cannot reach the OTA URL. Check the address and port from a phone on the same Wi-Fi. |
 | A code, but pairing does nothing | Check the hub log. The code lives 10 minutes; restart the charm for a new one. |
-| Paired, but it never connects | The socket address it was given is not reachable: port 4275 locally, or Deployment Protection on Vercel. |
+| Paired, but it never connects | The socket address it was given is not reachable: port 4275 locally, Funnel off or the Mac asleep, or Deployment Protection on Vercel. |
 | Your words, then "Sorry, something went wrong" | The hub logs `[charm] <session>: <reason>`: voice off, a refused key, or a failed turn. |
 | Silence after a long question | Turns over 240 s are handed off: "I'll tell you when it's done." |
 | The hub was down when it started | Stock firmware then falls back to MQTT and cannot talk until it restarts. |
