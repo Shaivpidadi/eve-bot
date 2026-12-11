@@ -3,9 +3,12 @@ import { LIMITS, type CharmSocket, type CharmTimers, type CharmVoice } from "./t
 
 /**
  * Says sentences to the device (docs/plan/charm.md, C1.4): `tts start` once,
- * then each sentence's subtitle and its Opus packets, paced. The firmware's
- * decode queue is small, so three packets go at once and the rest one per
- * packet length, timed from the start so delays do not add up.
+ * then each sentence's subtitle and its Opus packets, paced. The firmware
+ * holds 20 packets and drops what comes past that, so `LIMITS.prebuffer`
+ * (200 ms) go at once and the rest one per packet length. One clock runs
+ * through the turn: the next sentence goes on where the last left off, so a
+ * sentence never bursts a second cushion into a queue still holding the
+ * first, and a hiccup (Wi-Fi, a busy hub) is caught up without a gap.
  *
  * A sentence's voice is made as soon as it is said, while the one before it
  * plays: `say` returns once its sentence starts playing, and `finish` waits
@@ -21,6 +24,12 @@ export class Speaker {
   private playing: Promise<void> = Promise.resolve();
   /** The voice failed this turn: what is left is shown, not said. */
   private voiceDown = false;
+  /** When the next packet is due, on one clock for the whole turn. */
+  private due: number | null = null;
+  /** The most a packet went out after it was due, this turn (ms): a stalled hub shows here. */
+  private lateMs = 0;
+  /** Times the device ran out of voice mid-turn because the next sentence came late. */
+  private gaps = 0;
 
   constructor(
     private readonly socket: CharmSocket,
@@ -86,20 +95,32 @@ export class Speaker {
     }
   }
 
+  /** How the voice went out this turn, for the turn's trace line. */
+  get pacing(): { lateMs: number; gaps: number } {
+    return { lateMs: Math.round(this.lateMs), gaps: this.gaps };
+  }
+
   /** Waits until everything said has been sent at its pace. */
   finish(): Promise<void> {
     return this.playing;
   }
 
   private async play(packets: readonly Uint8Array[], signal: AbortSignal): Promise<void> {
-    const start = this.timers.now();
-    for (const [index, packet] of packets.entries()) {
-      if (index >= LIMITS.prebuffer) {
-        const wait = start + (index - LIMITS.prebuffer + 1) * SERVER_AUDIO.frame_duration - this.timers.now();
-        if (wait > 0) await this.timers.sleep(wait, signal).catch(() => undefined);
+    const frame = SERVER_AUDIO.frame_duration;
+    const cushion = (LIMITS.prebuffer - 1) * frame;
+    const now = this.timers.now();
+    // Further behind than the cushion: the device has run dry, so it gets a fresh cushion.
+    if (this.due !== null && now - this.due > cushion) this.gaps += 1;
+    this.due = Math.max(this.due ?? -Infinity, now - cushion);
+    for (const packet of packets) {
+      const wait = this.due - this.timers.now();
+      if (wait > 0) {
+        await this.timers.sleep(wait, signal).catch(() => undefined);
+        this.lateMs = Math.max(this.lateMs, this.timers.now() - this.due);
       }
       if (signal.aborted) return;
       this.socket.sendBinary(packet);
+      this.due += frame;
     }
   }
 
@@ -115,6 +136,9 @@ export class Speaker {
   /** Ends speech, if any was started. */
   stop(): void {
     this.voiceDown = false;
+    this.due = null;
+    this.lateMs = 0;
+    this.gaps = 0;
     if (!this.started) return;
     this.started = false;
     this.send({ type: "tts", state: "stop" });

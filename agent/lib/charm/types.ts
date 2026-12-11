@@ -90,8 +90,8 @@ export const LIMITS = {
   nudgeMs: 30_000,
   /** The longest the words heard may take to come back: a stalled speech server ends the turn, not the charm. */
   transcribeMs: 25_000,
-  /** Packets sent at once before pacing starts. */
-  prebuffer: 3,
+  /** Packets (20 ms each) sent at once before pacing starts: 200 ms for Wi-Fi to stall in, half the firmware's 20-packet queue. */
+  prebuffer: 10,
   /** About a minute of 60 ms packets; a longer press is cut there. */
   maxPackets: 1_000,
   /**

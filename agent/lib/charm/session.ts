@@ -459,7 +459,13 @@ export class CharmSession {
   private timed(marks: { start: number; heard?: number; sentence?: number; voice?: number }, what: string): void {
     if (this.marks === marks) this.marks = null;
     const at = (mark: number | undefined) => (mark === undefined ? "-" : `${((mark - marks.start) / 1000).toFixed(1)}s`);
-    this.trace(`turn (${what}): heard ${at(marks.heard)}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}`);
+    this.trace(`turn (${what}): heard ${at(marks.heard)}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}${this.pacingNote()}`);
+  }
+
+  /** The voice's pacing, when it went wrong: packets sent late (a busy hub) or the device run dry between sentences. */
+  private pacingNote(): string {
+    const { lateMs, gaps } = this.speaker.pacing;
+    return lateMs >= 40 || gaps > 0 ? `, voice late ${lateMs} ms, gaps ${gaps}` : "";
   }
 
   /** Shows something on the device: an alert with news from while it was away. */
