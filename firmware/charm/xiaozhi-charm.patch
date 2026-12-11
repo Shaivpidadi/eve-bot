@@ -190,12 +190,15 @@ index 300a36c..8785505 100644
          if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
              ESP_LOGW(TAG,
                       "Server sample rate %d does not match device output sample rate %d, "
-@@ -611,6 +643,27 @@ void Application::InitializeProtocol() {
+@@ -611,6 +643,30 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
 +            if (notes_ && notes_carry_on_) {   // the hub ended this socket mid-meeting, its part saved: straight back for the next
 +                notes_carry_on_ = false;
++                // Idle and connecting come back to back, so idle's own handler never runs: stop the microphone here,
++                // or listening finds it running, skips StartListeningAudio, and the hub never hears this part start.
++                audio_service_.EnableVoiceProcessing(false);
 +                SetDeviceState(kDeviceStateIdle);
 +                SetDeviceState(kDeviceStateConnecting);
 +                Schedule([this]() {
