@@ -25,7 +25,7 @@ index 80161a1..1f6bad9 100644
          To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
  
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..793960e 100644
+index 300a36c..31c34df 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -123,10 +123,13 @@ index 300a36c..793960e 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -592,12 +619,13 @@ void Application::InitializeProtocol() {
+@@ -591,13 +618,19 @@ void Application::InitializeProtocol() {
+     });
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
-         if (GetDeviceState() == kDeviceStateSpeaking) {
+-        if (GetDeviceState() == kDeviceStateSpeaking) {
++        // From "tts start" on, not from when the main task gets to it: the reply's first words came in between, and were lost.
++        if (GetDeviceState() == kDeviceStateSpeaking || tts_open_.load()) {
 +            speaking_heard_us_ = esp_timer_get_time();
              audio_service_.PushPacketToDecodeQueue(std::move(packet));
          }
@@ -134,11 +137,15 @@ index 300a36c..793960e 100644
  
      protocol_->OnAudioChannelOpened([this, codec, &board]() {
 -        board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);
++        // The socket's reader is made at priority 1, under the UI and the echo canceller: the voice waited behind them.
++        for (const char* name : {"tcp_receive", "ssl_receive"}) {
++            if (TaskHandle_t reader = xTaskGetHandle(name)) vTaskPrioritySet(reader, 5);
++        }
 +        if (checking_in_ == 0) board.SetPowerSaveLevel(PowerSaveLevel::PERFORMANCE);   // a quiet check-in leaves the screen as it was
          if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
              ESP_LOGW(TAG,
                       "Server sample rate %d does not match device output sample rate %d, "
-@@ -611,6 +639,10 @@ void Application::InitializeProtocol() {
+@@ -611,6 +644,10 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
@@ -149,15 +156,20 @@ index 300a36c..793960e 100644
              SetDeviceState(kDeviceStateIdle);
          });
      });
-@@ -663,6 +695,7 @@ void Application::InitializeProtocol() {
+@@ -661,8 +698,12 @@ void Application::InitializeProtocol() {
+                 return;
+             }
              if (strcmp(state->valuestring, "start") == 0) {
++                // Here, in order with the audio after it: the decoder is reset before the first packet, never after.
++                audio_service_.ResetDecoder();
++                tts_open_ = true;
                  Schedule([this]() {
                      aborted_ = false;
 +                    speaking_heard_us_ = esp_timer_get_time();
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +746,23 @@ void Application::InitializeProtocol() {
+@@ -713,6 +754,23 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -181,7 +193,7 @@ index 300a36c..793960e 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,12 +780,17 @@ void Application::InitializeProtocol() {
+@@ -730,12 +788,17 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -201,7 +213,7 @@ index 300a36c..793960e 100644
              } else {
                  ESP_LOGW(TAG, "Alert command requires status, message and emotion");
              }
-@@ -791,10 +846,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +854,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -219,7 +231,7 @@ index 300a36c..793960e 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +862,7 @@ void Application::DismissAlert() {
+@@ -803,6 +870,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -227,7 +239,7 @@ index 300a36c..793960e 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +871,105 @@ void Application::DismissAlert() {
+@@ -811,11 +879,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -333,7 +345,7 @@ index 300a36c..793960e 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1091,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1099,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -341,7 +353,14 @@ index 300a36c..793960e 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1042,6 +1197,16 @@ void Application::HandleStateChangedEvent() {
+@@ -1036,12 +1199,23 @@ void Application::HandleStateChangedEvent() {
+     // Any state change invalidates a pending deferred listening start;
+     // the Listening case below re-arms it when needed.
+     pending_listening_start_ = false;
++    if (new_state != kDeviceStateSpeaking) tts_open_ = false;   // a reply ended, or was talked over: its late packets are not played
+ 
+     auto& board = Board::GetInstance();
+     auto display = board.GetDisplay();
      auto led = board.GetLed();
      led->OnStateChanged();
  
@@ -358,7 +377,7 @@ index 300a36c..793960e 100644
      switch (new_state) {
          case kDeviceStateUnknown:
          case kDeviceStateIdle:
-@@ -1054,6 +1219,11 @@ void Application::HandleStateChangedEvent() {
+@@ -1054,6 +1228,11 @@ void Application::HandleStateChangedEvent() {
                  display->SetEmotion(
                      "neutral");  // Then set emotion (wechat mode checks child count)
              }
@@ -370,7 +389,15 @@ index 300a36c..793960e 100644
              audio_service_.EnableVoiceProcessing(false);
              audio_service_.EnableWakeWordDetection(true);
              break;
-@@ -1183,6 +1353,7 @@ void Application::StartListeningAudio() {
+@@ -1089,7 +1268,6 @@ void Application::HandleStateChangedEvent() {
+                 // Only AFE wake word can be detected in speaking mode
+                 audio_service_.EnableWakeWordDetection(audio_service_.IsAfeWakeWord());
+             }
+-            audio_service_.ResetDecoder();
+             break;
+         case kDeviceStateNotifying:
+             display->SetStatus(Lang::Strings::SPEAKING);
+@@ -1183,6 +1361,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -378,7 +405,7 @@ index 300a36c..793960e 100644
      audio_service_.EnableVoiceProcessing(true);
  
      ConfigureWakeWordForListening();
-@@ -1278,6 +1449,17 @@ void Application::Schedule(std::function<void()>&& callback) {
+@@ -1278,6 +1457,17 @@ void Application::Schedule(std::function<void()>&& callback) {
      xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
  }
  
@@ -397,7 +424,7 @@ index 300a36c..793960e 100644
      ESP_LOGI(TAG, "Abort speaking");
      aborted_ = true;
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..5d03157 100644
+index 866c2a7..84922b5 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -7,7 +7,9 @@
@@ -452,7 +479,7 @@ index 866c2a7..5d03157 100644
      TaskHandle_t activation_task_handle_ = nullptr;
  
  
-@@ -170,6 +193,14 @@ private:
+@@ -170,6 +193,15 @@ private:
      void HandleNetworkDisconnectedEvent();
      void HandleActivationDoneEvent();
      void HandleWakeWordDetectedEvent();
@@ -462,6 +489,7 @@ index 866c2a7..5d03157 100644
 +    bool gain_held_ = false;
 +public:
 +    std::atomic<bool> barge_on_{true};   // the QA console's "barge off": to hear a whole reply while measuring
++    std::atomic<bool> tts_open_{false};   // a reply's audio is taken from its "tts start" until the state leaves speaking
 +private:
 +    void BargeIn();
      void ContinueOpenAudioChannel(ListeningMode mode);
