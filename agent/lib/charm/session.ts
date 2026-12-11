@@ -123,7 +123,7 @@ export class CharmSession {
   /** This listen is the follow-up window after a reply: no wake word or press started it. */
   private followUp = false;
   /** When the turn under way started, its words were heard, its first sentence was ready, and its voice began (ms). */
-  private marks: { start: number; heard?: number; sentence?: number; voice?: number } | null = null;
+  private marks: { start: number; heard?: number; model?: number; tools?: number; sentence?: number; voice?: number } | null = null;
   /** Alerts held while the mic is open or a turn is under way: an alert's chime, heard, became "Beep beep." sent to HQ. */
   private held: ServerMessage[] = [];
   /** Just connected: news is held until the board has had its moment to ask to listen (a press does). */
@@ -289,7 +289,7 @@ export class CharmSession {
     const turn = new AbortController();
     this.turn = turn;
     this.turns += 1;
-    const marks: { start: number; heard?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
+    const marks: { start: number; heard?: number; model?: number; tools?: number; sentence?: number; voice?: number } = { start: this.timers.now() };
     this.marks = marks;
     const say = (sentence: string, subtitle: string) => {
       marks.sentence ??= this.timers.now();
@@ -380,7 +380,16 @@ export class CharmSession {
         const text = captionFor(tool);
         if (text !== null && !turn.signal.aborted) this.send({ type: "caption", text });
       };
-      const reply = await followReply({ events, signal: turn.signal, timers: this.timers, say, calling });
+      // When the model first answered, for the turn's trace: a slow first sentence is the model, or the tools before it.
+      const timers = this.timers;
+      const watched = async function* (signal: AbortSignal) {
+        for await (const event of events(signal)) {
+          if (event.kind === "engine") marks.model ??= timers.now();
+          yield event;
+        }
+      };
+      const reply = await followReply({ events: watched, signal: turn.signal, timers: this.timers, say, calling });
+      marks.tools = calls;
       if (note !== undefined && !turn.signal.aborted && reply.end === "done") {
         const summary = noteSummary(reply.final ?? reply.said);
         this.send({ type: "notes", state: "saved", seconds: note.seconds, ...(summary !== "" ? { summary } : {}) });
@@ -456,10 +465,10 @@ export class CharmSession {
     return "";
   }
 
-  private timed(marks: { start: number; heard?: number; sentence?: number; voice?: number }, what: string): void {
+  private timed(marks: { start: number; heard?: number; model?: number; tools?: number; sentence?: number; voice?: number }, what: string): void {
     if (this.marks === marks) this.marks = null;
     const at = (mark: number | undefined) => (mark === undefined ? "-" : `${((mark - marks.start) / 1000).toFixed(1)}s`);
-    this.trace(`turn (${what}): heard ${at(marks.heard)}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}${this.pacingNote()}`);
+    this.trace(`turn (${what}): heard ${at(marks.heard)}, model ${at(marks.model)}${marks.tools ? ` (${marks.tools} tools)` : ""}, first sentence ${at(marks.sentence)}, voice ${at(marks.voice)}, done ${at(this.timers.now())}${this.pacingNote()}`);
   }
 
   /** The voice's pacing, when it went wrong: packets sent late (a busy hub) or the device run dry between sentences. */

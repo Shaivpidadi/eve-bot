@@ -427,7 +427,7 @@ describe("CharmSession", () => {
     session.onBinary(new Uint8Array([0xf8]));
     session.onText('{"type":"listen","state":"stop"}');
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(lines.filter((line) => line.startsWith("turn "))).toEqual(["turn (1 packets): heard 4.0s, first sentence 5.5s, voice 6.0s, done 6.0s"]);
+    expect(lines.filter((line) => line.startsWith("turn "))).toEqual(["turn (1 packets): heard 4.0s, model -, first sentence 5.5s, voice 6.0s, done 6.0s"]);
     // And when the board was told speech was over, to see a board left speaking.
     expect(lines).toContain("speech stop sent (speaking)");
   });
