@@ -13,15 +13,13 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
 import { MAC_REFUSED } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
-import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
 import { ACCESS_PROBE_MS, probePermissions, runDoctor, type CompanionAccess } from "./doctor";
 import { realMachine, Refused, runCall } from "./executors";
 import { buildCompanion } from "./bundle";
@@ -31,20 +29,6 @@ const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
-const chromeTokenPath = join(home, "chrome-token");
-
-function loadOrCreateChromeToken(): string {
-  if (existsSync(chromeTokenPath)) {
-    const existing = readFileSync(chromeTokenPath, "utf8").trim();
-    if (existing.length > 0) return existing;
-  }
-  mkdirSync(home, { recursive: true });
-  const created = randomBytes(32).toString("hex");
-  writeFileSync(chromeTokenPath, `${created}\n`, { mode: 0o600 });
-  chmodSync(chromeTokenPath, 0o600);
-  return created;
-}
-
 /** What the menu bar shows (companion/menubar): written after every poll, so a stale file means the companion is not running. */
 const statusPath = join(home, "status.json");
 interface Status {
@@ -52,7 +36,6 @@ interface Status {
   name: string;
   at: string;
   connected: boolean;
-  chrome: boolean;
   node: string;
   access?: CompanionAccess;
   problem: string | null;
@@ -114,8 +97,7 @@ async function run(): Promise<void> {
     return fresh;
   };
 
-  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, chrome: false, node: process.execPath, problem: null, recent: [] };
-  let chromeBridge: ChromeBridge | null = null;
+  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, node: process.execPath, problem: null, recent: [] };
   let accessAt = 0;
   const refreshAccess = async () => {
     if (Date.now() - accessAt < ACCESS_PROBE_MS) return;
@@ -123,16 +105,10 @@ async function run(): Promise<void> {
     status.access = await probePermissions().catch(() => status.access);
   };
   const mark = (connected: boolean, problem: string | null) =>
-    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, chrome: chromeBridge?.connected() ?? false, node: process.execPath, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
+    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, node: process.execPath, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
   await refreshAccess();
-  try {
-    chromeBridge = await startChromeBridge({ token: loadOrCreateChromeToken(), log });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
-    log(code === "EADDRINUSE" ? "chrome bridge port is busy; carrying on without Chrome" : `chrome bridge unavailable (${error instanceof Error ? error.message : String(error)}); carrying on without Chrome`);
-  }
   const mcpHost = createMcpHost(join(home, "mcp.json"), log);
-  const machine = { ...realMachine, ...(chromeBridge ? { chrome: chromeBridge } : {}), mcp: mcpHost };
+  const machine = { ...realMachine, mcp: mcpHost };
   await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
   let stopping = false;
@@ -179,7 +155,6 @@ async function run(): Promise<void> {
     const pause = held && idle < 10 ? 50 : idle === 0 ? 300 : Math.min(2_000 + idle * 200, 5_000);
     await new Promise((resolve) => setTimeout(resolve, pause * (0.8 + Math.random() * 0.4)));
   }
-  await chromeBridge?.close();
   await mcpHost.close();
 }
 
@@ -269,7 +244,6 @@ const [command, ...rest] = process.argv.slice(2);
 if (command === "pair") pair(rest[0] ?? "", rest[1] ?? "");
 else if (command === "install") install().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
 else if (command === "uninstall") uninstall();
-else if (command === "chrome-token") process.stdout.write(`${loadOrCreateChromeToken()}\n`);
 else if (command === "doctor") runDoctor({ home, label: LABEL }).then((ok) => process.exit(ok ? 0 : 1));
 else if (command === undefined || command === "run") run().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
-else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | chrome-token | doctor"), process.exit(64));
+else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | doctor"), process.exit(64));

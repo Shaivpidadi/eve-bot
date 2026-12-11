@@ -27,7 +27,6 @@ export interface DoctorDeps {
 export const ACCESS_PROBE_MS = 5 * 60_000;
 const STATUS_MAX_AGE_MS = 2 * 60_000;
 const PROBE_PATH = "/bot/v1/setup/probe";
-const CHROME_HINT = "load the extension from companion/chrome and paste `npm run companion chrome-token`";
 const TOOL_ENV = { PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin", HOME: process.env.HOME ?? "" } as unknown as NodeJS.ProcessEnv;
 
 const defaultExec = (file: string, args: readonly string[], timeoutMs: number): Promise<ExecOut> =>
@@ -122,16 +121,15 @@ const accessLine = (name: string, label: string, flag: unknown, node: string): D
       ? { name, ok: true, detail: "granted" }
       : { name, ok: false, detail: `off — System Settings > Privacy & Security > ${label}, add ${node}` };
 
-async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, DoctorCheck, DoctorCheck, DoctorCheck]> {
+async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, DoctorCheck, DoctorCheck]> {
   const raw = await deps.readText(join(deps.home, "status.json"));
-  const down = (): [DoctorCheck, DoctorCheck, DoctorCheck, DoctorCheck] => [
+  const down = (): [DoctorCheck, DoctorCheck, DoctorCheck] => [
     { name: "node", ok: false, detail: "companion not running" },
     { name: "accessibility", ok: false, detail: "companion not running" },
     { name: "screen recording", ok: false, detail: "companion not running" },
-    { name: "chrome bridge", ok: false, detail: `companion not running — ${CHROME_HINT}` },
   ];
   if (raw === null) return down();
-  let status: { at?: unknown; node?: unknown; chrome?: unknown; access?: { accessibility?: unknown; screenRecording?: unknown } };
+  let status: { at?: unknown; node?: unknown; access?: { accessibility?: unknown; screenRecording?: unknown } };
   try { status = JSON.parse(raw) as typeof status; } catch { return down(); }
   const atMs = typeof status.at === "string" ? Date.parse(status.at) : NaN;
   if (!Number.isFinite(atMs) || deps.now() - atMs > STATUS_MAX_AGE_MS) return down();
@@ -142,8 +140,7 @@ async function checkCompanionStatus(deps: DoctorDeps): Promise<[DoctorCheck, Doc
   const access = typeof status.access === "object" && status.access !== null ? status.access : null;
   const axCheck = accessLine("accessibility", "Accessibility", access?.accessibility, targetNode);
   const srCheck = accessLine("screen recording", "Screen Recording", access?.screenRecording, targetNode);
-  const chromeCheck: DoctorCheck = status.chrome === true ? { name: "chrome bridge", ok: true, detail: "connected" } : { name: "chrome bridge", ok: false, detail: `not connected — ${CHROME_HINT}` };
-  return [nodeCheck, axCheck, srCheck, chromeCheck];
+  return [nodeCheck, axCheck, srCheck];
 }
 
 async function checkHub(deps: DoctorDeps): Promise<DoctorCheck> {
@@ -163,14 +160,14 @@ async function checkHub(deps: DoctorDeps): Promise<DoctorCheck> {
 }
 
 export async function checkDoctor(deps: DoctorDeps): Promise<DoctorCheck[]> {
-  const [[node, accessibility, screenRecording, chrome], desktop, browser, launchAgent, hub] = await Promise.all([
+  const [[node, accessibility, screenRecording], desktop, browser, launchAgent, hub] = await Promise.all([
     checkCompanionStatus(deps),
     checkBinary(deps, "agent-desktop"),
     checkBinary(deps, "agent-browser"),
     checkLaunchAgent(deps),
     checkHub(deps),
   ]);
-  return [node, desktop, browser, accessibility, screenRecording, launchAgent, chrome, hub];
+  return [node, desktop, browser, accessibility, screenRecording, launchAgent, hub];
 }
 
 export const formatDoctor = (checks: readonly DoctorCheck[]): string =>

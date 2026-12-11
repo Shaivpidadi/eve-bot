@@ -22,7 +22,6 @@ function makeDeps(overrides: Partial<DoctorDeps> = {}): DoctorDeps {
         return JSON.stringify({
           at: new Date(NOW - 10_000).toISOString(),
           connected: true,
-          chrome: true,
           node: COMPANION_NODE,
           access: { accessibility: true, screenRecording: true, checkedAt: new Date(NOW - 30_000).toISOString() },
         });
@@ -36,7 +35,7 @@ function makeDeps(overrides: Partial<DoctorDeps> = {}): DoctorDeps {
 }
 
 describe("companion doctor", () => {
-  it("reads node, permissions, and chrome state from fresh status.json", async () => {
+  it("reads node and permissions from fresh status.json", async () => {
     const checks = await checkDoctor(makeDeps());
     expect(checks.every((c) => c.ok)).toBe(true);
 
@@ -47,7 +46,7 @@ describe("companion doctor", () => {
     expect(text).toContain("accessibility: granted");
     expect(text).toContain("screen recording: granted");
     expect(text).toContain("launchagent: loaded (gui/501/com.eve-bot.companion, running)");
-    expect(text).toContain("chrome bridge: connected");
+    expect(text).not.toContain("chrome");
     expect(text).toContain("hub: reachable (http://127.0.0.1:3000)");
   });
 
@@ -59,7 +58,6 @@ describe("companion doctor", () => {
             return JSON.stringify({
               at: new Date(NOW - 5_000).toISOString(),
               connected: true,
-              chrome: false,
               node: COMPANION_NODE,
               access: { accessibility: false, screenRecording: false, checkedAt: new Date(NOW - 5_000).toISOString() },
             });
@@ -75,7 +73,6 @@ describe("companion doctor", () => {
     expect(byName.accessibility?.detail).toContain(`System Settings > Privacy & Security > Accessibility, add ${COMPANION_NODE}`);
     expect(byName["screen recording"]?.ok).toBe(false);
     expect(byName["screen recording"]?.detail).toContain(`System Settings > Privacy & Security > Screen Recording, add ${COMPANION_NODE}`);
-    expect(byName["chrome bridge"]?.detail).toContain("load the extension from companion/chrome and paste `npm run companion chrome-token`");
   });
 
   it("reports 'companion not running' when status.json is older than 2 minutes or missing", async () => {
@@ -86,7 +83,6 @@ describe("companion doctor", () => {
             return JSON.stringify({
               at: new Date(NOW - 121_000).toISOString(),
               connected: true,
-              chrome: true,
               node: COMPANION_NODE,
               access: { accessibility: true, screenRecording: true, checkedAt: new Date(NOW - 121_000).toISOString() },
             });
@@ -101,7 +97,6 @@ describe("companion doctor", () => {
     expect(byName.node?.detail).toContain("companion not running");
     expect(byName.accessibility?.detail).toContain("companion not running");
     expect(byName["screen recording"]?.detail).toContain("companion not running");
-    expect(byName["chrome bridge"]?.detail).toContain("companion not running");
   });
 
   it("probePermissions tests accessibility + screen recording and always cleans up the temp screenshot dir", async () => {
