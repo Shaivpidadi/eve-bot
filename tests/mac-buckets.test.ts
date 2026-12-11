@@ -34,6 +34,10 @@ describe("the buckets", () => {
     expect(run(["git", "checkout", "-b", "topic"])).toBe(2);
     expect(classifyCall(list, "write", { path: "/Users/me/Code/a.md", content: "x" }).bucket).toBe(2);
     for (const action of ["click", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    for (const action of ["right_click", "toggle"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
+    expect(classifyCall(list, "do", { app: "Notes", action: "scroll" }).bucket).toBe(1);
+    expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Large" }).bucket).toBe(2);
+    expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Delete All" }).bucket).toBe(3);
     expect(classifyCall(list, "do", { app: "Notes", action: "type", text: "milk" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "fill", ref: "@e1", text: "x" }).bucket).toBe(2);
     expect(classifyCall(list, "browse", { action: "click", ref: "@e1" }).bucket).toBe(2);

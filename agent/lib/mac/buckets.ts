@@ -250,9 +250,16 @@ function classifyDo(args: Record<string, unknown>): Classified {
     case "open_url":
     case "open_folder":
       return touchesSecrets([text(args, "url"), text(args, "path")]) ? { bucket: 3, why: "it opens keys or passwords", phrase: phraseOf("open", name) } : { bucket: 1, why: "opening only shows something" };
+    case "scroll":
+      return { bucket: 1, why: "scrolling only moves the view" };
+    case "right_click":
+      return { bucket: 2, why: "a context menu only opens" };
+    case "select":
+      return labelled(text(args, "text")) ?? { bucket: 2, why: "a choice can be chosen back" };
     case "close_app":
     case "click":
-      return { bucket: 2, why: action === "click" ? "a click (the Mac checks what it presses)" : `${action.replace("_", " ")} can be undone` };
+    case "toggle":
+      return { bucket: 2, why: action === "click" || action === "toggle" ? `a ${action} (the Mac checks what it presses)` : `${action.replace("_", " ")} can be undone` };
     case "type":
       return TERMINALS.test(name) ? { bucket: 3, why: "typing into a terminal can run anything", phrase: phraseOf("run in", name) } : { bucket: 2, why: "typing can be undone" };
     case "press": {

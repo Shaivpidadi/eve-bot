@@ -104,7 +104,8 @@ function operands(argv: readonly string[]): string[] {
 /** Whether the hub should ask the Mac what a call would do before making its card. */
 export function probeable(tool: string, args: Record<string, unknown>): boolean {
   if (tool === "write") return text(args, "path").startsWith("/");
-  if (tool === "browse" || tool === "do") return text(args, "action") === "click";
+  if (tool === "browse") return text(args, "action") === "click";
+  if (tool === "do") return text(args, "action") === "click" || text(args, "action") === "toggle";
   return tool === "run" && commandShape(argvOf(args)) !== null;
 }
 

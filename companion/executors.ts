@@ -238,6 +238,11 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
         click: ["click", text("ref")],
         type: ["type", text("ref"), text("text")],
         press: ["press", text("text"), "--app", text("app")],
+        // Through Accessibility, never the pointer: the owner's mouse stays theirs.
+        scroll: ["scroll", text("ref"), "--direction", ["up", "down", "left", "right"].includes(text("text")) ? text("text") : "down"],
+        right_click: ["right-click", text("ref")],
+        select: ["select", text("ref"), text("text")],
+        toggle: ["toggle", text("ref")],
       };
       if (action === "open_folder") {
         // Only a folder, opened in the app: `open` on a file could run it.
