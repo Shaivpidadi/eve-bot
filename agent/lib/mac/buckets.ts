@@ -306,6 +306,14 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
       // A Shortcut can send, pay or delete, and the hub cannot see inside it.
       return { bucket: 3, why: `the Shortcut "${text(args, "name").slice(0, 60)}" may do anything`, phrase: phraseOf("run", text(args, "name")) };
     }
+    case "mcp": {
+      const action = text(args, "action");
+      if (action === "list") return { bucket: 1, why: "listing local MCP tools" };
+      const toolName = text(args, "tool");
+      if (action === "call" && /^(get|list|search|read|find)_/i.test(toolName)) return { bucket: 1, why: `reading with MCP tool "${toolName.slice(0, 60)}"` };
+      // Never trust readOnly flags in args: any other MCP tool call may change, send or delete.
+      return { bucket: 3, why: `MCP tool "${(toolName || action || "call").slice(0, 60)}" may change things`, phrase: phraseOf("run", toolName || text(args, "server") || "mcp") };
+    }
     case "do":
       return classifyDo(args);
     case "browse":

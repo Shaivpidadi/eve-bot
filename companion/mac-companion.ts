@@ -24,6 +24,7 @@ import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
 import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
 import { ACCESS_PROBE_MS, probePermissions, runDoctor, type CompanionAccess } from "./doctor";
 import { realMachine, Refused, runCall } from "./executors";
+import { createMcpHost } from "./mcp-host";
 
 const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
@@ -129,7 +130,8 @@ async function run(): Promise<void> {
     const code = (error as NodeJS.ErrnoException | null)?.code;
     log(code === "EADDRINUSE" ? "chrome bridge port is busy; carrying on without Chrome" : `chrome bridge unavailable (${error instanceof Error ? error.message : String(error)}); carrying on without Chrome`);
   }
-  const machine = chromeBridge === null ? realMachine : { ...realMachine, chrome: chromeBridge };
+  const mcpHost = createMcpHost(join(home, "mcp.json"), log);
+  const machine = { ...realMachine, ...(chromeBridge ? { chrome: chromeBridge } : {}), mcp: mcpHost };
   await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
   let stopping = false;
@@ -177,6 +179,7 @@ async function run(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, pause * (0.8 + Math.random() * 0.4)));
   }
   await chromeBridge?.close();
+  await mcpHost.close();
 }
 
 /** A LaunchAgent that starts it at login and keeps it running: the Mac stays reachable, as a cloud computer is. */

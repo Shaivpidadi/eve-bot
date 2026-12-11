@@ -8,6 +8,7 @@ import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buc
 import { rankFolders } from "../agent/lib/mac/sounds";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
 import { browseInChrome, type ChromeClient } from "./chrome-browse";
+import type { McpHost } from "./mcp-host";
 import { realSenses, runSense, SenseRefused, type Senses } from "./senses";
 
 /**
@@ -32,6 +33,8 @@ export interface Machine {
   readonly senses?: Partial<Omit<Senses, "exec">>;
   /** Connected Chrome extension bridge; when active, `browse` runs in the owner's shared tabs. */
   readonly chrome?: ChromeClient;
+  /** Local stdio MCP host (companion/mcp-host), configured by `mcp.json`. */
+  readonly mcp?: McpHost;
 }
 
 export const realMachine: Machine = {
@@ -303,6 +306,17 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       if (out === null) throw new Refused(`"${action}" is not something the companion does with Shortcuts.`);
       if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
       return action === "list" ? { shortcuts: out.stdout.split("\n").filter(Boolean).slice(0, 300) } : { done: action, ...(action === "run" ? { name: text("name"), output: cap(out.stdout, 4_000) } : {}) };
+    }
+    case "mcp": {
+      check(list, { kind: "app", name: "MCP" });
+      if (!machine.mcp?.configured()) throw new Refused("No local MCP servers are configured on this Mac.");
+      const action = text("action");
+      if (action === "list") return machine.mcp.list();
+      if (action === "call") {
+        const callArgs = typeof args.args === "object" && args.args !== null && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
+        return machine.mcp.call(text("server"), text("tool"), callArgs);
+      }
+      throw new Refused(`"${action}" is not something the companion does with MCP.`);
     }
     case "write": {
       const path = text("path");
