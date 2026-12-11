@@ -101,6 +101,9 @@ export async function failure(response: Response, what: string): Promise<SpeechE
   return new SpeechError(`The voice provider could not ${what} (${response.status})${detail ? `: ${detail}` : ""}.`, 502);
 }
 
+/** Voice servers that refused Opus once (Speaches): each later sentence asks for WAV straight away, a round trip saved. */
+const NO_OPUS = new Set<string>();
+
 /** The OpenAI-compatible adapter. No retries: a 4xx will not change, and the person can press again. */
 export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch, timeoutMs = 60_000): Speech {
   const auth: Record<string, string> = config.apiKey === null ? {} : { authorization: `Bearer ${config.apiKey}` };
@@ -144,9 +147,11 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ model: config.ttsModel, voice: options.voice ?? config.voice, input: words.slice(0, LIMITS.speakChars), response_format: format }),
         });
-      const response = await request(options.format ?? "mp3");
+      const knownNoOpus = options.format === "opus" && NO_OPUS.has(config.baseUrl);
+      const response = knownNoOpus ? null : await request(options.format ?? "mp3");
       // A local server without Opus (Speaches) refuses the format: take WAV and encode Opus here.
-      if (options.format === "opus" && (response.status === 400 || response.status === 422)) {
+      if (options.format === "opus" && (response === null || response.status === 400 || response.status === 422)) {
+        NO_OPUS.add(config.baseUrl);
         const wav = await request("wav");
         if (!wav.ok) throw await failure(wav, "speak it");
         const { oggOpusFromWav } = await import("./opus");
@@ -155,7 +160,7 @@ export function openAiSpeech(config: SpeechConfig, fetcher: typeof fetch = fetch
         });
         return { audio, mime: "audio/ogg" };
       }
-      if (!response.ok) throw await failure(response, "speak it");
+      if (response === null || !response.ok) throw await failure(response!, "speak it");
       return { audio: new Uint8Array(await response.arrayBuffer()), mime: options.format === "opus" ? "audio/ogg" : "audio/mpeg" };
     },
   };
