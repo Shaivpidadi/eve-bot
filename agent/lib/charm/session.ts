@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import { captionFor, darkTheme, emotion, encodeServerMessage, parseDeviceMessage, serverHello, type ServerMessage } from "./frames";
 import { oggFromPackets } from "./ogg";
 import { isBareAnswer, matchAnswer, planAsk } from "./asks";
@@ -5,7 +7,7 @@ import { followReply } from "./reply";
 import { NotesRecorder, meetingStamp, notesMessage, speechDetector } from "./notes";
 import { END_PAUSE_MS, Endpointer, opusMeter } from "./vad";
 import { Speaker } from "./speaker";
-import { LIMITS, type CharmAsk, type CharmHub, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
+import { LIMITS, type CharmAsk, type CharmHub, type CharmSessionOptions, type CharmSocket, type CharmTimers, type CharmVoice } from "./types";
 
 export const APOLOGY = "Sorry, something went wrong. Try again?";
 /** Said when Approve or Deny is tapped and nothing waits any more. */
@@ -131,6 +133,11 @@ export class CharmSession {
   /** A meeting being recorded (Notes mode), and the timer that tells the board the line is still open. */
   private notes: NotesRecorder | null = null;
   private notesAlive: unknown = null;
+  /** The meeting being recorded and this connection's part of it; parts past the first came over earlier sockets. */
+  private meeting: { readonly id: string; readonly n: number } | null = null;
+  /** When this connection saves its part and has the board carry on: only where sockets end (Vercel). */
+  private rollover: unknown = null;
+  private readonly openedAt: number;
   /**
    * Realtime mode (the board cancels its own echo): its mic stays open while it speaks. The last moments are kept,
    * so a person who talks over the reply, and so starts a listen, is heard from their first word.
@@ -151,7 +158,9 @@ export class CharmSession {
     private readonly waiting: () => Promise<readonly CharmAsk[]> = async () => [],
     /** One line per turn on where its time went, to tell a slow transcription from a slow HQ or a slow voice. */
     private readonly trace: (line: string) => void = () => undefined,
+    private readonly options: CharmSessionOptions = {},
   ) {
+    this.openedAt = timers.now();
     this.speaker = new Speaker(socket, voice, timers, (message) => this.send(message), (error) => this.report(error));
     this.arm(LIMITS.helloMs, "no hello");
   }
@@ -174,7 +183,7 @@ export class CharmSession {
     } else if (this.state === "hello") {
       return;
     } else if (message.type === "notes") {
-      if (message.state === "start") this.startNotes();
+      if (message.state === "start") this.startNotes(message.resume);
       else this.stopNotes();
     } else if (message.type === "abort") {
       this.abort("the charm sent abort");
@@ -235,14 +244,17 @@ export class CharmSession {
     const notes = this.notes;
     this.notes = null;
     this.timers.clearTimeout(this.notesAlive);
+    this.timers.clearTimeout(this.rollover);
     if (notes !== null) {
-      void notes
-        .finish()
-        .then(async (transcript) => {
-          if (transcript.trim() === "") return;
-          for await (const _event of this.hub.turn(notesMessage(transcript, notes.seconds, undefined, meetingStamp()), new AbortController().signal));
-        })
-        .catch(this.report);
+      const note = this.written(notes);
+      this.keep(
+        note.transcript
+          .then(async (transcript) => {
+            if (transcript.trim() === "") return;
+            for await (const _event of this.hub.turn(notesMessage(transcript, note.seconds, undefined, meetingStamp()), new AbortController().signal));
+          })
+          .catch(this.report),
+      );
     }
     this.meter?.close();
     this.meter = null;
@@ -485,8 +497,13 @@ export class CharmSession {
 
   /** Stops the turn under way, saying why in the log: a cut turn is otherwise silent on both ends. */
   /** Notes mode: what the board sends from here on is a meeting, kept and transcribed in chunks as it goes. */
-  private startNotes(): void {
+  private startNotes(resume?: { readonly meeting: string; readonly part: number }): void {
     if (this.state === "notes") return;
+    this.meeting = resume !== undefined ? { id: resume.meeting, n: resume.part } : { id: `m-${randomUUID()}`, n: 1 };
+    const { socketMs, meetings } = this.options;
+    if (socketMs !== undefined && meetings !== undefined) {
+      this.rollover = this.timers.setTimeout(() => this.rolloverNotes(), Math.max(0, this.openedAt + socketMs - LIMITS.rolloverBeforeMs - this.timers.now()));
+    }
     this.abort("notes started");   // the "take notes" turn, if it is still finishing
     this.state = "notes";
     this.endpointer = null;
@@ -498,7 +515,7 @@ export class CharmSession {
       speech: speechDetector(() => this.meter?.level ?? null),
       report: (error) => this.report(error),
     });
-    this.trace("notes started");
+    this.trace(resume !== undefined ? `notes part ${resume.part} started` : "notes started");
     const beat = () => {
       this.notesAlive = this.timers.setTimeout(() => {
         if (this.state !== "notes" || this.notes === null) return;
@@ -515,9 +532,65 @@ export class CharmSession {
     if (this.state !== "notes" || notes === null) return;
     this.notes = null;
     this.timers.clearTimeout(this.notesAlive);
+    this.timers.clearTimeout(this.rollover);
     this.trace(`notes stopped after ${notes.seconds} s`);
     this.send({ type: "caption", text: "Writing notes..." });
-    void this.answer([], undefined, { seconds: notes.seconds, transcript: notes.finish() });
+    void this.answer([], undefined, this.written(notes));
+  }
+
+  /** The socket ends soon (Vercel): this part is saved on the hub, and the board reconnects at once for the next. */
+  private rolloverNotes(): void {
+    this.rollover = null;
+    const notes = this.notes;
+    const meeting = this.meeting;
+    const meetings = this.options.meetings;
+    if (this.state !== "notes" || notes === null || meeting === null || meetings === undefined) return;
+    this.notes = null;
+    this.meeting = null;
+    this.timers.clearTimeout(this.notesAlive);
+    this.trace(`notes part ${meeting.n} ends after ${notes.seconds} s; the charm carries on`);
+    this.send({ type: "notes", state: "continue", meeting: meeting.id, part: meeting.n + 1 });
+    this.keep(
+      notes
+        .finish()
+        .then((transcript) => meetings.save(meeting.id, { n: meeting.n, seconds: notes.seconds, transcript }))
+        .catch(this.report),
+    );
+    this.onClose();
+    this.socket.close(1000, "notes continue");
+  }
+
+  /** The whole meeting: the parts earlier connections kept, then this one's, and their length together. */
+  private written(notes: NotesRecorder): { seconds: number; transcript: Promise<string> } {
+    const meeting = this.meeting;
+    this.meeting = null;
+    const note = { seconds: notes.seconds, transcript: Promise.resolve("") };
+    note.transcript = notes.finish().then(async (own) => {
+      if (meeting === null || meeting.n <= 1 || this.options.meetings === undefined) return own;
+      const earlier = await this.earlierParts(meeting.id, meeting.n);
+      note.seconds += earlier.reduce((sum, part) => sum + part.seconds, 0);
+      return [...earlier.map((part) => part.transcript), own].filter((text) => text.trim() !== "").join(" ");
+    });
+    return note;
+  }
+
+  /** Parts 1 to n-1, waiting a while for any still being saved by the connection before; what came, if not all. */
+  private async earlierParts(meeting: string, n: number) {
+    const until = this.timers.now() + LIMITS.partsWaitMs;
+    for (;;) {
+      const parts = (await this.options.meetings!.parts(meeting).catch((error: unknown) => (this.report(error), []))).filter((part) => part.n < n);
+      if (parts.length >= n - 1) return parts;
+      if (this.timers.now() >= until) {
+        this.report(new Error(`Meeting ${meeting}: ${parts.length} of ${n - 1} earlier parts arrived.`));
+        return parts;
+      }
+      await this.timers.sleep(2_000);
+    }
+  }
+
+  /** Work that must outlive the socket (a meeting's write-up): kept alive where the home ends a function with it. */
+  private keep(work: Promise<unknown>): void {
+    this.options.keep?.(work);
   }
 
   private abort(why: string): void {
