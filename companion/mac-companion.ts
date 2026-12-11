@@ -24,6 +24,7 @@ import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
 import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
 import { ACCESS_PROBE_MS, probePermissions, runDoctor, type CompanionAccess } from "./doctor";
 import { realMachine, Refused, runCall } from "./executors";
+import { buildCompanion } from "./bundle";
 import { createMcpHost } from "./mcp-host";
 
 const VERSION = "0.2.0";
@@ -250,10 +251,8 @@ function installMenu(logFile: string): void {
 async function install(): Promise<void> {
   // One bundled file beside the config: macOS keeps a background job out of ~/Desktop and ~/Documents,
   // where a checkout often lives, and it would wait there forever for a prompt it cannot show.
-  const { buildSync } = await import("esbuild");
   const bundle = join(home, "companion.mjs");
-  mkdirSync(home, { recursive: true });
-  buildSync({ entryPoints: [join(process.cwd(), "companion", "mac-companion.ts")], bundle: true, platform: "node", format: "esm", target: "node20", outfile: bundle, logLevel: "error" });
+  await buildCompanion(join(process.cwd(), "companion", "mac-companion.ts"), bundle);
   const logFile = join(homedir(), "Library", "Logs", "eve-bot-companion.log");
   launchAgent(LABEL, [process.execPath, bundle, "run"], true, logFile);
   log(`installed: it starts at login and restarts if it stops; log in ${logFile}`);
