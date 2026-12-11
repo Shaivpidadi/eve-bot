@@ -7,6 +7,7 @@ import { allowed, guardOwnFiles, within, type Allowlist } from "../agent/lib/mac
 import { BUCKET_NAMES, type Bucket, type Classified } from "../agent/lib/mac/buckets";
 import { rankFolders } from "../agent/lib/mac/sounds";
 import { isReadOnlyGit, probeCall, settle, Unclear, type Inspect } from "../agent/lib/mac/probe";
+import { realSenses, runSense, SenseRefused, type Senses } from "./senses";
 
 /**
  * What the companion does on the Mac for each call (docs/mac.md, plan M2.2).
@@ -26,6 +27,8 @@ export interface Machine {
   readonly fingerprint?: (path: string) => Promise<string>;
   /** The folders directly inside a folder, by name, links not followed. Without it, none. */
   readonly folders?: (path: string) => Promise<string[]>;
+  /** Files, folders and scratch space for seeing (companion/senses); the real ones by default. */
+  readonly senses?: Partial<Omit<Senses, "exec">>;
 }
 
 export const realMachine: Machine = {
@@ -290,7 +293,12 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       await machine.writeFile(path, text("content"));
       return { written: path, bytes: Buffer.byteLength(text("content")) };
     }
-    default:
+    default: {
+      // Seeing (companion/senses): it only reads, and refuses passwords, private windows and folders it may not read.
+      const senses: Senses = { ...realSenses, ...machine.senses, exec: machine.exec };
+      const seen = await runSense(list, tool, args, senses).catch((error: unknown) => Promise.reject(error instanceof SenseRefused ? new Refused(error.message) : error));
+      if (seen !== undefined) return seen;
       throw new Refused(`"${tool}" is not something the companion does.`);
+    }
   }
 }

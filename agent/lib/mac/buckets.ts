@@ -296,6 +296,14 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
       return classifyDo(args);
     case "browse":
       return classifyBrowse(args);
+    // Seeing: what is in front, a picture of a window (never of passwords or private browsing), files, the clipboard.
+    case "context":
+    case "shot":
+    case "clipboard":
+      return { bucket: 1, why: "only looks" };
+    case "files":
+      if (touchesSecrets([text(args, "path"), text(args, "folder")])) return { bucket: 3, why: "it reads keys or passwords", phrase: phraseOf("read", text(args, "path")) };
+      return { bucket: 1, why: "reading files" };
     default:
       return { bucket: 3, why: `"${tool}" is not a tool the hub knows`, phrase: phraseOf(tool || "act") };
   }
