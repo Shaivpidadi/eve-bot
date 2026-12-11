@@ -561,7 +561,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..b409721 100644
+index 88b2d83..6645800 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -677,7 +677,7 @@ index 88b2d83..b409721 100644
      }
  };
  
-@@ -123,8 +187,2169 @@ public:
+@@ -123,8 +187,2205 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -1665,6 +1665,27 @@ index 88b2d83..b409721 100644
 +        else lv_label_set_text_fmt(notes_time_, "%02d:%02d", secs / 60, secs % 60);
 +    }
 +    // Recording or paused: the chip, the timer's colour, the flat amber bars, and Pause or Resume.
++    lv_obj_t* notes_me_ = nullptr;
++    lv_obj_t* notes_badge_ = nullptr;
++    lv_obj_t* notes_wifi_ = nullptr;
++    lv_obj_t* notes_power_ = nullptr;
++    char notes_said_[16] = "";
++    // The network and the battery over Notes: each second with the status bar, redrawn only on a change.
++    void NotesStatus() {
++        if (notes_ == nullptr || lv_obj_has_flag(notes_, LV_OBJ_FLAG_HIDDEN)) return;
++        int p = power_.load(), level = p % 1000;
++        bool off = !WifiManager::GetInstance().IsConnected();   // read now: a meeting is not idle, so offline_ may be old
++        char power[8] = "", said[16];
++        if (p == -1) snprintf(power, sizeof(power), "USB");
++        else if (p >= 0) snprintf(power, sizeof(power), "%d%%", level);
++        snprintf(said, sizeof(said), "%d%s", off, power);
++        if (strcmp(said, notes_said_) == 0) return;
++        snprintf(notes_said_, sizeof(notes_said_), "%s", said);
++        lv_label_set_text(notes_wifi_, off ? MATERIAL_SYMBOLS_WIFI_OFF : MATERIAL_SYMBOLS_WIFI);
++        lv_obj_set_style_text_color(notes_wifi_, lv_color_hex(off ? 0xFF5A5F : kInk3), 0);
++        lv_label_set_text(notes_power_, power);
++        lv_obj_set_style_text_color(notes_power_, lv_color_hex(p < 0 || p >= 1000 || level > 15 ? kInk3 : level <= 5 ? 0xFF5A5F : kPaused), 0);
++    }
 +    void NotesShow() {
 +        bool p = notes_paused_;
 +        lv_obj_set_style_bg_color(notes_chip_, lv_color_hex(p ? kPausedT : kLiveT), 0);
@@ -1689,6 +1710,10 @@ index 88b2d83..b409721 100644
 +        lv_obj_set_style_text_color(notes_say_, lv_color_hex(p ? kPaused : kInk), 0);
 +        lv_obj_set_style_bg_color(notes_stop_, lv_color_hex(p ? kKey : kLiveT), 0);
 +        Edge(notes_stop_, kLive, p ? LV_OPA_50 : LV_OPA_70, 2);
++        lv_obj_set_flag(notes_badge_, LV_OBJ_FLAG_HIDDEN, !p);
++        lv_obj_set_style_opa(notes_me_, p ? LV_OPA_60 : LV_OPA_COVER, 0);
++        notes_said_[0] = 0;
++        NotesStatus();
 +        NotesTick();
 +    }
 +
@@ -1724,11 +1749,21 @@ index 88b2d83..b409721 100644
 +        }
 +        lv_obj_t* seat = Box(notes_wave_, 72, 72, LV_RADIUS_CIRCLE, kKey);
 +        lv_obj_align(seat, LV_ALIGN_RIGHT_MID, -20, 0);
-+        lv_obj_t* me = lv_image_create(seat);   // the character, listening at the side
++        notes_me_ = lv_image_create(seat);   // the character, listening at the side
 +        if (neutral_ == nullptr) Cast();
-+        if (neutral_ != nullptr) lv_image_set_src(me, neutral_);
-+        lv_image_set_scale(me, 80);
-+        lv_obj_center(me);
++        if (neutral_ != nullptr) lv_image_set_src(notes_me_, neutral_);
++        lv_image_set_scale(notes_me_, 80);
++        lv_obj_center(notes_me_);
++        notes_badge_ = Box(notes_wave_, 26, 26, 13, kPausedT);   // paused: its mic, off, on the character
++        Edge(notes_badge_, kPaused, LV_OPA_COVER);
++        lv_obj_center(Words(notes_badge_, &font_material_symbols_20_4, kPaused, MATERIAL_SYMBOLS_MIC_OFF));
++        lv_obj_align_to(notes_badge_, seat, LV_ALIGN_BOTTOM_RIGHT, 2, 2);
++        lv_obj_add_flag(notes_badge_, LV_OBJ_FLAG_HIDDEN);
++        // Either side of REC, dim: the network and the battery, for an hour-long meeting.
++        notes_wifi_ = Words(notes_, &font_material_symbols_20_4, kInk3, MATERIAL_SYMBOLS_WIFI);
++        lv_obj_align(notes_wifi_, LV_ALIGN_TOP_LEFT, 36, 21);
++        notes_power_ = Words(notes_, &font_noto_sans_basic_16_4, kInk3, "");
++        lv_obj_align(notes_power_, LV_ALIGN_TOP_RIGHT, -36, 21);
 +        auto key = [&](int w, int x, uint32_t bg, lv_event_cb_t cb) {
 +            lv_obj_t* b = Box(notes_, w, 76, 38, bg);
 +            lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
@@ -2807,6 +2842,7 @@ index 88b2d83..b409721 100644
 +        bool off = !wifi.IsConnected() && !wifi.IsConfigMode();
 +        if (idle_ && !carded_ && off != offline_) Offline(off);
 +        Home();
++        NotesStatus();
 +    }
 +
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
@@ -2847,7 +2883,7 @@ index 88b2d83..b409721 100644
      }
  };
  
-@@ -147,6 +2372,46 @@ protected:
+@@ -147,6 +2408,46 @@ protected:
      }
  };
  
@@ -2894,7 +2930,7 @@ index 88b2d83..b409721 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2421,94 @@ private:
+@@ -156,58 +2457,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -3025,7 +3061,7 @@ index 88b2d83..b409721 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2555,7 @@ private:
+@@ -254,6 +2591,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -3033,7 +3069,7 @@ index 88b2d83..b409721 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2660,33 @@ private:
+@@ -358,11 +2696,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3068,7 +3104,7 @@ index 88b2d83..b409721 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2710,11 @@ public:
+@@ -386,6 +2746,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3080,7 +3116,7 @@ index 88b2d83..b409721 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2733,68 @@ public:
+@@ -404,16 +2769,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3156,10 +3192,10 @@ index 88b2d83..b409721 100644
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..3af3a73
+index 0000000..38b1c66
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,276 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -3382,31 +3418,57 @@ index 0000000..3af3a73
 +}
 +
 +// One line of About: a name on the left, its value on the right.
-+inline void Row(lv_obj_t* p, int y, const char* name, const std::string& value) {
-+    lv_obj_t* l = lv_label_create(p);
++// One row of a grouped card: the name dim on the left, its value on the right, a hairline above all but the first.
++inline void Row(lv_obj_t* card, int i, const char* name, const std::string& value) {
++    if (i > 0) {
++        lv_obj_t* line = lv_obj_create(card);
++        lv_obj_remove_style_all(line);
++        lv_obj_set_size(line, lv_pct(100), 1);
++        lv_obj_set_style_bg_color(line, lv_color_hex(0x1C1E26), 0);
++        lv_obj_set_style_bg_opa(line, LV_OPA_COVER, 0);
++        lv_obj_align(line, LV_ALIGN_TOP_MID, 0, i * 50);
++    }
++    lv_obj_t* l = lv_label_create(card);
 +    lv_label_set_text(l, name);
++    lv_obj_set_style_text_font(l, &font_noto_sans_basic_16_4, 0);
 +    lv_obj_set_style_text_color(l, lv_color_hex(kDim), 0);
-+    lv_obj_align(l, LV_ALIGN_TOP_LEFT, LV_HOR_RES / 10, y);
-+    lv_obj_t* v = lv_label_create(p);
++    lv_obj_align(l, LV_ALIGN_TOP_LEFT, 0, i * 50 + 15);
++    lv_obj_t* v = lv_label_create(card);
 +    lv_label_set_text(v, value.c_str());
-+    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, -LV_HOR_RES / 10, y);
++    lv_obj_set_style_text_font(v, &font_noto_sans_basic_16_4, 0);
++    lv_obj_set_style_text_color(v, lv_color_hex(0xF4F4F6), 0);
++    lv_obj_align(v, LV_ALIGN_TOP_RIGHT, 0, i * 50 + 15);
 +}
 +
-+// About: the firmware, the battery, the network and the memory left, and a restart.
++// About: the firmware, the power, the network and the memory left in one card, and a restart.
 +inline void AboutPage(lv_obj_t* p) {
 +    int level = 0;
 +    bool charging = false, discharging = false;
 +    bool battery = Board::GetInstance().GetBatteryLevel(level, charging, discharging);
 +    auto& wifi = WifiManager::GetInstance();
-+    Row(p, 84, "Version", esp_app_get_description()->version);
-+    Row(p, 128, "Battery", !battery ? "none, on USB" : std::to_string(level) + (charging ? "%, charging" : "%"));
-+    Row(p, 172, "Address", wifi.IsConnected() ? wifi.GetIpAddress() : "offline");
-+    Row(p, 216, "Memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB free");
-+    Row(p, 260, "Device", wifi.GetMacAddress());
-+    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart", LV_HOR_RES * 7 / 10, 64, [](lv_event_t*) {
++    lv_obj_t* card = lv_obj_create(p);
++    lv_obj_remove_style_all(card);
++    lv_obj_set_size(card, 320, 252);
++    lv_obj_set_style_radius(card, 22, 0);
++    lv_obj_set_style_bg_color(card, lv_color_hex(kTile), 0);
++    lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
++    lv_obj_set_style_border_width(card, 1, 0);
++    lv_obj_set_style_border_color(card, lv_color_hex(kEdge), 0);
++    lv_obj_set_style_pad_hor(card, 16, 0);
++    lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
++    lv_obj_remove_flag(card, LV_OBJ_FLAG_CLICKABLE);
++    lv_obj_align(card, LV_ALIGN_TOP_MID, 0, 72);
++    std::string mac = wifi.GetMacAddress();   // its end is enough to tell two charms apart
++    Row(card, 0, "Version", esp_app_get_description()->version);
++    Row(card, 1, "Power", !battery ? "USB" : std::to_string(level) + (charging ? "%, charging" : "%"));
++    Row(card, 2, "IP address", wifi.IsConnected() ? wifi.GetIpAddress() : "Offline");
++    Row(card, 3, "Device", mac.size() > 5 ? "..." + mac.substr(mac.size() - 5) : mac);
++    Row(card, 4, "Free memory", std::to_string(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024) + " KB");
++    lv_obj_t* b = Button(p, MATERIAL_SYMBOLS_REFRESH, "Restart charm", 320, 60, [](lv_event_t*) {
 +        Application::GetInstance().Schedule([]() { Application::GetInstance().Reboot(); });
 +    }, nullptr);
-+    lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -56);
++    lv_obj_set_style_text_color(lv_obj_get_child(b, 0), lv_color_hex(0xFFB020), 0);   // matte, with a word of caution
++    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 344);
 +}
 +
 +}  // namespace muse
