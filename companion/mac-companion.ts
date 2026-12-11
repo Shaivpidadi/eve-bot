@@ -22,6 +22,7 @@ import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
 import { MAC_REFUSED } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
 import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
+import { ACCESS_PROBE_MS, probePermissions, runDoctor, type CompanionAccess } from "./doctor";
 import { realMachine, Refused, runCall } from "./executors";
 
 const VERSION = "0.2.0";
@@ -49,6 +50,9 @@ interface Status {
   name: string;
   at: string;
   connected: boolean;
+  chrome: boolean;
+  node: string;
+  access?: CompanionAccess;
   problem: string | null;
   /** `bucket` is how the companion classified it: safe, confirm or destructive (agent/lib/mac/buckets). */
   recent: { at: string; tool: string; what: string; ok: boolean; bucket?: string; why?: string; error?: string }[];
@@ -108,10 +112,17 @@ async function run(): Promise<void> {
     return fresh;
   };
 
-  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, problem: null, recent: [] };
-  const mark = (connected: boolean, problem: string | null) =>
-    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
+  const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, chrome: false, node: process.execPath, problem: null, recent: [] };
   let chromeBridge: ChromeBridge | null = null;
+  let accessAt = 0;
+  const refreshAccess = async () => {
+    if (Date.now() - accessAt < ACCESS_PROBE_MS) return;
+    accessAt = Date.now();
+    status.access = await probePermissions().catch(() => status.access);
+  };
+  const mark = (connected: boolean, problem: string | null) =>
+    saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, chrome: chromeBridge?.connected() ?? false, node: process.execPath, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
+  await refreshAccess();
   try {
     chromeBridge = await startChromeBridge({ token: loadOrCreateChromeToken(), log });
   } catch (error) {
@@ -128,6 +139,7 @@ async function run(): Promise<void> {
   while (!stopping) {
     try {
       await recheck();
+      await refreshAccess();
       // Held open by the hub until there is work (up to 15 s), so a call starts within milliseconds of being made.
       const { calls, held: holds } = (await hub("/bot/v1/hands/mac/poll?wait=15")) as { calls: { id: string; tool: string; args: Record<string, unknown> }[]; held?: boolean };
       held = holds === true;
@@ -256,5 +268,6 @@ if (command === "pair") pair(rest[0] ?? "", rest[1] ?? "");
 else if (command === "install") install().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
 else if (command === "uninstall") uninstall();
 else if (command === "chrome-token") process.stdout.write(`${loadOrCreateChromeToken()}\n`);
+else if (command === "doctor") runDoctor({ home, label: LABEL }).then((ok) => process.exit(ok ? 0 : 1));
 else if (command === undefined || command === "run") run().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
-else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | chrome-token"), process.exit(64));
+else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | chrome-token | doctor"), process.exit(64));
