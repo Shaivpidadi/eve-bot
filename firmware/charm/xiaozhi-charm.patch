@@ -546,7 +546,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..ab8d66f 100644
+index 88b2d83..7d84997 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -662,7 +662,7 @@ index 88b2d83..ab8d66f 100644
      }
  };
  
-@@ -123,8 +187,1929 @@ public:
+@@ -123,8 +187,2051 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -687,6 +687,8 @@ index 88b2d83..ab8d66f 100644
 +        }
 +        lv_obj_set_style_pad_top(status_bar_, 22, 0);
 +        SetupMuseFace();
++        BuildHome();
++        Home();
 +    }
 +
 +    // The face follows Muse's (Meta's muse-gadget-sdk): a red ring at the
@@ -732,6 +734,7 @@ index 88b2d83..ab8d66f 100644
 +        }
 +        if (strcmp(status, Lang::Strings::CONNECTING) == 0) SetMood(Mood::Think);   // the purple arc goes round while it connects
 +        if (!carded_) Offline(offline && idle_);   // never over a card: HideCard brings it back
++        Home();
 +    }
 +
 +    // The button below: out of Wi-Fi set-up first (it covers everything), then out of a sheet.
@@ -1123,6 +1126,7 @@ index 88b2d83..ab8d66f 100644
 +            carded_ = true;
 +            Behave(Act::Home);
 +            CardEase(true);
++            Home();
 +        }
 +        if (cap_ != nullptr) {   // the pill (No Wi-Fi, charging) and the charging arc make way for the card
 +            lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
@@ -1142,6 +1146,7 @@ index 88b2d83..ab8d66f 100644
 +        if (!up_) CardEase(false);
 +        if (idle_) SetEmotion("neutral");   // the card's mood goes with it
 +        if (offline_) Offline(true);
++        Home();
 +    }
 +    void CardEase(bool down) {
 +        ease_dy_ = LV_VER_RES * 19 / 100;
@@ -1266,6 +1271,7 @@ index 88b2d83..ab8d66f 100644
 +            approve_steps_ = nullptr;
 +        }
 +        approving_ = on;
++        Home();
 +        if (!on || !lv_obj_has_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN)) {
 +            lv_obj_set_flag(approve_bar_, LV_OBJ_FLAG_HIDDEN, !on);
 +            QuestionOnCard(on);
@@ -2533,8 +2539,7 @@ index 88b2d83..ab8d66f 100644
 +        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
 +        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_angles((lv_obj_t*)o, 0, v); });
 +        lv_anim_start(&a);
-+        std::string words = std::to_string(level) + "%  \xC2\xB7  Charging";
-+        Pill(words.c_str(), 0x34D399, 0x0E2921, 0x1F5A45);
++        // The dock says it, in green: the arc alone, no pill over the dock.
 +        lv_timer_set_period(cap_timer_, duration_ms);
 +        lv_timer_reset(cap_timer_);
 +        lv_timer_resume(cap_timer_);
@@ -2545,13 +2550,130 @@ index 88b2d83..ab8d66f 100644
 +        if (halo_ == nullptr) BuildMoods();
 +        if (!off && !offline_) return;
 +        offline_ = off;
-+        if (off) {   // shown again each time: a change of mood hides the pill it shares with captions
-+            Pill("No Wi-Fi  \xC2\xB7  tap to set up", 0xFF5A5F, 0x2E1216, 0x6A2A2C);
-+            lv_obj_add_flag(cap_, LV_OBJ_FLAG_CLICKABLE);
-+        } else {
-+            lv_obj_add_flag(cap_, LV_OBJ_FLAG_HIDDEN);
-+            lv_obj_remove_flag(cap_, LV_OBJ_FLAG_CLICKABLE);
++        Home();   // the dock says it: a red Wi-Fi icon and dot, and its key becomes "Set up Wi-Fi"
++    }
++
++    // Home, while it waits: the time large at the top, a floor line under the character, and a dock with
++    // Wi-Fi, an Apps key and the battery. Everything else covers it (all on the top layer), so it is on the screen.
++    lv_obj_t* home_top_ = nullptr;
++    lv_obj_t *home_time_, *home_day_, *home_date_, *home_dot_, *home_floor_, *home_dock_, *home_wifi_, *home_key_,
++             *home_key_icon_, *home_key_text_, *home_power_;
++public:
++    std::atomic<int> power_{-2};   // the battery's level, +1000 while charging; -1 with none; -2 not read yet (the board sets it)
++private:
++    static constexpr int kFloorY = kFaceY + 78;   // where the character's feet stand at home
++    static void Say(lv_obj_t* l, const char* text) {   // only a change redraws
++        if (strcmp(lv_label_get_text(l), text) != 0) lv_label_set_text(l, text);
++    }
++    void BuildHome() {
++        lv_obj_t* s = lv_screen_active();
++        home_top_ = Box(s, 312, 71, 0, 0);
++        lv_obj_set_style_bg_opa(home_top_, LV_OPA_TRANSP, 0);
++        lv_obj_set_pos(home_top_, 28, 24);
++        home_time_ = Words(home_top_, &lv_font_montserrat_48, 0xFFFFFF, "");
++        home_day_ = Words(home_top_, &font_noto_sans_basic_16_4, 0xF4F4F6, "");
++        lv_obj_align(home_day_, LV_ALIGN_TOP_RIGHT, 0, 10);
++        home_date_ = Words(home_top_, &font_noto_sans_basic_16_4, 0x7C7C86, "");
++        lv_obj_align(home_date_, LV_ALIGN_TOP_RIGHT, 0, 31);
++        for (lv_obj_t* l : {home_day_, home_date_}) lv_obj_set_style_text_letter_space(l, 1, 0);
++        home_dot_ = Box(home_top_, 6, 6, 3, 0xA78BFA);
++        lv_obj_align(Box(home_top_, 312, 1, 0, 0x1C1C22), LV_ALIGN_BOTTOM_LEFT, 0, 0);
++        lv_anim_t a;   // it breathes: alive, and linked
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, home_dot_);
++        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
++        lv_anim_set_duration(&a, 1600);
++        lv_anim_set_reverse_duration(&a, 1600);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_bg_opa((lv_obj_t*)o, v, 0); });
++        lv_anim_start(&a);
++        home_floor_ = Box(s, 296, 18, 0, 0);   // the top of a wide circle, cut to a shallow curve
++        lv_obj_set_style_bg_opa(home_floor_, LV_OPA_TRANSP, 0);
++        lv_obj_set_pos(home_floor_, 36, kFloorY);
++        lv_obj_t* arc = lv_arc_create(home_floor_);
++        lv_obj_set_size(arc, 800, 800);
++        lv_obj_set_pos(arc, -252, 0);
++        lv_arc_set_bg_angles(arc, 250, 290);
++        lv_obj_remove_style(arc, nullptr, LV_PART_KNOB);
++        lv_obj_remove_flag(arc, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_style_arc_width(arc, 1, LV_PART_MAIN);
++        lv_obj_set_style_arc_color(arc, lv_color_hex(0x26262E), LV_PART_MAIN);
++        lv_obj_set_style_arc_width(arc, 0, LV_PART_INDICATOR);
++        home_dock_ = Box(s, 320, 56, 28, 0x111115);
++        Edge(home_dock_, 0x26262E, LV_OPA_COVER);
++        lv_obj_set_pos(home_dock_, 24, 366);
++        home_wifi_ = Words(home_dock_, &font_material_symbols_20_4, 0xF4F4F6, MATERIAL_SYMBOLS_WIFI);
++        lv_obj_align(home_wifi_, LV_ALIGN_LEFT_MID, 20, 0);
++        home_power_ = Words(home_dock_, &font_noto_sans_basic_16_4, 0xA8A8B3, "");
++        lv_obj_set_style_text_letter_space(home_power_, 1, 0);
++        lv_obj_align(home_power_, LV_ALIGN_RIGHT_MID, -20, 0);
++        home_key_ = Box(home_dock_, 140, 40, 20, 0x1A1A22);
++        Edge(home_key_, 0x32323D, LV_OPA_COVER);
++        lv_obj_set_style_bg_color(home_key_, lv_color_hex(0x26262E), LV_STATE_PRESSED);
++        lv_obj_center(home_key_);
++        lv_obj_set_flex_flow(home_key_, LV_FLEX_FLOW_ROW);
++        lv_obj_set_flex_align(home_key_, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
++        lv_obj_set_style_pad_column(home_key_, 6, 0);
++        home_key_icon_ = Words(home_key_, &font_material_symbols_20_4, 0xA8A8B3, MATERIAL_SYMBOLS_KEYBOARD_ARROW_UP);
++        home_key_text_ = Words(home_key_, &font_noto_sans_basic_16_4, 0xF4F4F6, "APPS");
++        lv_obj_set_style_text_letter_space(home_key_text_, 2, 0);
++        lv_obj_add_flag(home_key_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_add_event_cb(home_key_, [](lv_event_t* e) {
++            auto* d = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
++            if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe that began on it
++            if (d->offline_) {
++                Application::GetInstance().Schedule([]() { static_cast<WifiBoard&>(Board::GetInstance()).EnterWifiConfigMode(); });
++            } else {
++                d->panels_.Qa("apps");   // as a swipe up does
++            }
++        }, LV_EVENT_CLICKED, this);
++    }
++    void Home() {
++        if (home_top_ == nullptr) return;
++        bool on = idle_ && !carded_ && !approving_;
++        for (lv_obj_t* o : {home_top_, home_floor_, home_dock_}) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, !on);
++        for (lv_obj_t* o : {top_bar_, status_bar_}) if (o != nullptr) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, on);
++        if (!on) return;
++        char clock[8] = "", day[8] = "", date[12] = "";
++        time_t t = time(nullptr);
++        struct tm now;
++        localtime_r(&t, &now);
++        if (now.tm_year > 120) {   // not before the network has set the time
++            strftime(clock, sizeof(clock), "%H:%M", &now);
++            strftime(day, sizeof(day), "%a", &now);
++            strftime(date, sizeof(date), "%d %b", &now);
++            for (char* c : {day, date}) for (; *c; c++) *c = toupper((unsigned char)*c);
 +        }
++        Say(home_time_, clock);
++        Say(home_day_, day);
++        Say(home_date_, date);
++        lv_obj_align_to(home_dot_, home_day_, LV_ALIGN_OUT_LEFT_MID, -8, 0);
++        int p = power_.load();
++        bool charging = p >= 1000;
++        int level = p % 1000;
++        char power[8] = "";
++        if (p == -1) snprintf(power, sizeof(power), "USB");
++        else if (p >= 0) snprintf(power, sizeof(power), "%d%%", level);
++        Say(home_power_, power);
++        lv_obj_set_style_text_color(home_power_, lv_color_hex(p < 0 ? 0x7C7C86 : charging ? 0x34D399 : level <= 5 ? 0xFF5A5F
++                                                              : level <= 15 ? 0xFFB020 : 0xA8A8B3), 0);
++        lv_obj_set_style_bg_color(home_dot_, lv_color_hex(offline_ ? 0xFF5A5F : charging ? 0x34D399 : 0xA78BFA), 0);
++        Say(home_wifi_, offline_ ? MATERIAL_SYMBOLS_WIFI_OFF : MATERIAL_SYMBOLS_WIFI);
++        lv_obj_set_style_text_color(home_wifi_, lv_color_hex(offline_ ? 0xFF5A5F : 0xF4F4F6), 0);
++        // Off its network the key is the one thing to do: white, as every key that commits is.
++        lv_obj_set_style_bg_color(home_key_, lv_color_hex(offline_ ? 0xFFFFFF : 0x1A1A22), 0);
++        lv_obj_set_style_bg_color(home_key_, lv_color_hex(offline_ ? 0xD6D6DC : 0x26262E), LV_STATE_PRESSED);
++        lv_obj_set_style_text_color(home_key_text_, lv_color_hex(offline_ ? 0x000000 : 0xF4F4F6), 0);
++        lv_obj_set_width(home_key_, offline_ ? 172 : 140);
++        lv_obj_center(home_key_);
++        lv_obj_set_flag(home_key_icon_, LV_OBJ_FLAG_HIDDEN, offline_);
++        Say(home_key_text_, offline_ ? "SET UP WI-FI" : "APPS");
++    }
++    // Each second, after the status bar: the dock's battery and the minute's clock.
++    void UpdateStatusBar(bool update_all = false) override {
++        SpiLcdDisplay::UpdateStatusBar(update_all);
++        DisplayLockGuard lock(this);
++        Home();
 +    }
 +
 +    // ring: the mic is open; dot: 0 for none, else its colour; up: make room for a reply.
@@ -2592,7 +2714,7 @@ index 88b2d83..ab8d66f 100644
      }
  };
  
-@@ -147,6 +2132,46 @@ protected:
+@@ -147,6 +2254,46 @@ protected:
      }
  };
  
@@ -2639,7 +2761,7 @@ index 88b2d83..ab8d66f 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2181,94 @@ private:
+@@ -156,58 +2303,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2770,7 +2892,7 @@ index 88b2d83..ab8d66f 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2315,7 @@ private:
+@@ -254,6 +2437,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2778,7 +2900,7 @@ index 88b2d83..ab8d66f 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2420,33 @@ private:
+@@ -358,11 +2542,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2813,7 +2935,7 @@ index 88b2d83..ab8d66f 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2470,11 @@ public:
+@@ -386,6 +2592,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2825,7 +2947,7 @@ index 88b2d83..ab8d66f 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2493,67 @@ public:
+@@ -404,16 +2615,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -2842,6 +2964,7 @@ index 88b2d83..ab8d66f 100644
 -            last_discharging = discharging;
 +        level = pmic_->GetBatteryLevel();
 +        bool battery = pmic_->HasBattery();   // none: no battery icon, About says so, and nothing below is about one
++        if (display_ != nullptr) display_->power_ = battery ? level + (charging ? 1000 : 0) : -1;   // for the dock
 +        if (battery && was_charging == 0 && charging) Application::GetInstance().Schedule([this, level]() { Plugged(level); });
 +        was_charging = charging;
 +        // Low: said once at 15% and again at 5%, so a flat charm never just looks dead; again only after charging or 20%.
