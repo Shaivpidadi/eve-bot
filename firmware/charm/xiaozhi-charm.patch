@@ -546,7 +546,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..05e42d8 100644
+index 88b2d83..4fae165 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -662,7 +662,7 @@ index 88b2d83..05e42d8 100644
      }
  };
  
-@@ -123,8 +187,2050 @@ public:
+@@ -123,8 +187,2076 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -710,7 +710,8 @@ index 88b2d83..05e42d8 100644
 +        struct tm tm_now;
 +        localtime_r(&t, &tm_now);
 +        if (tm_now.tm_year > 120) strftime(now, sizeof(now), "%H:%M", &tm_now);
-+        SpiLcdDisplay::SetStatus(offline ? "No Wi-Fi" : idle ? now : (listening || speaking) ? "" : status);
++        bool asking = strcmp(status, "Approve?") == 0;   // its card's chip says it
++        SpiLcdDisplay::SetStatus(offline ? "No Wi-Fi" : idle ? now : (listening || speaking || asking) ? "" : status);
 +        DisplayLockGuard lock(this);
 +        if (ring_ == nullptr) return;
 +        if (!idle && !clock) panels_.Close();   // the minute's clock is no reason to close what you are reading
@@ -1170,6 +1171,7 @@ index 88b2d83..05e42d8 100644
 +        if (notes_ == nullptr) return;
 +        if (on && halo_ != nullptr) SetMood(Mood::None);
 +        lv_obj_set_flag(notes_, LV_OBJ_FLAG_HIDDEN, !on);
++        Home();
 +        if (on) {
 +            HideCard();
 +            HideEnd();   // a new meeting: the last one's card goes
@@ -1452,6 +1454,7 @@ index 88b2d83..05e42d8 100644
 +    void ShowWifiQr(bool on) {
 +        if (!on) {
 +            if (wifi_qr_ != nullptr) lv_obj_add_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++            Home();
 +            return;
 +        }
 +        std::string ssid = WifiManager::GetInstance().GetApSsid();
@@ -1748,6 +1751,7 @@ index 88b2d83..05e42d8 100644
 +        if (end_ == nullptr) return;
 +        lv_obj_add_flag(end_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_pause(end_timer_);
++        Home();
 +    }
 +    // Shown for up to two minutes, until the hub's answer; a result stays 15 s, or until a tap.
 +    void EndFor(bool result, uint32_t ms) {
@@ -1941,6 +1945,7 @@ index 88b2d83..05e42d8 100644
 +            if (alive_ == shown) return;   // a sheet closed before it covered the face: it never stopped
 +            // Still under a sheet: each step would redraw beneath it.
 +            alive_ = shown;
++            Home();
 +            if (!shown) Halt();
 +            else Settle();
 +            PrepareEmotions();
@@ -2439,6 +2444,7 @@ index 88b2d83..05e42d8 100644
 +            lv_obj_add_flag(d->cap_, LV_OBJ_FLAG_HIDDEN);
 +            if (d->mood_ == Mood::None) lv_obj_add_flag(d->halo_, LV_OBJ_FLAG_HIDDEN);   // the charging arc goes with its words
 +            lv_timer_pause(t);
++            d->Home();   // the floor line, back under the character
 +        }, 4000, this);
 +        lv_timer_pause(cap_timer_);
 +    }
@@ -2539,6 +2545,7 @@ index 88b2d83..05e42d8 100644
 +        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_angles((lv_obj_t*)o, 0, v); });
 +        lv_anim_start(&a);
 +        // The dock says it, in green: the arc alone, no pill over the dock.
++        Home();
 +        lv_timer_set_period(cap_timer_, duration_ms);
 +        lv_timer_reset(cap_timer_);
 +        lv_timer_resume(cap_timer_);
@@ -2577,15 +2584,6 @@ index 88b2d83..05e42d8 100644
 +        for (lv_obj_t* l : {home_day_, home_date_}) lv_obj_set_style_text_letter_space(l, 1, 0);
 +        home_dot_ = Box(home_top_, 6, 6, 3, 0xA78BFA);
 +        lv_obj_align(Box(home_top_, 312, 1, 0, 0x1C1C22), LV_ALIGN_BOTTOM_LEFT, 0, 0);
-+        lv_anim_t a;   // it breathes: alive, and linked
-+        lv_anim_init(&a);
-+        lv_anim_set_var(&a, home_dot_);
-+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
-+        lv_anim_set_duration(&a, 1600);
-+        lv_anim_set_reverse_duration(&a, 1600);
-+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-+        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_bg_opa((lv_obj_t*)o, v, 0); });
-+        lv_anim_start(&a);
 +        home_floor_ = Box(s, 296, 18, 0, 0);   // the top of a wide circle, cut to a shallow curve
 +        lv_obj_set_style_bg_opa(home_floor_, LV_OPA_TRANSP, 0);
 +        lv_obj_set_pos(home_floor_, 36, kFloorY);
@@ -2615,8 +2613,8 @@ index 88b2d83..05e42d8 100644
 +        lv_obj_set_style_pad_column(home_key_, 6, 0);
 +        home_key_icon_ = Words(home_key_, &font_material_symbols_20_4, 0xA8A8B3, MATERIAL_SYMBOLS_KEYBOARD_ARROW_UP);
 +        home_key_text_ = Words(home_key_, &font_noto_sans_basic_16_4, 0xF4F4F6, "APPS");
-+        lv_obj_set_style_text_letter_space(home_key_text_, 2, 0);
 +        lv_obj_add_flag(home_key_, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_set_ext_click_area(home_key_, 12);   // the whole middle of the dock
 +        lv_obj_add_event_cb(home_key_, [](lv_event_t* e) {
 +            auto* d = static_cast<CustomLcdDisplay*>(lv_event_get_user_data(e));
 +            if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe that began on it
@@ -2627,13 +2625,13 @@ index 88b2d83..05e42d8 100644
 +            }
 +        }, LV_EVENT_CLICKED, this);
 +    }
++    char home_was_[64] = "";
 +    void Home() {
 +        if (home_top_ == nullptr) return;
-+        bool on = idle_ && !carded_ && !approving_;
-+        for (lv_obj_t* o : {home_top_, home_floor_, home_dock_}) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, !on);
-+        for (lv_obj_t* o : {top_bar_, status_bar_}) if (o != nullptr) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, on);
-+        if (!on) return;
-+        char clock[8] = "", day[8] = "", date[12] = "";
++        bool over = Over();   // a sheet or Notes covers it: drawn under them, it would only cost redraws
++        bool on = idle_ && !carded_ && !approving_ && !over;
++        bool ringed = on && halo_ != nullptr && !lv_obj_has_flag(halo_, LV_OBJ_FLAG_HIDDEN);   // the charging arc crosses the floor
++        char clock[8] = "--:--", day[8] = "", date[12] = "";
 +        time_t t = time(nullptr);
 +        struct tm now;
 +        localtime_r(&t, &now);
@@ -2643,11 +2641,34 @@ index 88b2d83..05e42d8 100644
 +            strftime(date, sizeof(date), "%d %b", &now);
 +            for (char* c : {day, date}) for (; *c; c++) *c = toupper((unsigned char)*c);
 +        }
++        if (offline_ && day[0] == 0) snprintf(day, sizeof(day), "OFFLINE");
++        int p = power_.load();
++        // Only a change touches anything: a style or a place set again redraws, even unchanged.
++        char was[64];
++        snprintf(was, sizeof(was), "%d%d%d%d%d %s %s %s", on, over, ringed, offline_, p, clock, day, date);
++        if (strcmp(was, home_was_) == 0) return;
++        snprintf(home_was_, sizeof(home_was_), "%s", was);
++        for (lv_obj_t* o : {home_top_, home_dock_}) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, !on);
++        lv_obj_set_flag(home_floor_, LV_OBJ_FLAG_HIDDEN, !on || ringed);
++        if (!over) for (lv_obj_t* o : {top_bar_, status_bar_}) if (o != nullptr) lv_obj_set_flag(o, LV_OBJ_FLAG_HIDDEN, on);
++        lv_anim_delete(home_dot_, nullptr);
++        if (!on) return;
++        lv_anim_t a;   // it breathes: alive, and linked; in sixteen steps, not each frame
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, home_dot_);
++        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
++        lv_anim_set_duration(&a, 1600);
++        lv_anim_set_reverse_duration(&a, 1600);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) {
++            v &= ~15;
++            if (lv_obj_get_style_bg_opa((lv_obj_t*)o, LV_PART_MAIN) != v) lv_obj_set_style_bg_opa((lv_obj_t*)o, v, 0);
++        });
++        lv_anim_start(&a);
 +        Say(home_time_, clock);
 +        Say(home_day_, day);
 +        Say(home_date_, date);
 +        lv_obj_align_to(home_dot_, home_day_, LV_ALIGN_OUT_LEFT_MID, -8, 0);
-+        int p = power_.load();
 +        bool charging = p >= 1000;
 +        int level = p % 1000;
 +        char power[8] = "";
@@ -2662,8 +2683,10 @@ index 88b2d83..05e42d8 100644
 +        // Off its network the key is the one thing to do: white, as every key that commits is.
 +        lv_obj_set_style_bg_color(home_key_, lv_color_hex(offline_ ? 0xFFFFFF : 0x1A1A22), 0);
 +        lv_obj_set_style_bg_color(home_key_, lv_color_hex(offline_ ? 0xD6D6DC : 0x26262E), LV_STATE_PRESSED);
++        lv_obj_set_style_border_width(home_key_, offline_ ? 0 : 1, 0);
 +        lv_obj_set_style_text_color(home_key_text_, lv_color_hex(offline_ ? 0x000000 : 0xF4F4F6), 0);
-+        lv_obj_set_width(home_key_, offline_ ? 172 : 140);
++        lv_obj_set_style_text_letter_space(home_key_text_, offline_ ? 1 : 2, 0);
++        lv_obj_set_width(home_key_, offline_ ? 180 : 140);
 +        lv_obj_center(home_key_);
 +        lv_obj_set_flag(home_key_icon_, LV_OBJ_FLAG_HIDDEN, offline_);
 +        Say(home_key_text_, offline_ ? "SET UP WI-FI" : "APPS");
@@ -2672,6 +2695,9 @@ index 88b2d83..05e42d8 100644
 +    void UpdateStatusBar(bool update_all = false) override {
 +        SpiLcdDisplay::UpdateStatusBar(update_all);
 +        DisplayLockGuard lock(this);
++        auto& wifi = WifiManager::GetInstance();
++        bool off = !wifi.IsConnected() && !wifi.IsConfigMode();
++        if (idle_ && !carded_ && off != offline_) Offline(off);
 +        Home();
 +    }
 +
@@ -2713,7 +2739,7 @@ index 88b2d83..05e42d8 100644
      }
  };
  
-@@ -147,6 +2253,46 @@ protected:
+@@ -147,6 +2279,46 @@ protected:
      }
  };
  
@@ -2760,7 +2786,7 @@ index 88b2d83..05e42d8 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2302,94 @@ private:
+@@ -156,58 +2328,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2891,7 +2917,7 @@ index 88b2d83..05e42d8 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2436,7 @@ private:
+@@ -254,6 +2462,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2899,7 +2925,7 @@ index 88b2d83..05e42d8 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2541,33 @@ private:
+@@ -358,11 +2567,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2934,7 +2960,7 @@ index 88b2d83..05e42d8 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2591,11 @@ public:
+@@ -386,6 +2617,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -2946,7 +2972,7 @@ index 88b2d83..05e42d8 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2614,68 @@ public:
+@@ -404,16 +2640,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
