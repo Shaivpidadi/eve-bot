@@ -291,6 +291,19 @@ export async function runCall(list: Allowlist, tool: string, args: Record<string
       const page = action === "open" ? (await browser(machine, ["snapshot", "-i"])).stdout : out.stdout;
       return { url: at, page: cap(page, 30_000) };
     }
+    case "shortcut": {
+      // The owner's Shortcuts by name, and the clipboard set; the words go in as arguments, never as script.
+      check(list, { kind: "app", name: "Shortcuts" });
+      const action = text("action");
+      const out =
+        action === "list" ? await machine.exec("/usr/bin/shortcuts", ["list"], { timeoutMs: 20_000 })
+        : action === "run" ? await machine.exec("/usr/bin/shortcuts", ["run", text("name")], { timeoutMs: 120_000 })
+        : action === "copy" ? await machine.exec("/usr/bin/osascript", ["-e", "on run argv", "-e", "set the clipboard to (item 1 of argv)", "-e", "end run", "--", text("text")], { timeoutMs: 10_000 })
+        : null;
+      if (out === null) throw new Refused(`"${action}" is not something the companion does with Shortcuts.`);
+      if (out.code !== 0) throw new Error(cap(out.stderr || out.stdout, 2_000));
+      return action === "list" ? { shortcuts: out.stdout.split("\n").filter(Boolean).slice(0, 300) } : { done: action, ...(action === "run" ? { name: text("name"), output: cap(out.stdout, 4_000) } : {}) };
+    }
     case "write": {
       const path = text("path");
       if (!isAbsolute(path)) throw new Refused("A file needs an absolute path.");

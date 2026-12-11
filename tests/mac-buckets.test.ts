@@ -36,6 +36,9 @@ describe("the buckets", () => {
     for (const action of ["click", "close_app"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
     for (const action of ["right_click", "toggle"]) expect(classifyCall(list, "do", { app: "Notes", action }).bucket).toBe(2);
     expect(classifyCall(list, "do", { app: "Notes", action: "scroll" }).bucket).toBe(1);
+    expect(classifyCall(list, "shortcut", { action: "list" }).bucket).toBe(1);
+    expect(classifyCall(list, "shortcut", { action: "copy", text: "hi" }).bucket).toBe(2);
+    expect(classifyCall(list, "shortcut", { action: "run", name: "Send Mom a text" }).bucket).toBe(3);
     expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Large" }).bucket).toBe(2);
     expect(classifyCall(list, "do", { app: "Notes", action: "select", text: "Delete All" }).bucket).toBe(3);
     expect(classifyCall(list, "do", { app: "Notes", action: "type", text: "milk" }).bucket).toBe(2);
@@ -488,6 +491,17 @@ describe("the companion's check of the bucket", () => {
     expect(ran).toEqual([]);
     await runCall(list, "run", { argv: ["rm", "todo.md"], cwd: "/Users/me/Code", approved: 3 }, m);
     expect(ran).toEqual(["rm todo.md"]);
+  });
+
+  it("runs a Shortcut only once approved as destructive, and sets the clipboard with the words as an argument", async () => {
+    const { machine: m, ran } = machine();
+    const open = { ...list, open: true };
+    await expect(runCall(open, "shortcut", { action: "run", name: "Send Mom a text", approved: 2 }, m)).rejects.toThrow(/destructive/);
+    expect(ran).toEqual([]);
+    await runCall(open, "shortcut", { action: "run", name: "Send Mom a text", approved: 3 }, m);
+    await runCall(open, "shortcut", { action: "copy", text: '" & (do shell script "id") & "', approved: 2 }, m);
+    expect(ran[0]).toBe("/usr/bin/shortcuts run Send Mom a text");
+    expect(ran[1]).toMatch(/set the clipboard to \(item 1 of argv\) .* -- " & \(do shell script "id"\) & "$/);
   });
 
   it("treats a browser click on what submits, sends or pays as destructive", async () => {

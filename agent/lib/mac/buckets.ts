@@ -299,6 +299,13 @@ export function classifyCall(list: Allowlist, tool: string, args: Record<string,
     case "write":
       if (touchesSecrets([text(args, "path")])) return { bucket: 3, why: "it changes keys or passwords", phrase: phraseOf("overwrite", text(args, "path")) };
       return { bucket: 2, why: "a file edit in an allowed folder (the Mac checks it does not overwrite what git cannot restore)" };
+    case "shortcut": {
+      const action = text(args, "action");
+      if (action === "list") return { bucket: 1, why: "listing Shortcuts" };
+      if (action === "copy") return { bucket: 2, why: "setting the clipboard" };
+      // A Shortcut can send, pay or delete, and the hub cannot see inside it.
+      return { bucket: 3, why: `the Shortcut "${text(args, "name").slice(0, 60)}" may do anything`, phrase: phraseOf("run", text(args, "name")) };
+    }
     case "do":
       return classifyDo(args);
     case "browse":
