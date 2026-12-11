@@ -561,7 +561,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..e80b70c 100644
+index 88b2d83..775933a 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -677,7 +677,7 @@ index 88b2d83..e80b70c 100644
      }
  };
  
-@@ -123,8 +187,2133 @@ public:
+@@ -123,8 +187,2148 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -1095,7 +1095,7 @@ index 88b2d83..e80b70c 100644
 +            // A battery's card: the level large, and ten cells draining.
 +            card_gauge_ = lv_obj_create(card_);
 +            lv_obj_remove_style_all(card_gauge_);
-+            lv_obj_set_size(card_gauge_, lv_pct(100), 66);   // the number (58) and the cells under it
++            lv_obj_set_size(card_gauge_, lv_pct(100), 62);   // the number and the cells under it
 +            lv_obj_remove_flag(card_gauge_, LV_OBJ_FLAG_SCROLLABLE);
 +            card_level_label_ = Words(card_gauge_, &lv_font_montserrat_48, 0xFFFFFF, "");
 +            int cell = (LV_HOR_RES * 87 / 100 - 40 - 9 * 4) / 10;
@@ -1137,7 +1137,11 @@ index 88b2d83..e80b70c 100644
 +        lv_obj_set_style_text_color(card_tag_, lv_color_hex(ink), 0);
 +        lv_obj_set_style_bg_color(card_tag_, lv_color_hex(ground), 0);
 +        lv_label_set_text(card_text_, text);
-+        lv_obj_set_flag(card_gauge_, LV_OBJ_FLAG_HIDDEN, card_level_ < 0);
++        bool battery = card_level_ >= 0;
++        lv_obj_set_flag(card_gauge_, LV_OBJ_FLAG_HIDDEN, !battery);
++        // A battery's words are one dim line under its number: the card stays clear of the character's head.
++        lv_obj_set_style_text_font(card_text_, battery ? &font_noto_sans_basic_16_4 : &font_noto_sans_basic_20_4, 0);
++        lv_obj_set_style_text_color(card_text_, lv_color_hex(battery ? 0x9CA3B2 : muse::kText), 0);
 +        lv_obj_set_flag(card_line_, LV_OBJ_FLAG_HIDDEN, card_level_ >= 0);   // its cells are its bar: one is enough
 +        // Two lines' room at least: a one-line alert is still a card, not a strip (the battery's has its number).
 +        lv_obj_set_style_min_height(card_text_, card_level_ >= 0 ? 0 : 2 * (lv_font_get_line_height(&font_noto_sans_basic_20_4) + 2), 0);
@@ -1152,7 +1156,8 @@ index 88b2d83..e80b70c 100644
 +        if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_reset(card_timer_);
 +        lv_timer_resume(card_timer_);
-+        Drain(card_line_, ink, 120000);   // the card timer's two minutes
++        if (battery) lv_anim_delete(lv_obj_get_child(card_line_, 0), nullptr);
++        else Drain(card_line_, ink, 120000);   // the card timer's two minutes
 +        if (!carded_) {
 +            carded_ = true;
 +            Behave(Act::Home);
@@ -1215,6 +1220,7 @@ index 88b2d83..e80b70c 100644
 +            NotesShow();
 +            lv_timer_resume(notes_tick_);
 +        } else {
++            Loop(notes_dot_, false, false);
 +            lv_timer_pause(notes_tick_);
 +        }
 +    }
@@ -1411,7 +1417,14 @@ index 88b2d83..e80b70c 100644
 +        setup_.End();
 +        muse_setup::Radio::Get().End();
 +        if (known && !to_phone) esp_restart();
-+        { DisplayLockGuard lock(this); if (app_setup_ != nullptr) lv_obj_add_flag(app_setup_, LV_OBJ_FLAG_HIDDEN); }
++        {
++            DisplayLockGuard lock(this);
++            if (app_setup_ != nullptr) {
++                lv_obj_add_flag(app_setup_, LV_OBJ_FLAG_HIDDEN);
++                lv_anim_delete(lv_obj_get_child(code_line_, 0), nullptr);
++            }
++            Home();
++        }
 +        if (use_phone_) use_phone_();
 +        return true;
 +    }
@@ -1471,6 +1484,7 @@ index 88b2d83..e80b70c 100644
 +            lv_obj_set_style_text_color(digit, lv_color_hex(full ? 0xFFFFFF : 0x636978), 0);
 +        }
 +        lv_obj_set_flag(code_line_, LV_OBJ_FLAG_HIDDEN, !full);
++        if (!full) lv_anim_delete(lv_obj_get_child(code_line_, 0), nullptr);
 +        if (full) Drain(code_line_, 0xA78BFA, 10 * 60 * 1000);   // a new code: its ten minutes (MuseSetup's lifetime) again
 +        lv_obj_move_foreground(app_setup_);
 +        lv_obj_remove_flag(app_setup_, LV_OBJ_FLAG_HIDDEN);
@@ -1550,6 +1564,7 @@ index 88b2d83..e80b70c 100644
 +        lv_obj_set_flag(qr_cancel_, LV_OBJ_FLAG_HIDDEN, !known);   // with no network saved there is nothing to go back to
 +        lv_obj_move_foreground(wifi_qr_);   // above any sheet made since it was
 +        lv_obj_remove_flag(wifi_qr_, LV_OBJ_FLAG_HIDDEN);
++        Home();
 +    }
 +
 +    // The approval's card, above its buttons: a tag that says whether it can be undone (amber
@@ -1607,7 +1622,7 @@ index 88b2d83..e80b70c 100644
 +        lv_anim_t a;
 +        lv_anim_init(&a);
 +        lv_anim_set_var(&a, fill);
-+        lv_anim_set_values(&a, lv_obj_get_width(track), 0);
++        lv_anim_set_values(&a, lv_obj_get_style_width(track, LV_PART_MAIN), 0);   // as set: a new track may not be laid out yet
 +        lv_anim_set_duration(&a, ms);
 +        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) {   // in 14 px steps: a redraw every few seconds, not each frame
 +            v = (v + 13) / 14 * 14;
@@ -1656,7 +1671,7 @@ index 88b2d83..e80b70c 100644
 +        char power[8] = "", said[16];
 +        if (p == -1) snprintf(power, sizeof(power), "USB");
 +        else if (p >= 0) snprintf(power, sizeof(power), "%d%%", level);
-+        snprintf(said, sizeof(said), "%d%s", off, power);
++        snprintf(said, sizeof(said), "%d%d%s", off, p >= 1000, power);
 +        if (strcmp(said, notes_said_) == 0) return;
 +        snprintf(notes_said_, sizeof(notes_said_), "%s", said);
 +        lv_label_set_text(notes_wifi_, off ? MATERIAL_SYMBOLS_WIFI_OFF : MATERIAL_SYMBOLS_WIFI);
@@ -1669,6 +1684,7 @@ index 88b2d83..e80b70c 100644
 +        lv_obj_set_style_bg_color(notes_chip_, lv_color_hex(p ? kPausedT : kLiveT), 0);
 +        Edge(notes_chip_, p ? kPaused : kLive, LV_OPA_60);
 +        lv_obj_set_flag(notes_dot_, LV_OBJ_FLAG_HIDDEN, p);
++        Loop(notes_dot_, !p, false);
 +        lv_label_set_text(notes_word_, p ? "PAUSED" : "REC");
 +        lv_obj_set_style_text_color(notes_word_, lv_color_hex(p ? kPaused : kLive), 0);
 +        lv_obj_set_style_text_color(notes_time_, lv_color_hex(p ? kInk2 : kInk), 0);
@@ -1706,15 +1722,6 @@ index 88b2d83..e80b70c 100644
 +        lv_obj_align(notes_chip_, LV_ALIGN_TOP_MID, 0, 16);
 +        notes_dot_ = Box(notes_chip_, 9, 9, LV_RADIUS_CIRCLE, kLive);
 +        notes_word_ = Words(notes_chip_, &font_noto_sans_basic_16_4, kLive, "REC");
-+        lv_anim_t a;   // the dot breathes while it records
-+        lv_anim_init(&a);
-+        lv_anim_set_var(&a, notes_dot_);
-+        lv_anim_set_values(&a, LV_OPA_COVER, 80);
-+        lv_anim_set_duration(&a, 600);
-+        lv_anim_set_reverse_duration(&a, 600);
-+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-+        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)o, v, 0); });
-+        lv_anim_start(&a);
 +        notes_time_ = Words(notes_, &lv_font_montserrat_48, kInk, "00:00");
 +        lv_obj_align(notes_time_, LV_ALIGN_TOP_MID, 0, 62);
 +        notes_sub_ = Words(notes_, &font_noto_sans_basic_16_4, kInk2, "Meeting notes");
@@ -1810,14 +1817,6 @@ index 88b2d83..e80b70c 100644
 +        lv_obj_set_style_arc_color(end_arc_, lv_color_hex(0x1C1E26), LV_PART_MAIN);
 +        lv_obj_set_style_arc_width(end_arc_, 4, LV_PART_INDICATOR);
 +        lv_obj_set_style_arc_color(end_arc_, lv_color_hex(0xA78BFA), LV_PART_INDICATOR);
-+        lv_anim_t a;   // it goes round while HQ writes
-+        lv_anim_init(&a);
-+        lv_anim_set_var(&a, end_arc_);
-+        lv_anim_set_values(&a, 0, 360);
-+        lv_anim_set_duration(&a, 1200);
-+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-+        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) { lv_arc_set_rotation((lv_obj_t*)o, v); });
-+        lv_anim_start(&a);
 +        lv_obj_t* me = lv_image_create(end_writing_);
 +        if (neutral_ != nullptr) lv_image_set_src(me, neutral_);
 +        lv_image_set_scale(me, 140);
@@ -1853,9 +1852,25 @@ index 88b2d83..e80b70c 100644
 +        end_timer_ = lv_timer_create([](lv_timer_t* t) { static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t))->HideEnd(); }, 120000, this);
 +        lv_timer_pause(end_timer_);
 +    }
++    // The REC dot breathing and the writing ring turning, only while they are seen: a hidden loop keeps LVGL awake.
++    void Loop(lv_obj_t* o, bool on, bool spin) {
++        lv_anim_delete(o, nullptr);
++        if (!on) return;
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, o);
++        lv_anim_set_values(&a, spin ? 0 : LV_OPA_COVER, spin ? 360 : 80);
++        lv_anim_set_duration(&a, spin ? 1200 : 600);
++        if (!spin) lv_anim_set_reverse_duration(&a, 600);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_set_exec_cb(&a, spin ? [](void* o, int32_t v) { lv_arc_set_rotation((lv_obj_t*)o, v); }
++                                     : [](void* o, int32_t v) { lv_obj_set_style_opa((lv_obj_t*)o, v, 0); });
++        lv_anim_start(&a);
++    }
 +    void HideEnd() {
 +        if (end_ == nullptr) return;
 +        lv_obj_add_flag(end_, LV_OBJ_FLAG_HIDDEN);
++        Loop(end_arc_, false, true);
 +        lv_timer_pause(end_timer_);
 +        lv_anim_delete(lv_obj_get_child(end_line_, 0), nullptr);
 +        Home();
@@ -1865,6 +1880,7 @@ index 88b2d83..e80b70c 100644
 +        if (end_ == nullptr) BuildEnd();
 +        lv_obj_set_flag(end_writing_, LV_OBJ_FLAG_HIDDEN, result);
 +        lv_obj_set_flag(end_result_, LV_OBJ_FLAG_HIDDEN, !result);
++        Loop(end_arc_, !result, true);
 +        lv_obj_remove_flag(end_, LV_OBJ_FLAG_HIDDEN);
 +        if (halo_ != nullptr) SetMood(Mood::None);   // nothing animates under it
 +        lv_timer_set_period(end_timer_, ms);
@@ -2519,7 +2535,6 @@ index 88b2d83..e80b70c 100644
 +        }, LV_EVENT_CLICKED, this);
 +        cap_timer_ = lv_timer_create([](lv_timer_t* t) {
 +            auto* d = static_cast<CustomLcdDisplay*>(lv_timer_get_user_data(t));
-+            if (d->offline_) return;   // "No Wi-Fi" stays until it is back
 +            lv_obj_add_flag(d->cap_, LV_OBJ_FLAG_HIDDEN);
 +            if (d->mood_ == Mood::None) lv_obj_add_flag(d->halo_, LV_OBJ_FLAG_HIDDEN);   // the charging arc goes with its words
 +            lv_timer_pause(t);
@@ -2811,7 +2826,7 @@ index 88b2d83..e80b70c 100644
      }
  };
  
-@@ -147,6 +2336,46 @@ protected:
+@@ -147,6 +2351,46 @@ protected:
      }
  };
  
@@ -2858,7 +2873,7 @@ index 88b2d83..e80b70c 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2385,94 @@ private:
+@@ -156,58 +2400,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2989,7 +3004,7 @@ index 88b2d83..e80b70c 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2519,7 @@ private:
+@@ -254,6 +2534,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2997,7 +3012,7 @@ index 88b2d83..e80b70c 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2624,33 @@ private:
+@@ -358,11 +2639,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3032,7 +3047,7 @@ index 88b2d83..e80b70c 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2674,11 @@ public:
+@@ -386,6 +2689,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3044,7 +3059,7 @@ index 88b2d83..e80b70c 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2697,68 @@ public:
+@@ -404,16 +2712,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
@@ -3120,10 +3135,10 @@ index 88b2d83..e80b70c 100644
      virtual void SetPowerSaveLevel(PowerSaveLevel level) override {
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
 new file mode 100644
-index 0000000..38b1c66
+index 0000000..660eb97
 --- /dev/null
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/muse_apps.h
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,278 @@
 +#pragma once
 +
 +#include "muse_sheet.h"
@@ -3172,6 +3187,7 @@ index 0000000..38b1c66
 +    lv_obj_set_style_text_color(i, lv_color_hex(kAccent), 0);
 +    lv_obj_t* l = lv_label_create(b);
 +    lv_label_set_text(l, name);
++    lv_obj_set_style_text_color(l, lv_color_hex(kText), 0);   // its own ink: not black from a layer it sits on
 +    if (h >= 100) {
 +        lv_obj_align(i, LV_ALIGN_CENTER, 0, -14);
 +        lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -16);
@@ -3196,6 +3212,7 @@ index 0000000..38b1c66
 +// Easier to hit with a fingertip on this screen than a thin slider. `keep(step)` applies and saves it.
 +inline void Steps(lv_obj_t* p, int y, const char* name, int step, int least, void (*keep)(int)) {
 +    struct State { lv_obj_t* blocks[10]; lv_obj_t* value; int step, least; void (*keep)(int); };
++    step = step < least ? least : step > 10 ? 10 : step;
 +    auto* st = new State{{}, nullptr, step, least, keep};
 +    int x = LV_HOR_RES / 10;
 +    lv_obj_t* l = lv_label_create(p);
@@ -3239,11 +3256,11 @@ index 0000000..38b1c66
 +        lv_obj_set_style_radius(b, 4, 0);
 +        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
 +        lv_obj_align(b, LV_ALIGN_LEFT_MID, 48 + i * (w + 4), 0);
-+        lv_obj_set_ext_click_area(b, 8);
++        lv_obj_set_ext_click_area(b, 2);   // half the gap: no two blocks share a touch, nor a block and a key
 +        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
-+        lv_obj_remove_flag(b, LV_OBJ_FLAG_GESTURE_BUBBLE);
 +        lv_obj_set_user_data(b, (void*)(intptr_t)(i + 1));
 +        lv_obj_add_event_cb(b, [](lv_event_t* e) {
++            if (lv_indev_get_gesture_dir(lv_indev_active()) != LV_DIR_NONE) return;   // a swipe back that began on it
 +            set((State*)lv_event_get_user_data(e), (int)(intptr_t)lv_obj_get_user_data(lv_event_get_current_target_obj(e)));
 +        }, LV_EVENT_CLICKED, st);
 +        st->blocks[i] = b;
