@@ -9,10 +9,11 @@ import { existsSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { promisify } from "node:util";
 
+import { OTA_PATH } from "../agent/lib/charm/address";
 import { CHARM_LOCAL_PORT, CHARM_PATH } from "../agent/lib/charm/ota";
 
 const run = promisify(execFile);
-export const OTA_PATH = "/bot/v1/charm/ota";
+export { OTA_PATH };
 /** Where the Mac app keeps its command line when `tailscale` is not on the PATH. */
 const APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale";
 

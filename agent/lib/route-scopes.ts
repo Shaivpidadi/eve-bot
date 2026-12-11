@@ -14,6 +14,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccess>> = {
   "GET /bot/v1/charm/devices": "charms:write",
   "POST /bot/v1/charm/devices": "charms:write",
   "POST /bot/v1/charm/devices/board": "charms:write",
+  "GET /bot/v1/charm/address": "charms:write",
   "PATCH /bot/v1/charm/devices/:id": "charms:write",
   "DELETE /bot/v1/charm/devices/:id": "charms:write",
   "POST /bot/v1/session": "public",

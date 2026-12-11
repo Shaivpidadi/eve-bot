@@ -61,6 +61,7 @@ import { version as appVersion } from "../../package.json";
 import { handsFor } from "../lib/hands";
 import { probeStore, store } from "../lib/store";
 import { usageReport } from "../lib/usage-report";
+import { charmAddress } from "../lib/charm/address";
 import { charmActivate, charmBattery, charmDevices, charmHeard, charmNotes, charmOta, charmPairBoard, charmSession } from "../lib/charm/routes";
 import { readPrefs, savePrefs } from "../lib/push-prefs";
 import { deviceName, flushPushQueue, isBrowserSubscription, sendPush, subscribe, subscriptions, unsubscribe, vapidKeys } from "../lib/push";
@@ -1382,6 +1383,11 @@ export default defineChannel<undefined, void, { workspaceId: string; room: strin
     POST("/bot/v1/charm/devices", async (request) => {
       const gate = await authenticate(request);
       return gate.ok ? charmDevices(gate.access, request) : denied(gate);
+    }),
+    /** The hub address a charm is given at pairing to work from anywhere (Tailscale Funnel), or null. */
+    GET("/bot/v1/charm/address", async (request) => {
+      const gate = await authenticate(request);
+      return gate.ok ? Response.json({ ota: await charmAddress() }, { headers: { "cache-control": "no-store" } }) : denied(gate);
     }),
     POST("/bot/v1/charm/devices/board", async (request) => {
       const gate = await authenticate(request);
