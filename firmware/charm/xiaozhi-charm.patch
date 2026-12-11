@@ -25,7 +25,7 @@ index 80161a1..1f6bad9 100644
          To work properly, device-side AEC requires a clean output reference path from the speaker signal and physical acoustic isolation between the microphone and speaker.
  
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..96ee4c7 100644
+index 300a36c..793960e 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -36,7 +36,23 @@ index 300a36c..96ee4c7 100644
  
  #define TAG "Application"
  
-@@ -211,8 +212,14 @@ void Application::Run() {
+@@ -76,6 +77,7 @@ void Application::Initialize() {
+     // Setup the audio service
+     auto codec = board.GetAudioCodec();
+     audio_service_.Initialize(codec);
++    listen_gain_ = codec->input_gain();
+     audio_service_.Start();
+     ESP_LOGI(TAG, "After board/audio init");
+     SystemInfo::PrintHeapStats();
+@@ -90,6 +92,7 @@ void Application::Initialize() {
+     callbacks.on_vad_change = [this](bool speaking) {
+         xEventGroupSetBits(event_group_, MAIN_EVENT_VAD_CHANGE);
+     };
++    callbacks.on_barge = [this]() { Schedule([this]() { BargeIn(); }); };
+     callbacks.on_playback_drained = [this]() {
+         xEventGroupSetBits(event_group_, MAIN_EVENT_PLAYBACK_DRAINED);
+     };
+@@ -211,8 +214,14 @@ void Application::Run() {
              if (GetDeviceState() == kDeviceStateNotifying) {
                  StopNotification();
              }
@@ -52,7 +68,20 @@ index 300a36c..96ee4c7 100644
                    Lang::Sounds::OGG_EXCLAMATION);
          }
  
-@@ -263,6 +270,7 @@ void Application::Run() {
+@@ -233,6 +242,12 @@ void Application::Run() {
+         }
+ 
+         if (bits & MAIN_EVENT_PLAYBACK_DRAINED) {
++#if CONFIG_USE_DEVICE_AEC
++            if (gain_held_ && GetDeviceState() != kDeviceStateSpeaking) {
++                gain_held_ = false;
++                Board::GetInstance().GetAudioCodec()->SetInputGain(listen_gain_);
++            }
++#endif
+             if (audio_service_.IsPlaybackIdle()) {
+                 notify_player_.OnPlaybackDrained();
+             }
+@@ -263,6 +278,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
              while (auto packet = audio_service_.PopPacketFromSendQueue()) {
@@ -60,7 +89,7 @@ index 300a36c..96ee4c7 100644
                  if (protocol_ && !protocol_->SendAudio(std::move(packet))) {
                      // Drop the remaining packets. Leaving them in the queue would
                      // stall the Opus codec task (it waits for queue space), which in
-@@ -297,8 +305,17 @@ void Application::Run() {
+@@ -297,8 +313,17 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_CLOCK_TICK) {
              clock_ticks_++;
@@ -78,7 +107,7 @@ index 300a36c..96ee4c7 100644
  
              // Print debug info every 10 seconds
              if (clock_ticks_ % 10 == 0) {
-@@ -339,6 +356,7 @@ void Application::HandleNetworkConnectedEvent() {
+@@ -339,6 +364,7 @@ void Application::HandleNetworkConnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -86,7 +115,7 @@ index 300a36c..96ee4c7 100644
  }
  
  void Application::HandleNetworkDisconnectedEvent() {
-@@ -356,6 +374,7 @@ void Application::HandleNetworkDisconnectedEvent() {
+@@ -356,6 +382,7 @@ void Application::HandleNetworkDisconnectedEvent() {
      // Update the status bar immediately to show the network state
      auto display = Board::GetInstance().GetDisplay();
      display->UpdateStatusBar(true);
@@ -94,7 +123,7 @@ index 300a36c..96ee4c7 100644
  }
  
  void Application::HandleActivationDoneEvent() {
-@@ -592,12 +611,13 @@ void Application::InitializeProtocol() {
+@@ -592,12 +619,13 @@ void Application::InitializeProtocol() {
  
      protocol_->OnIncomingAudio([this](std::unique_ptr<AudioStreamPacket> packet) {
          if (GetDeviceState() == kDeviceStateSpeaking) {
@@ -109,7 +138,7 @@ index 300a36c..96ee4c7 100644
          if (protocol_->server_sample_rate() != codec->output_sample_rate()) {
              ESP_LOGW(TAG,
                       "Server sample rate %d does not match device output sample rate %d, "
-@@ -611,6 +631,10 @@ void Application::InitializeProtocol() {
+@@ -611,6 +639,10 @@ void Application::InitializeProtocol() {
          Schedule([this]() {
              auto display = Board::GetInstance().GetDisplay();
              display->SetChatMessage("system", "");
@@ -120,7 +149,7 @@ index 300a36c..96ee4c7 100644
              SetDeviceState(kDeviceStateIdle);
          });
      });
-@@ -663,6 +687,7 @@ void Application::InitializeProtocol() {
+@@ -663,6 +695,7 @@ void Application::InitializeProtocol() {
              if (strcmp(state->valuestring, "start") == 0) {
                  Schedule([this]() {
                      aborted_ = false;
@@ -128,7 +157,7 @@ index 300a36c..96ee4c7 100644
                      SetDeviceState(kDeviceStateSpeaking);
                  });
              } else if (strcmp(state->valuestring, "stop") == 0) {
-@@ -713,6 +738,23 @@ void Application::InitializeProtocol() {
+@@ -713,6 +746,23 @@ void Application::InitializeProtocol() {
                      display->SetEmotion(emotion_str.c_str());
                  });
              }
@@ -152,7 +181,7 @@ index 300a36c..96ee4c7 100644
          } else if (strcmp(type->valuestring, "mcp") == 0) {
              auto payload = cJSON_GetObjectItem(root, "payload");
              if (cJSON_IsObject(payload)) {
-@@ -730,12 +772,17 @@ void Application::InitializeProtocol() {
+@@ -730,12 +780,17 @@ void Application::InitializeProtocol() {
                  }
              }
          } else if (strcmp(type->valuestring, "alert") == 0) {
@@ -172,7 +201,7 @@ index 300a36c..96ee4c7 100644
              } else {
                  ESP_LOGW(TAG, "Alert command requires status, message and emotion");
              }
-@@ -791,10 +838,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
+@@ -791,10 +846,14 @@ void Application::Alert(const char* status, const char* message, const char* emo
                          const std::string_view& sound) {
      ESP_LOGW(TAG, "Alert [%s] %s: %s", emotion, status, message);
      auto display = Board::GetInstance().GetDisplay();
@@ -190,7 +219,7 @@ index 300a36c..96ee4c7 100644
          audio_service_.PlaySound(sound);
      }
  }
-@@ -803,6 +854,7 @@ void Application::DismissAlert() {
+@@ -803,6 +862,7 @@ void Application::DismissAlert() {
      last_error_message_.clear();
      if (GetDeviceState() == kDeviceStateIdle) {
          auto display = Board::GetInstance().GetDisplay();
@@ -198,7 +227,7 @@ index 300a36c..96ee4c7 100644
          display->SetStatus(Lang::Strings::STANDBY);
          display->SetEmotion("neutral");
          display->SetChatMessage("system", "");
-@@ -811,11 +863,105 @@ void Application::DismissAlert() {
+@@ -811,11 +871,105 @@ void Application::DismissAlert() {
  
  void Application::ToggleChatState() { xEventGroupSetBits(event_group_, MAIN_EVENT_TOGGLE_CHAT); }
  
@@ -304,7 +333,7 @@ index 300a36c..96ee4c7 100644
      auto state = GetDeviceState();
  
      if (state == kDeviceStateNotifying) {
-@@ -937,6 +1083,7 @@ void Application::HandleWakeWordDetectedEvent() {
+@@ -937,6 +1091,7 @@ void Application::HandleWakeWordDetectedEvent() {
          return;
      }
  
@@ -312,7 +341,24 @@ index 300a36c..96ee4c7 100644
      auto state = GetDeviceState();
      auto wake_word = audio_service_.GetLastWakeWord();
      ESP_LOGI(TAG, "Wake word detected: %s (state: %d)", wake_word.c_str(), (int)state);
-@@ -1054,6 +1201,11 @@ void Application::HandleStateChangedEvent() {
+@@ -1042,6 +1197,16 @@ void Application::HandleStateChangedEvent() {
+     auto led = board.GetLed();
+     led->OnStateChanged();
+ 
++#if CONFIG_USE_DEVICE_AEC
++    // While it speaks with the mic open: a lower gain, so its own voice stays clean for the canceller, and the barge watch.
++    bool talking = new_state == kDeviceStateSpeaking && listening_mode_ == kListeningModeRealtime;
++    audio_service_.ArmBarge(talking);
++    // Its last words still playing as it listens again: the low gain until they end (MAIN_EVENT_PLAYBACK_DRAINED).
++    gain_held_ = !talking && new_state == kDeviceStateListening && !audio_service_.IsPlaybackIdle();
++    float gain = talking || gain_held_ ? kSpeakGain : listen_gain_;
++    if (board.GetAudioCodec()->input_gain() != gain) board.GetAudioCodec()->SetInputGain(gain);
++#endif
++
+     switch (new_state) {
+         case kDeviceStateUnknown:
+         case kDeviceStateIdle:
+@@ -1054,6 +1219,11 @@ void Application::HandleStateChangedEvent() {
                  display->SetEmotion(
                      "neutral");  // Then set emotion (wechat mode checks child count)
              }
@@ -324,7 +370,7 @@ index 300a36c..96ee4c7 100644
              audio_service_.EnableVoiceProcessing(false);
              audio_service_.EnableWakeWordDetection(true);
              break;
-@@ -1183,6 +1335,7 @@ void Application::StartListeningAudio() {
+@@ -1183,6 +1353,7 @@ void Application::StartListeningAudio() {
  
      // Send the start listening command
      protocol_->SendStartListening(listening_mode_);
@@ -332,8 +378,26 @@ index 300a36c..96ee4c7 100644
      audio_service_.EnableVoiceProcessing(true);
  
      ConfigureWakeWordForListening();
+@@ -1278,6 +1449,17 @@ void Application::Schedule(std::function<void()>&& callback) {
+     xEventGroupSetBits(event_group_, MAIN_EVENT_SCHEDULE);
+ }
+ 
++// The person spoke over the reply: its voice stops now (what is queued goes too), and this is a new listen.
++// The hub takes the listen as the end of the turn it was saying; what was heard over the voice is already on its way.
++void Application::BargeIn() {
++    if (!barge_on_ || GetDeviceState() != kDeviceStateSpeaking || protocol_ == nullptr) return;
++    ESP_LOGI(TAG, "Barge-in: a voice over the reply");
++    aborted_ = true;
++    audio_service_.ResetDecoder();
++    SetDeviceState(kDeviceStateListening);
++    protocol_->SendStartListening(listening_mode_);
++}
++
+ void Application::AbortSpeaking(AbortReason reason) {
+     ESP_LOGI(TAG, "Abort speaking");
+     aborted_ = true;
 diff --git a/main/application.h b/main/application.h
-index 866c2a7..9d5f748 100644
+index 866c2a7..5d03157 100644
 --- a/main/application.h
 +++ b/main/application.h
 @@ -7,7 +7,9 @@
@@ -388,8 +452,23 @@ index 866c2a7..9d5f748 100644
      TaskHandle_t activation_task_handle_ = nullptr;
  
  
+@@ -170,6 +193,14 @@ private:
+     void HandleNetworkDisconnectedEvent();
+     void HandleActivationDoneEvent();
+     void HandleWakeWordDetectedEvent();
++    // Talking over it: with the echo taken out, a voice heard while it speaks for kBargeMs stops it and it listens.
++    static constexpr int kSpeakGain = 6;   // the mic's gain in dB while it speaks: its own voice, an inch away, must not clip the canceller
++    float listen_gain_ = 0;
++    bool gain_held_ = false;
++public:
++    std::atomic<bool> barge_on_{true};   // the QA console's "barge off": to hear a whole reply while measuring
++private:
++    void BargeIn();
+     void ContinueOpenAudioChannel(ListeningMode mode);
+     void BeginWakeWordInvoke(const std::string& wake_word);
+     void ContinueWakeWordInvoke(const std::string& wake_word);
 diff --git a/main/audio/audio_service.cc b/main/audio/audio_service.cc
-index 358a094..f9703c6 100644
+index 358a094..6852f10 100644
 --- a/main/audio/audio_service.cc
 +++ b/main/audio/audio_service.cc
 @@ -1,4 +1,6 @@
@@ -399,15 +478,16 @@ index 358a094..f9703c6 100644
  #include <esp_log.h>
  #include <cstring>
  
-@@ -85,6 +87,7 @@ void AudioService::Initialize(AudioCodec* codec) {
+@@ -85,6 +87,8 @@ void AudioService::Initialize(AudioCodec* codec) {
      audio_engine_ = std::make_unique<LiteAudioEngine>();
  #endif
      audio_engine_->OnOutput([this](std::vector<int16_t>&& data) {
 +        MeasureLevel(data, input_level_);
++        if (barge_armed_) BargeCheck(data);
          PushTaskToEncodeQueue(kAudioTaskTypeEncodeToSendQueue, std::move(data));
      });
      audio_engine_->OnVadStateChange([this](bool speaking) {
-@@ -311,6 +314,13 @@ void AudioService::AudioInputTask() {
+@@ -311,6 +315,13 @@ void AudioService::AudioInputTask() {
              int samples = 160;  // 10ms
              std::vector<int16_t> data;
              if (ReadAudioData(data, 16000, samples)) {
@@ -421,7 +501,7 @@ index 358a094..f9703c6 100644
                  audio_engine_->Feed(std::move(data));
                  continue;
              }
-@@ -348,6 +358,8 @@ void AudioService::AudioOutputTask() {
+@@ -348,6 +359,8 @@ void AudioService::AudioOutputTask() {
              callbacks_.on_playback_progress(task.playback_id, task.media_position_ms);
          }
  
@@ -430,7 +510,7 @@ index 358a094..f9703c6 100644
          codec_->OutputData(task.pcm);
  
          /* Update the last output time */
-@@ -566,6 +578,19 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
+@@ -566,6 +579,42 @@ void AudioService::SetDecodeSampleRate(int sample_rate, int frame_duration) {
      }
  }
  
@@ -447,14 +527,46 @@ index 358a094..f9703c6 100644
 +    level.store(now >= was ? now : was - (was - now + 3) / 4);
 +}
 +
++void AudioService::BargeCheck(const std::vector<int16_t>& pcm) {
++    if (pcm.empty()) return;
++    double sum = 0;
++    for (int16_t s : pcm) sum += (double)s * s;
++    int now = std::clamp((int)((10.0 * std::log10(sum / pcm.size() / (32768.0 * 32768.0) + 1e-12) + 60.0) * 2.0), 0, 100);
++    int ref = slot_level_[1].load(), gap = echo_gap_.load();
++    barge_ms_ += pcm.size() / 16;   // 16 samples a millisecond
++    int frames = std::clamp(kBargeMs * 16 / (int)pcm.size(), 1, 16);   // kBargeMs of frames
++    excess_[excess_at_++ % frames] = now - std::max(ref - gap, kBargeFloor - kBargeMargin);
++    if (barge_ms_ > kBargeSettleMs && excess_at_ >= frames) excess_peak_ = std::max(excess_peak_.load(), *std::min_element(excess_, excess_ + frames));
++    bool voice = barge_ms_ > kBargeSettleMs && now > std::max(ref - gap + kBargeMargin, kBargeFloor);
++    if (!voice) {
++        barge_frames_ = 0;
++        if (ref > 30) echo_gap_ = gap + ((ref - now) - gap) / 16;   // its own voice alone: learn how much the canceller takes out
++        return;
++    }
++    barge_frames_++;
++    if (barge_frames_ * (int)pcm.size() / 16 >= kBargeMs) {
++        barge_armed_ = false;
++        if (callbacks_.on_barge) callbacks_.on_barge();
++    }
++}
++
  void AudioService::PushTaskToEncodeQueue(AudioTaskType type, std::vector<int16_t>&& pcm) {
      AudioTask task;
      task.type = type;
 diff --git a/main/audio/audio_service.h b/main/audio/audio_service.h
-index b79d033..33df150 100644
+index b79d033..48fb4bb 100644
 --- a/main/audio/audio_service.h
 +++ b/main/audio/audio_service.h
-@@ -124,6 +124,12 @@ public:
+@@ -87,6 +87,8 @@ struct AudioServiceCallbacks {
+     // Fired when the decode/playback queues and their in-flight work are drained.
+     std::function<void(void)> on_playback_drained;
+     std::function<void(uint32_t playback_id, uint32_t media_position_ms)> on_playback_progress;
++    // A voice held over its own (see ArmBarge): fired once per arming.
++    std::function<void(void)> on_barge;
+ };
+ 
+ enum AudioTaskType {
+@@ -124,6 +126,19 @@ public:
      const std::string& GetLastWakeWord() const;
      std::vector<std::string> GetWakeWords() const;
      bool IsVoiceDetected() const { return voice_detected_; }
@@ -462,12 +574,19 @@ index b79d033..33df150 100644
 +    int InputLevel() const { return input_level_.load(); }
 +    // The raw slots as recorded (left, right), loudness 0..100: which carries the microphone and which the speaker's copy.
 +    std::atomic<int> slot_level_[2] = {};
++    // Talking over it. The echo canceller leaves some of its own voice; while armed, the service learns how far
++    // below the speaker's copy that remainder sits, and a voice clearly louder than it for kBargeMs fires on_barge.
++    void ArmBarge(bool on) { barge_frames_ = 0; barge_ms_ = 0; if (on) excess_peak_ = -100; barge_armed_ = on; }
++    // The loudest the mic stayed over the expected remainder for kBargeMs this arming (QA "slots"): to set kBargeMargin.
++    std::atomic<int> excess_peak_{-100};
++    int excess_[16] = {}, excess_at_ = 0;
++    std::atomic<int> echo_gap_{40};   // the speaker's copy minus what is left of it after the canceller, learned
 +    // The voice it plays, 0..100; 0 once nothing has played for 150 ms (between sentences).
 +    int OutputLevel() const { return esp_timer_get_time() - output_at_us_.load() > 150000 ? 0 : output_level_.load(); }
      bool IsIdle();
      bool IsPlaybackIdle();
      bool IsWakeWordRunning() const {
-@@ -200,6 +206,10 @@ private:
+@@ -200,6 +215,15 @@ private:
  
      bool audio_engine_initialized_ = false;
      bool voice_detected_ = false;
@@ -475,6 +594,11 @@ index b79d033..33df150 100644
 +    std::atomic<int> output_level_{0};
 +    std::atomic<int64_t> output_at_us_{0};
 +    void MeasureLevel(const std::vector<int16_t>& pcm, std::atomic<int>& level);
++    void BargeCheck(const std::vector<int16_t>& pcm);
++    std::atomic<bool> barge_armed_{false};
++    int barge_frames_ = 0, barge_ms_ = 0;
++    // 7 dB over the remainder and never under -45 dBFS, held 0.3 s; not in the first second, while the canceller settles to the new gain.
++    static constexpr int kBargeMs = 300, kBargeMargin = 14, kBargeFloor = 30, kBargeSettleMs = 1000;
  #if CONFIG_USE_DEVICE_AEC
      bool device_aec_enabled_ = true;
  #else
@@ -682,7 +806,7 @@ index 735d527..73016a4 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..26edd59 100644
+index 88b2d83..5c8e97b 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -798,7 +922,7 @@ index 88b2d83..26edd59 100644
      }
  };
  
-@@ -123,8 +187,2158 @@ public:
+@@ -123,8 +187,2162 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -1039,6 +1163,10 @@ index 88b2d83..26edd59 100644
 +            SetStatus(status);
 +            return "ok";
 +        }
++        if (verb == "barge" && (rest == "on" || rest == "off")) {
++            Application::GetInstance().barge_on_ = rest == "on";
++            return "ok";
++        }
 +        if (verb == "gain" && !rest.empty()) {   // the microphone's gain in dB, now: to find where its own voice no longer clips
 +            Board::GetInstance().GetAudioCodec()->SetInputGain(atoi(rest.c_str()));
 +            return "ok";
@@ -1046,7 +1174,7 @@ index 88b2d83..26edd59 100644
 +        if (verb == "slots") {   // the two recorded slots and the voice's own level: is the echo reference where the AFE expects it
 +            auto& audio = Application::GetInstance().GetAudioService();
 +            char out[80];
-+            snprintf(out, sizeof(out), "left %d right %d out %d in %d", audio.slot_level_[0].load(), audio.slot_level_[1].load(), audio.OutputLevel(), audio.InputLevel());
++            snprintf(out, sizeof(out), "left %d right %d out %d in %d gap %d peak %d", audio.slot_level_[0].load(), audio.slot_level_[1].load(), audio.OutputLevel(), audio.InputLevel(), audio.echo_gap_.load(), audio.excess_peak_.load());
 +            return out;
 +        }
 +        if (verb == "press") {   // "press pwr" (the button above, through its task), "press boot" (below, as its click does)
@@ -2957,7 +3085,7 @@ index 88b2d83..26edd59 100644
      }
  };
  
-@@ -147,6 +2361,46 @@ protected:
+@@ -147,6 +2365,46 @@ protected:
      }
  };
  
@@ -3004,7 +3132,7 @@ index 88b2d83..26edd59 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2410,94 @@ private:
+@@ -156,58 +2414,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -3135,7 +3263,7 @@ index 88b2d83..26edd59 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2544,7 @@ private:
+@@ -254,6 +2548,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -3143,7 +3271,7 @@ index 88b2d83..26edd59 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2649,33 @@ private:
+@@ -358,11 +2653,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -3178,7 +3306,7 @@ index 88b2d83..26edd59 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,12 +2699,17 @@ public:
+@@ -386,12 +2703,17 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3197,7 +3325,7 @@ index 88b2d83..26edd59 100644
          return &audio_codec;
      }
  
-@@ -404,16 +2722,68 @@ public:
+@@ -404,16 +2726,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
