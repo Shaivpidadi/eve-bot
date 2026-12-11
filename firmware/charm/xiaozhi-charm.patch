@@ -11,7 +11,7 @@ index 45204d6..6348def 100644
                          xiaozhi-fonts
                          ${MAIN_PRIV_REQUIRES_EXTRA}
 diff --git a/main/application.cc b/main/application.cc
-index 300a36c..15a0f94 100644
+index 300a36c..96ee4c7 100644
 --- a/main/application.cc
 +++ b/main/application.cc
 @@ -19,6 +19,7 @@
@@ -22,7 +22,7 @@ index 300a36c..15a0f94 100644
  
  #define TAG "Application"
  
-@@ -211,7 +212,13 @@ void Application::Run() {
+@@ -211,8 +212,14 @@ void Application::Run() {
              if (GetDeviceState() == kDeviceStateNotifying) {
                  StopNotification();
              }
@@ -31,11 +31,13 @@ index 300a36c..15a0f94 100644
 +                Board::GetInstance().GetDisplay()->ShowNotes(false);
 +            }
              SetDeviceState(kDeviceStateIdle);
+-            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
 +            // The screen hears of idle a moment later: told now, the error is a card, not the old status line.
 +            Board::GetInstance().GetDisplay()->SetStatus(Lang::Strings::STANDBY);
-             Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "cancel",
++            Alert(Lang::Strings::ERROR, last_error_message_.c_str(), "crying",
                    Lang::Sounds::OGG_EXCLAMATION);
          }
+ 
 @@ -263,6 +270,7 @@ void Application::Run() {
  
          if (bits & MAIN_EVENT_SEND_AUDIO) {
@@ -546,7 +548,7 @@ index 735d527..449af05 100644
          }
      ]
 diff --git a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
-index 88b2d83..733df57 100644
+index 88b2d83..f7fa365 100644
 --- a/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 +++ b/main/boards/waveshare/esp32-s3-touch-amoled-1.8-v2/esp32-s3-touch-amoled-1.8-v2.cc
 @@ -1,3 +1,5 @@
@@ -662,7 +664,7 @@ index 88b2d83..733df57 100644
      }
  };
  
-@@ -123,8 +187,2111 @@ public:
+@@ -123,8 +187,2144 @@ public:
          SpiLcdDisplay::SetupUI();
  
          DisplayLockGuard lock(this);
@@ -1108,6 +1110,7 @@ index 88b2d83..733df57 100644
 +            lv_obj_set_style_text_line_space(card_text_, 2, 0);
 +            lv_obj_set_style_max_height(card_text_, 4 * (lv_font_get_line_height(&font_noto_sans_basic_20_4) + 2), 0);   // clear of the character's head
 +            lv_label_set_long_mode(card_text_, LV_LABEL_LONG_MODE_DOTS);
++            card_line_ = Hairline(card_, LV_HOR_RES * 87 / 100 - 40);
 +            // Dismiss, under the character: the button below does the same.
 +            card_done_ = Box(lv_layer_top(), 140, 40, 20, 0x121318);
 +            Edge(card_done_, 0x262934, LV_OPA_COVER);
@@ -1135,6 +1138,9 @@ index 88b2d83..733df57 100644
 +        lv_obj_set_style_bg_color(card_tag_, lv_color_hex(ground), 0);
 +        lv_label_set_text(card_text_, text);
 +        lv_obj_set_flag(card_gauge_, LV_OBJ_FLAG_HIDDEN, card_level_ < 0);
++        lv_obj_set_flag(card_line_, LV_OBJ_FLAG_HIDDEN, card_level_ >= 0);   // its cells are its bar: one is enough
++        // Two lines' room at least: a one-line alert is still a card, not a strip (the battery's has its number).
++        lv_obj_set_style_min_height(card_text_, card_level_ >= 0 ? 0 : 2 * (lv_font_get_line_height(&font_noto_sans_basic_20_4) + 2), 0);
 +        if (card_level_ >= 0) {
 +            lv_label_set_text_fmt(card_level_label_, "%d%%", card_level_);
 +            int lit = card_level_ <= 0 ? 0 : (card_level_ + 9) / 10;   // 5% is half a cell: one lit, never none
@@ -1146,6 +1152,7 @@ index 88b2d83..733df57 100644
 +        if (bottom_bar_ != nullptr) lv_obj_add_flag(bottom_bar_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_reset(card_timer_);
 +        lv_timer_resume(card_timer_);
++        Drain(card_line_, ink, 120000);   // the card timer's two minutes
 +        if (!carded_) {
 +            carded_ = true;
 +            Behave(Act::Home);
@@ -1167,6 +1174,7 @@ index 88b2d83..733df57 100644
 +        lv_obj_add_flag(card_, LV_OBJ_FLAG_HIDDEN);
 +        lv_obj_add_flag(card_done_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_pause(card_timer_);
++        lv_anim_delete(lv_obj_get_child(card_line_, 0), nullptr);
 +        if (!up_) CardEase(false);
 +        if (idle_) SetEmotion("neutral");   // the card's mood goes with it
 +        if (offline_) Offline(true);
@@ -1570,6 +1578,27 @@ index 88b2d83..733df57 100644
 +        lv_label_set_text(l, text);
 +        return l;
 +    }
++    // A hairline that empties as a card's time runs out: it says the card will go by itself, and when.
++    static lv_obj_t* Hairline(lv_obj_t* parent, int w) {
++        lv_obj_t* track = Box(parent, w, 2, 1, 0x262934);
++        Box(track, w, 2, 1, 0);
++        return track;
++    }
++    static void Drain(lv_obj_t* track, uint32_t ink, uint32_t ms) {
++        lv_obj_t* fill = lv_obj_get_child(track, 0);
++        lv_obj_set_style_bg_color(fill, lv_color_hex(ink), 0);
++        lv_anim_delete(fill, nullptr);
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, fill);
++        lv_anim_set_values(&a, lv_obj_get_width(track), 0);
++        lv_anim_set_duration(&a, ms);
++        lv_anim_set_exec_cb(&a, [](void* o, int32_t v) {   // in 14 px steps: a redraw every few seconds, not each frame
++            v = (v + 13) / 14 * 14;
++            if (lv_obj_get_width((lv_obj_t*)o) != v) lv_obj_set_width((lv_obj_t*)o, v);
++        });
++        lv_anim_start(&a);
++    }
 +    static void Edge(lv_obj_t* o, uint32_t color, lv_opa_t opa, int w = 1) {
 +        lv_obj_set_style_border_width(o, w, 0);
 +        lv_obj_set_style_border_color(o, lv_color_hex(color), 0);
@@ -1697,6 +1726,7 @@ index 88b2d83..733df57 100644
 +    lv_obj_t* end_len_ = nullptr;
 +    lv_obj_t* end_result_ = nullptr;
 +    lv_obj_t* end_card_ = nullptr;
++    lv_obj_t* end_line_ = nullptr;
 +    lv_obj_t* end_chip_ = nullptr;
 +    lv_obj_t* end_word_ = nullptr;
 +    lv_obj_t* end_meta_ = nullptr;
@@ -1760,6 +1790,8 @@ index 88b2d83..733df57 100644
 +        lv_label_set_long_mode(end_text_, LV_LABEL_LONG_DOT);
 +        lv_obj_set_size(end_text_, 280, 120);
 +        lv_obj_align(end_text_, LV_ALIGN_TOP_LEFT, 0, 44);
++        end_line_ = Hairline(end_card_, 280);
++        lv_obj_align(end_line_, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 +        end_me_ = lv_image_create(end_result_);
 +        lv_image_set_scale(end_me_, 120);
 +        lv_obj_align(end_me_, LV_ALIGN_TOP_MID, 0, 248);   // drawn 79 px tall in the middle of its 168 px box
@@ -1774,6 +1806,7 @@ index 88b2d83..733df57 100644
 +        if (end_ == nullptr) return;
 +        lv_obj_add_flag(end_, LV_OBJ_FLAG_HIDDEN);
 +        lv_timer_pause(end_timer_);
++        lv_anim_delete(lv_obj_get_child(end_line_, 0), nullptr);
 +        Home();
 +    }
 +    // Shown for up to two minutes, until the hub's answer; a result stays 15 s, or until a tap.
@@ -1804,6 +1837,7 @@ index 88b2d83..733df57 100644
 +        lv_obj_set_style_text_color(end_word_, lv_color_hex(c), 0);
 +        lv_obj_set_style_bg_color(end_chip_, lv_color_hex(t), 0);
 +        Edge(end_card_, c, LV_OPA_50, 2);
++        Drain(end_line_, c, 15000);
 +        lv_label_set_text_fmt(end_meta_, "%02d:%02d", seconds / 60, seconds % 60);
 +        lv_label_set_text(end_text_, saved ? (summary[0] != '\0' ? summary : "Your notes are written up in shared/notes.")
 +                                     : empty ? "No one spoke, so no note was saved." : "I couldn't write it up. Try again in a moment.");
@@ -1815,6 +1849,7 @@ index 88b2d83..733df57 100644
 +    lv_obj_t* card_ = nullptr;
 +    lv_obj_t* card_done_ = nullptr;
 +    lv_obj_t* card_gauge_ = nullptr;
++    lv_obj_t* card_line_ = nullptr;
 +    lv_obj_t* card_level_label_ = nullptr;
 +    lv_obj_t* card_cells_[10] = {};
 +    int card_level_ = -1;   // set just before a battery's card
@@ -2774,7 +2809,7 @@ index 88b2d83..733df57 100644
      }
  };
  
-@@ -147,6 +2314,46 @@ protected:
+@@ -147,6 +2347,46 @@ protected:
      }
  };
  
@@ -2821,7 +2856,7 @@ index 88b2d83..733df57 100644
  class WaveshareEsp32s3TouchAMOLED1inch8 : public WifiBoard {
  private:
      i2c_master_bus_handle_t codec_i2c_bus_;
-@@ -156,58 +2363,94 @@ private:
+@@ -156,58 +2396,94 @@ private:
      CustomBacklight* backlight_;
      esp_io_expander_handle_t io_expander = NULL;
      PowerSaveTimer* power_save_timer_;
@@ -2952,7 +2987,7 @@ index 88b2d83..733df57 100644
              GetDisplay()->SetPowerSaveMode(false);
              GetBacklight()->RestoreBrightness();
          });
-@@ -254,6 +2497,7 @@ private:
+@@ -254,6 +2530,7 @@ private:
      void InitializeAxp2101() {
          ESP_LOGI(TAG, "Init AXP2101");
          pmic_ = new Pmic(codec_i2c_bus_, 0x34);
@@ -2960,7 +2995,7 @@ index 88b2d83..733df57 100644
          pmic_->EnablePowerButtonShortPressIrq();
      }
  
-@@ -358,11 +2602,33 @@ private:
+@@ -358,11 +2635,33 @@ private:
              .disp = lv_display_get_default(),
              .handle = tp,
          };
@@ -2995,7 +3030,7 @@ index 88b2d83..733df57 100644
      void InitializeTools() {
          auto &mcp_server = McpServer::GetInstance();
          mcp_server.AddTool("self.system.reconfigure_wifi",
-@@ -386,6 +2652,11 @@ public:
+@@ -386,6 +2685,11 @@ public:
           InitializeTouch();
          InitializeButtons();
          InitializeTools();
@@ -3007,7 +3042,7 @@ index 88b2d83..733df57 100644
      }
  
      virtual AudioCodec* GetAudioCodec() override {
-@@ -404,16 +2675,68 @@ public:
+@@ -404,16 +2708,68 @@ public:
      }
  
      virtual bool GetBatteryLevel(int &level, bool& charging, bool& discharging) override {
