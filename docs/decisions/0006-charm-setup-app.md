@@ -55,7 +55,8 @@ that also holds the hub.
    repo by a script (SwiftPM, no Xcode project). First slice: Connect to the
    hub, Add a charm. Next: start and stop the hub as a LaunchAgent from the
    checkout (absolute node, `WorkingDirectory`, logs, throttling), the charm
-   list, then the companion's status.
+   list, then the companion's status. (Dec 11, 2026: the charm list and the
+   companion's status are in; the companion's own menu bar item is gone.)
 
 ## Testing without a person
 

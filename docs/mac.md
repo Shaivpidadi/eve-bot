@@ -163,7 +163,7 @@ destructive unless it only makes a branch (`-b`), a plain `git push` is
 destructive unless you place it in confirm, `rm` is destructive, and `mv`
 or `cp` are unless they cannot overwrite (`-n`).
 
-**The menu bar and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
+**eve.app's menu and the log** show each call's bucket and why: `→ [confirm] (gone.md does not exist, so nothing is deleted) done`.
 
 ## What it would do, checked first
 
@@ -231,11 +231,11 @@ restarts if it crashes, and logs to `~/Library/Logs/eve-bot-companion.log`.
 npm run companion -- install     # npm run companion -- uninstall removes it
 ```
 
-It also puts eve in the menu bar (a laptop icon, built with the Command Line
-Tools' `swiftc`): whether eve can work on this Mac, is paused, or refuses
-everything and why; the last things it did; Pause and Resume; the allowlist
-(or the command that installs one); and the log. Approvals are not there:
-they stay on the charm. Quitting the menu leaves the companion running.
+eve.app (mac/README.md) shows it in the menu bar, under **This Mac**: whether
+eve can work on this Mac, is paused, or refuses everything and why; the last
+things it did; Pause and Resume; the allowlist (or the command that installs
+one); and the log. Approvals are not there: they stay on the charm. Quitting
+eve.app leaves the companion running.
 
 It runs from a copy bundled into `~/Library/Application Support/eve-bot/`,
 because macOS keeps background jobs out of `~/Desktop`, `~/Documents` and
