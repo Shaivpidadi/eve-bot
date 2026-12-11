@@ -97,7 +97,7 @@ export type ServerMessage =
 export function captionFor(name: string): string | null {
   const tool = name.split("__").pop() ?? name;   // a connector's tools come as "<connector>__<tool>"
   // Short: the charm's status bar fits about 16 characters between its icons.
-  if (tool.startsWith("mac_")) return tool === "mac_look" ? "Looking at Mac..." : "Using your Mac...";
+  if (tool.startsWith("mac_")) return tool === "mac_look" || tool === "mac_see" ? "Looking at Mac..." : "Using your Mac...";
   if (tool === "browse" || tool.startsWith("browser_") || tool.startsWith("page_")) return "Browsing...";
   const captions: Record<string, string> = {
     assign_job: "Starting a job...", run_job: "Starting a job...", hire_bot: "Hiring a bot...",
