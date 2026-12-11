@@ -13,19 +13,34 @@
  * Ctrl-C; revoking its client in the console disconnects it.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 
 import { advert, loadAllowlist, type AllowlistState } from "./allowlist-file";
 import { MAC_REFUSED } from "../agent/lib/mac/allowlist";
 import { BUCKET_NAMES, type Bucket } from "../agent/lib/mac/buckets";
-import { Refused, runCall } from "./executors";
+import { startChromeBridge, type ChromeBridge } from "./chrome-bridge";
+import { realMachine, Refused, runCall } from "./executors";
 
 const VERSION = "0.2.0";
 const SERVICE = "eve-bot-companion";
 const home = join(homedir(), "Library", "Application Support", "eve-bot");
 const configPath = join(home, "companion.json");
+const chromeTokenPath = join(home, "chrome-token");
+
+function loadOrCreateChromeToken(): string {
+  if (existsSync(chromeTokenPath)) {
+    const existing = readFileSync(chromeTokenPath, "utf8").trim();
+    if (existing.length > 0) return existing;
+  }
+  mkdirSync(home, { recursive: true });
+  const created = randomBytes(32).toString("hex");
+  writeFileSync(chromeTokenPath, `${created}\n`, { mode: 0o600 });
+  chmodSync(chromeTokenPath, 0o600);
+  return created;
+}
 
 /** What the menu bar shows (companion/menubar): written after every poll, so a stale file means the companion is not running. */
 const statusPath = join(home, "status.json");
@@ -96,6 +111,14 @@ async function run(): Promise<void> {
   const status: Status = { hub: config.hub, name: config.name, at: "", connected: false, problem: null, recent: [] };
   const mark = (connected: boolean, problem: string | null) =>
     saveStatus(Object.assign(status, { at: new Date().toISOString(), connected, problem: problem ?? (allow.ok ? null : `Refusing everything: ${allow.reason}`) }));
+  let chromeBridge: ChromeBridge | null = null;
+  try {
+    chromeBridge = await startChromeBridge({ token: loadOrCreateChromeToken(), log });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | null)?.code;
+    log(code === "EADDRINUSE" ? "chrome bridge port is busy; carrying on without Chrome" : `chrome bridge unavailable (${error instanceof Error ? error.message : String(error)}); carrying on without Chrome`);
+  }
+  const machine = chromeBridge === null ? realMachine : { ...realMachine, chrome: chromeBridge };
   await hello();
   log(`connected to ${config.hub} as "${config.name}"`);
   let stopping = false;
@@ -117,7 +140,7 @@ async function run(): Promise<void> {
           // Checked again right before each call, and the call runs against exactly what was just checked.
           const now = await recheck();
           if (!now.ok) throw new Refused(now.reason);
-          body = { ok: true, result: await runCall(now.list, call.tool, call.args, undefined, (found, how) => ((bucket = found), (why = how.why))) };
+          body = { ok: true, result: await runCall(now.list, call.tool, call.args, machine, (found, how) => ((bucket = found), (why = how.why))) };
         } catch (error) {
           body = { ok: false, error: `${error instanceof Refused ? MAC_REFUSED : ""}${error instanceof Error ? error.message : String(error)}` };
         }
@@ -141,6 +164,7 @@ async function run(): Promise<void> {
     const pause = held && idle < 10 ? 50 : idle === 0 ? 300 : Math.min(2_000 + idle * 200, 5_000);
     await new Promise((resolve) => setTimeout(resolve, pause * (0.8 + Math.random() * 0.4)));
   }
+  await chromeBridge?.close();
 }
 
 /** A LaunchAgent that starts it at login and keeps it running: the Mac stays reachable, as a cloud computer is. */
@@ -231,5 +255,6 @@ const [command, ...rest] = process.argv.slice(2);
 if (command === "pair") pair(rest[0] ?? "", rest[1] ?? "");
 else if (command === "install") install().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
 else if (command === "uninstall") uninstall();
+else if (command === "chrome-token") process.stdout.write(`${loadOrCreateChromeToken()}\n`);
 else if (command === undefined || command === "run") run().catch((error: unknown) => (log(error instanceof Error ? error.message : String(error)), process.exit(1)));
-else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall"), process.exit(64));
+else (console.error("usage: mac-companion.ts [run] | pair <hub url> <client id> (secret on stdin) | install | uninstall | chrome-token"), process.exit(64));
